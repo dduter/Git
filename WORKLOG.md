@@ -124,3 +124,16 @@
   - 다음 단계로 GPU PC에서 `Nova Carter` ROS 2 브리지(`/nova_carter/scan`, `/odom`, `/cmd_vel`, `TF`)를 띄워 `use_mock_nav:=false`로 Nav2 실주행·장애물 회피 검증 진행.
 
 - **2026-12-09 18:36** (`feat(nav)[pc]`): GPU PC 단독 Nav2 장애물 회피·지게차 공존 테스트 스크립트 `src/nuclear_fleet_nav/scripts/poc4_patrol_nav2_sim.py` 작성(2D 지도와 1:1 일치하는 차폐벽/Bay 격벽 + 부분 장애물/전도 드럼/`--block-clean-lane`/`--with-forklift` 옵션 + `Nova_Carter_ROS.usd` `/nova_carter` 네임스페이스 자동 패치), `map_generator.py` Bay 격벽 반영 및 `config/maps/facility_2lane.pgm/.yaml` 재생성 (`pytest 4/4`, `py_compile` 통과, 로컬 전용).
+
+## 2026-12-09 22:25 — GPU PC(RTX 4070 SUPER) PoC 4 `Nova Carter` + `Nav2` 실주행 디버깅 · 경량화 · 가짜 통신 3종 E2E PASS
+
+- **Goal / Background**: GPU PC에서 Isaac Sim 5.1.0 + ROS 2 Jazzy `Nav2`로 `PoC 4` 감시로봇 자율 순찰을 실주행 검증하고, 발견된 네임스페이스/LiDAR/타임아웃 버그를 수정한 뒤 타 파트 Mock 통신 3종(`YIELD`, `FALLEN_DRUM`, `DOSE_SPIKE`)까지 E2E 통과 검증.
+- **Detailed Changes**:
+  - `config/nav2_patrol.yaml`: `nav2_bringup`의 `RewrittenYaml(root_key=namespace)` 중복 슬래시 크래시(`/nova_carter//nova_carter/`, exit -6) 해결을 위해 최상단 `/nova_carter/` 접두어 제거; Jazzy `navigation_launch.py` 필수 노드(`smoother_server`, `route_server`, `waypoint_follower`, `collision_monitor`, `docking_server`) 파라미터 추가; `/nova_carter/tf` 내 `odom`/`base_link` 프레임 정합.
+  - `src/nuclear_fleet_nav/scripts/poc4_patrol_nav2_sim.py`: `Nova_Carter_ROS.usd`의 상위 `ConstantString` 네임스페이스 노드 일괄 패치, 비활성화돼 있던 `front_2d_lidar_render_product` 활성화(`/nova_carter/scan`), 미사용 카메라 그래프 8종·3D LiDAR·후방 2D LiDAR 프루닝(`--with-front-camera` 시 좌측 RGB 1대만 활성), 조감도 초기 카메라(`set_camera_view`), `--with-forklift`/`--forklift-move` 시 `map` 좌표 `/forklift_b/odom` OmniGraph 발행 추가.
+  - `src/nuclear_fleet_nav/nuclear_fleet_nav/patrol_node.py`: `/nova_carter/amcl_pose` 기반 `map` 좌표 추적, `nav_timeout_sec=120s`(ROS 시계 기준), Nav2 기동 직후 목표 거절 재시도(`max_goal_reject_retries=5`), 무한 우회 방지(`max_detour_attempts=3`), 베이 정면 관측 정지(`bay_dwell_sec=1.5s`), 상시 반복 순찰(`continuous_patrol`), `SystemDebugLogger`(`logs/system_debug.log` & `collision_error.jsonl`) 연동 추가.
+  - `src/nuclear_fleet_nav/launch/patrol_nav2.launch.py` & `config/patrol_rviz.rviz`: `use_rviz:=true` 관제 프리셋(`/nova_carter/tf` 자동 리매핑, 지도·Costmap·LiDAR·경로·AMCL·방사능 히트맵) 및 런치 인자 추가.
+  - `src/nuclear_fleet_nav/scripts/mock_patrol_events.py`: 타 팀원 토픽 3종(`/forklift_b/odom`, `/vision/patrol_alert`, `/sim/patrol/dose_msvh`) 독립 검증용 Mock 주입기 작성.
+- **Verification & Review**:
+  - `colcon build --packages-select nuclear_fleet_nav` 성공, `pytest src/nuclear_fleet_nav/test/test_patrol_and_map.py` `4 passed`.
+  - GPU PC 실주행(`poc4_patrol_nav2_sim.py` + `patrol_nav2.launch.py use_rviz:=true` + `mock_patrol_events.py`): `Q1 → Q2` 장애물 회피 주행 중 `YIELD_SAME_LANE:QUARANTINE`(대기 후 자동 재출발) → `FALLEN_DRUM` 수신 → `1.5s` 베이 관측 → `DOSE_SPIKE (1.80 mSv/h)` 발동 → **`Patrol SUCCEEDED in 47.4s (alerts=2)`** 확인 (GPU 부하 17%, VRAM 3.55 GB).

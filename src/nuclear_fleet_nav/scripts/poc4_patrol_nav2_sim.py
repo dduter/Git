@@ -42,6 +42,16 @@ parser.add_argument(
 parser.add_argument(
     "--with-forklift", action="store_true", help="Spawn Forklift B in Clean Lane (and publish /forklift_b/odom) to test Yield"
 )
+parser.add_argument(
+    "--forklift-move",
+    action="store_true",
+    help="With --with-forklift: hold at [2.2, 2.2] for 25s then exit Clean Lane at 0.5 m/s so Nova Carter yields & resumes",
+)
+parser.add_argument(
+    "--with-front-camera",
+    action="store_true",
+    help="Keep single front left RGB camera active (for YOLO fallen_drum vision); default prunes all cameras & 3D LiDAR for max FPS",
+)
 parser.add_argument("--namespace", type=str, default="/nova_carter", help="ROS 2 namespace for Nova Carter")
 ARGS, _ = parser.parse_known_args()
 
@@ -57,6 +67,7 @@ from isaacsim.core.api import World
 from isaacsim.core.api.objects import DynamicCylinder, FixedCuboid
 from isaacsim.core.utils.extensions import enable_extension
 from isaacsim.core.utils.stage import add_reference_to_stage
+from isaacsim.core.utils.viewports import set_camera_view
 from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, UsdGeom
 
@@ -192,8 +203,53 @@ def spawn_test_obstacles():
         print("[PoC 4] Spawned FULL Clean Lane barricade at x=3.8 for detour recovery test.")
 
 
+def prune_unused_carter_sensors(stage, robot_prim_root: str, keep_front_left_camera: bool = False):
+    """Deactivate (prune from stage/graph/renderer) all sensors not used in our architecture."""
+    unused_rel_paths = [
+        # Unused stereo & fisheye camera action graphs
+        "back_hawk",
+        "left_hawk",
+        "right_hawk",
+        "front_owl",
+        "back_owl",
+        "left_owl",
+        "right_owl",
+        # Unused 3D RTX LiDAR & rear 2D LiDAR nodes (we only use front 2D LiDAR /nova_carter/scan)
+        "ros_lidars/front_3d_lidar_render_product",
+        "ros_lidars/publish_front_3d_lidar_scan",
+        "ros_lidars/back_2d_lidar_render_product",
+        "ros_lidars/publish_back_2d_lidar_scan",
+    ]
+    if keep_front_left_camera:
+        # Keep only single monocular front left RGB camera; prune unused right stereo camera
+        unused_rel_paths.extend(
+            [
+                "front_hawk/right_camera_render_product",
+                "front_hawk/right_camera_publish_image",
+            ]
+        )
+    else:
+        unused_rel_paths.append("front_hawk")
+
+    pruned = []
+    for rel in unused_rel_paths:
+        prim = stage.GetPrimAtPath(f"{robot_prim_root}/{rel}")
+        if prim and prim.IsValid():
+            # For nodes inside an active ActionGraph (e.g. ros_lidars), also disable & disconnect execIn
+            en_attr = prim.GetAttribute("inputs:enabled")
+            if en_attr and en_attr.IsValid():
+                en_attr.Set(False)
+            exec_attr = prim.GetAttribute("inputs:execIn")
+            if exec_attr and exec_attr.IsValid():
+                exec_attr.ClearConnections()
+            prim.SetActive(False)
+            pruned.append(rel)
+
+    print(f"[PoC 4] Pruned {len(pruned)} unused Nova Carter sensor graphs/nodes: {pruned}")
+
+
 def configure_carter_ros2_namespace(stage, robot_prim_root: str, namespace: str):
-    """Patch built-in Nova_Carter_ROS OmniGraph nodes to use /nova_carter namespace & TF frames."""
+    """Patch built-in Nova_Carter_ROS OmniGraph nodes for /nova_carter/* topics, /nova_carter/tf & 2D LiDAR."""
     ns_clean = namespace.strip("/")
     ns_prefix = f"/{ns_clean}" if ns_clean else ""
     patched = []
@@ -206,40 +262,57 @@ def configure_carter_ros2_namespace(stage, robot_prim_root: str, namespace: str)
         if not type_attr or not type_attr.IsValid():
             continue
         node_type = str(type_attr.Get())
+
+        # 1. Patch upstream ConstantString namespace nodes (otherwise they overwrite inputs:nodeNamespace!)
+        if node_type == "omni.graph.nodes.ConstantString":
+            pname = prim.GetName().lower()
+            if "namespace" in pname:
+                val_attr = prim.GetAttribute("inputs:value")
+                if val_attr and val_attr.IsValid():
+                    cur = str(val_attr.Get() or "").strip("/")
+                    if "camera" in pname or "_owl/" in path_str:
+                        new_ns = f"{ns_prefix}/{cur}" if cur else ns_prefix
+                    else:
+                        new_ns = ns_prefix
+                    val_attr.Set(new_ns)
+                    patched.append(f"{path_str.removeprefix(robot_prim_root)} (ConstantString)='{new_ns}'")
+            continue
+
+        # 2. Enable front 2D LiDAR render product (disabled by default in Nova_Carter_ROS.usd)
+        if prim.GetName() == "front_2d_lidar_render_product":
+            en_attr = prim.GetAttribute("inputs:enabled")
+            if en_attr and en_attr.IsValid():
+                en_attr.Set(True)
+                patched.append(f"{prim.GetName()} enabled=True")
+            continue
+
         if "ROS2" not in node_type or "Clock" in node_type:
             continue
 
-        # Keep /tf and /tf_static global so RViz2 & Nav2 share one TF tree; namespace all robot topics
+        # Set nodeNamespace directly on unconnected ROS2 nodes (e.g., front/left/back IMU)
+        ns_attr = prim.GetAttribute("inputs:nodeNamespace")
+        if ns_attr and ns_attr.IsValid() and not ns_attr.GetConnections():
+            ns_attr.Set(ns_prefix)
+
         topic_attr = prim.GetAttribute("inputs:topicName")
-        cur_topic = str(topic_attr.Get()) if (topic_attr and topic_attr.IsValid()) else ""
-        is_tf_node = "TransformTree" in node_type or cur_topic in ("/tf", "tf", "/tf_static", "tf_static")
+        cur_topic = str(topic_attr.Get() or "") if (topic_attr and topic_attr.IsValid()) else ""
 
-        if not is_tf_node:
-            ns_attr = prim.GetAttribute("inputs:nodeNamespace")
-            if ns_attr and ns_attr.IsValid():
-                ns_attr.Set(ns_prefix)
-            if topic_attr and topic_attr.IsValid():
-                if cur_topic in ("/chassis/odom", "chassis/odom"):
-                    topic_attr.Set("odom")
-                elif cur_topic.startswith("/"):
-                    topic_attr.Set(cur_topic.lstrip("/"))
+        if prim.GetName() == "publish_front_2d_lidar_scan" and topic_attr and topic_attr.IsValid():
+            topic_attr.Set("scan")
+        elif prim.GetName() == "ros2_publish_odometry" and topic_attr and topic_attr.IsValid():
+            topic_attr.Set("odom")
+        elif prim.GetName() == "ros2_subscribe_twist" and topic_attr and topic_attr.IsValid():
+            topic_attr.Set("cmd_vel")
+        elif topic_attr and topic_attr.IsValid() and cur_topic.startswith("/"):
+            topic_attr.Set(cur_topic.lstrip("/"))
 
-        # Align odom/base frames to nova_carter/odom and nova_carter/base_link (matching ros_contract.yaml)
-        for attr_name in (
-            "inputs:odomFrameId",
-            "inputs:chassisFrameId",
-            "inputs:parentFrameId",
-            "inputs:childFrameId",
-            "inputs:frameId",
-        ):
-            attr = prim.GetAttribute(attr_name)
-            if not (attr and attr.IsValid()):
-                continue
-            val = str(attr.Get())
-            if val == "odom":
-                attr.Set(f"{ns_clean}/odom")
-            elif val in ("base_link", "chassis_link"):
-                attr.Set(f"{ns_clean}/base_link")
+        # Keep frame IDs as odom / base_link inside /nova_carter/tf so ROS2PublishTransformTree
+        # (base_link -> front_2d_lidar) stays connected and matches nav2_bringup's /tf -> tf remap.
+        if prim.GetName() == "ros2_publish_odometry":
+            for attr_name, frame_val in (("inputs:odomFrameId", "odom"), ("inputs:chassisFrameId", "base_link")):
+                attr = prim.GetAttribute(attr_name)
+                if attr and attr.IsValid():
+                    attr.Set(frame_val)
 
         final_topic = str(topic_attr.Get()) if (topic_attr and topic_attr.IsValid()) else ""
         patched.append(f"{prim.GetName()} ({node_type}) topic='{final_topic}'")
@@ -247,6 +320,35 @@ def configure_carter_ros2_namespace(stage, robot_prim_root: str, namespace: str)
     print(f"[PoC 4] Inspected/patched {len(patched)} ROS 2 OmniGraph nodes under {robot_prim_root}:")
     for line in patched:
         print(f"  - {line}")
+
+
+def setup_forklift_odom_graph(graph_path: str, initial_xyz):
+    """Create a lightweight OmniGraph publisher emitting Forklift B map-frame pose on /forklift_b/odom."""
+    keys = og.Controller.Keys
+    og.Controller.edit(
+        {"graph_path": graph_path, "evaluator_name": "execution"},
+        {
+            keys.CREATE_NODES: [
+                ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+                ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+                ("PublishOdom", "isaacsim.ros2.bridge.ROS2PublishOdometry"),
+            ],
+            keys.SET_VALUES: [
+                ("PublishOdom.inputs:topicName", "/forklift_b/odom"),
+                ("PublishOdom.inputs:odomFrameId", "map"),
+                ("PublishOdom.inputs:chassisFrameId", "forklift_b/base_link"),
+                ("PublishOdom.inputs:position", np.array(initial_xyz, dtype=float)),
+                ("PublishOdom.inputs:orientation", np.array([0.0, 0.0, 0.0, 1.0], dtype=float)),
+            ],
+            keys.CONNECT: [
+                ("OnPlaybackTick.outputs:tick", "PublishOdom.inputs:execIn"),
+                ("ReadSimTime.outputs:simulationTime", "PublishOdom.inputs:timeStamp"),
+                ("Context.outputs:context", "PublishOdom.inputs:context"),
+            ],
+        },
+    )
+    return f"{graph_path}/PublishOdom.inputs:position"
 
 
 def main():
@@ -267,17 +369,30 @@ def main():
     pc = ZONES["robots"]["patrol_carter"]
     add_reference_to_stage(carter_usd, carter_root)
     set_prim_pose(stage, carter_root, pc["spawn_xyz"], 0.0)
+    prune_unused_carter_sensors(stage, carter_root, keep_front_left_camera=ARGS.with_front_camera)
     configure_carter_ros2_namespace(stage, carter_root, ARGS.namespace)
 
+    fk_root = "/World/Robots/ForkliftB"
+    fk_pos_attr_path = None
+    fk_xyz = [2.2, 2.2, 0.0]
     if ARGS.with_forklift:
         forklift_usd = f"{assets_root}/Isaac/Robots/IsaacSim/ForkliftB/forklift_b_sensor.usd"
-        fk_root = "/World/Robots/ForkliftB"
         add_reference_to_stage(forklift_usd, fk_root)
         # Place Forklift B near Bay A in Clean Lane to test multi-robot obstacle avoidance & Yield
-        set_prim_pose(stage, fk_root, [2.2, 2.2, 0.0], 0.0)
-        print("[PoC 4] Spawned Forklift B at [2.2, 2.2] in Clean Lane.")
+        set_prim_pose(stage, fk_root, fk_xyz, 0.0)
+        fk_pos_attr_path = setup_forklift_odom_graph("/World/Robots/ForkliftB_OdomGraph", fk_xyz)
+        print(
+            f"[PoC 4] Spawned Forklift B at {fk_xyz[:2]} publishing /forklift_b/odom "
+            f"(move={ARGS.forklift_move})."
+        )
 
     world.reset()
+    if not ARGS.headless:
+        set_camera_view(
+            eye=np.array([4.5, -14.0, 14.5]),
+            target=np.array([4.5, 0.2, 0.0]),
+            camera_prim_path="/OmniverseKit_Persp",
+        )
     print("[PoC 4] Nova Carter Nav2 testbed running. Verify topics with:")
     print("  ros2 topic list | grep nova_carter")
     print("  ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_mock_nav:=false use_sim_time:=true")
@@ -285,6 +400,13 @@ def main():
     t0 = time.perf_counter()
     frames = 0
     while simulation_app.is_running():
+        if ARGS.with_forklift and ARGS.forklift_move and fk_pos_attr_path is not None:
+            sim_t = float(world.current_time)
+            # Hold at [2.2, 2.2] for 25s so Nova Carter approaches and yields, then clear Clean Lane at 0.5 m/s
+            if sim_t > 25.0 and fk_xyz[0] > -2.2:
+                fk_xyz[0] = max(-2.2, 2.2 - 0.5 * (sim_t - 25.0))
+                set_prim_pose(stage, fk_root, fk_xyz, 0.0)
+                og.Controller.attribute(fk_pos_attr_path).set(np.array(fk_xyz, dtype=float))
         world.step(render=True)
         frames += 1
         if frames % 300 == 0:
