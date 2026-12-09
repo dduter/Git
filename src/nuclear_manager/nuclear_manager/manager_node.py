@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from nuclear_interfaces.msg import FacilityState, PatrolAlert, SortDecision
@@ -15,11 +16,19 @@ from nuclear_manager.rule_validator import InspectionInput, RuleValidator
 from nuclear_manager.safety_guard import SafetyGuard
 
 
+def _find_workspace_root() -> Path:
+    """Locate the repository root containing config/drum_specs.yaml regardless of colcon install layout."""
+    for candidate in [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]:
+        if (candidate / "config" / "drum_specs.yaml").is_file():
+            return candidate
+    return Path(__file__).resolve().parents[4]
+
+
 class NuclearManagerNode(Node):
     def __init__(self):
         super().__init__("nuclear_manager_node")
 
-        default_root = Path(__file__).resolve().parents[4]
+        default_root = _find_workspace_root()
         self.declare_parameter("config_dir", str(default_root / "config"))
         self.declare_parameter("audit_dir", str(default_root / "audit_logs"))
 
@@ -122,11 +131,12 @@ def main(args=None):
     node = NuclearManagerNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
