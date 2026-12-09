@@ -164,10 +164,10 @@ def main():
     add_reference_to_stage(carter_usd, "/World/Robots/patrol_carter")
     set_prim_pose(stage, "/World/Robots/patrol_carter", pc["spawn_xyz"], 0.0)
 
-    # Save generated PoC USD stage
+    # Save generated PoC USD stage (Export root layer so World/Stage context stays intact)
     out_usd = ROOT / "scene" / "env_facility_2lane_poc.usd"
     out_usd.parent.mkdir(parents=True, exist_ok=True)
-    omni.usd.get_context().save_as_stage(str(out_usd))
+    stage.GetRootLayer().Export(str(out_usd))
     print(f"[PoC 2] Saved 2-Lane Facility PoC USD -> {out_usd}")
 
     world.reset()
