@@ -1,4 +1,4 @@
-# 중·저준위 방폐물 무인 인수검사 · 차폐 재포장 · 자율 순찰 시스템 전체 구조 · 파이프라인 · 라이브러리 청사진
+# 방사능 폐기물 처리 로봇 — 전체 구조 · 파이프라인 · 라이브러리 청사진
 
 > [!NOTE]
 > 확정된 범위(**반입 → 전수검사(중량·선량·Eye-in-Hand 다각도 스캔) → 적합/재포장 분기 → 적합 `2×2`(4드럼) 일괄 운반 & 부적합 즉시 1개 격리 → Clean/Quarantine 2-통로 분리 이송 → 임시보관 → 저장고 순찰 및 돌발(누적·장애물·만석) 대응, 바닥 누설은 1차 경고 알람**)만 포함하며, 외부 LLM API·영구 처분(동굴 사일로)·X선 투시·HIC·곡면 OCR·바닥 흡착패드 물리 투입은 범위에서 제외합니다.
@@ -38,6 +38,30 @@
 | **④ 차폐 게이트 단일 통행 락** | 차폐 구역 출입 통제 | `Clean Gate` / `Quarantine Gate` 동시 1대 통행(`Zone Lock`) |
 | **⑤ 과적 · 파지 실패 · 무충격 안착 · 만석 비상정지** | Fail-Safe 인터록 | 중량 `250kg` 초과, 림 클램프 잠금 미확인, 전 구역 만석 시 입고 즉시 정지(`SAFETY_STOP`) + **오버팩 투입 시 `0.05 m/s` 저속 바닥 접촉 후 해제(낙하 `0 mm`)** |
 | **⑥ 인수검사 이력 추적 & ALARA** | KORAD 기록 · ICRP ALARA | 드럼별 전 생애 이력(JSONL/CSV) + 수작업 대비 절감 피폭량(`mSv`) 자동 집계 |
+
+### 1.4 오류 · 충돌 · 디버깅용 통합 로그 파일 설계
+
+시뮬레이션 디버깅(파지 실패, 오버팩 벽면 충돌, Nav2 경로 막힘, ROS 2 통신 타임아웃)과 정량 검증을 위해 **모든 노드와 시뮬레이터가 공통 규격의 로그 파일을 `logs/`에 자동 저장**하도록 구현합니다.
+
+| 로그 파일 | 형식 | 기록 대상 및 필수 필드 | 주요 활용처 |
+|---|---|---|---|
+| **`logs/system_debug.log`** | 텍스트 (레벨별 `INFO/WARN/ERROR`) | `timestamp`, `node_name`, `robot_id`, `state/phase`, `message`, `traceback` | ROS 2 노드 예외, Action 타임아웃, 상태 머신 전이 추적 |
+| **`logs/collision_error.jsonl`** | JSON Lines (이벤트 단위) | `timestamp`, `event_type` (`COLLISION`/`GRASP_FAIL`/`PATH_BLOCKED`/`INTERLOCK`/`OVERLOAD`), `robot_id`, `object_pair` (예: `drum_04 ↔ overpack_wall_03`), `contact_force_n`, `pose_world`, `joint_positions`, `snapshot_path` | **물리 충돌 · 드럼 끼임 · 파지 미끄러짐의 정확한 시점·좌표·관절각 역추적** 및 안전성 KPI(충돌 횟수) 자동 집계 |
+| **`logs/drum_audit_log.jsonl` / `.csv`** | JSONL + CSV | `timestamp`, `drum_id`, `defect_class`, `label/dose_grade`, `weight_kg`, `dose_msvh`, `result`, `target_zone/slot`, `alara_saved_msv` | 드럼 전 생애 이력 관리 및 Baseline 비교 실험 리포트 생성 |
+
+> **디버깅 규칙**: 충돌(`COLLISION`) 또는 비상정지(`SAFETY_STOP`) 발생 시 직전 관절 상태(`joint_positions`)·로봇 좌표(`pose_world`)·카메라 스냅샷 경로를 함께 기록해, 시뮬레이션을 재현하지 않아도 원인을 즉시 특정할 수 있게 합니다.
+
+### 1.5 개인 PC(디버깅) ↔ GPU PC(테스트) GitHub 작업 인수인계 규칙
+
+코드 수정·디버깅은 **개인 PC**에서, Isaac Sim 물리·센서 시뮬레이션 실행은 **GPU PC**에서 GitHub(`yongsoo` 브랜치)로 오가며 진행하므로, **매 `push` 직전에 아래 내용을 간단히 정리**해 컨텍스트 단절과 중복 테스트를 방지합니다 (`HANDOFF.md` 또는 `WORKLOG.md` 최상단 + 커밋 메시지).
+
+- **개인 PC → GPU PC (`push` 전 필수 정리)**:
+  1. **직전 수정 요약**: 변경한 파일 경로와 핵심 수정 내용 (1~3줄)
+  2. **GPU PC 테스트 항목**: 실행할 정확한 명령어, 확인할 정상 동작 기준 (예: `KUKA KR210` DOF 출력, 오버팩 바닥 안착 시 충돌 0건, 4대 동시 구동 FPS)
+  3. **가져올 결과물**: 실패/이상 시 개인 PC로 공유할 로그(`logs/collision_error.jsonl`, `logs/system_debug.log` 발췌 또는 터미널 출력)
+- **GPU PC → 개인 PC (테스트 직후 필수 정리)**:
+  1. **테스트 결과 (PASS / FAIL)** 및 발생 증상 한 줄 요약
+  2. **관측 수치 · 오류 로그**: 충돌 좌표·관절각·FPS·에러 메시지를 기록해 개인 PC에서 즉시 원인 분석 및 디버깅 착수
 
 ---
 
@@ -104,6 +128,12 @@ rokey_project_b1_pjt3/
 │   ├── cell_inspection_kuka1.usd
 │   ├── cell_overpack_kuka2.usd
 │   └── assets_drums_packs.usd
+├── logs/                            # 실행 시 자동 생성 (.gitignore 제외)
+│   ├── system_debug.log
+│   ├── collision_error.jsonl
+│   └── drum_audit_log.csv
+├── HANDOFF.md                       # 개인 PC ↔ GPU PC 직전 수정·테스트 인수인계 메모
+├── WORKLOG.md                       # 누적 작업·시행착오 기록
 └── src/
     ├── nuclear_interfaces/
     ├── nuclear_sim_bridge/
@@ -120,11 +150,11 @@ rokey_project_b1_pjt3/
 | **`config/`** | 공통 (Day 1 동결) | `drum_specs.yaml`(규격·중량·4드럼 배치·안전 규율), `facility_zones.yaml`(2-라인·A/B/C 팔레트 도크·슬롯 좌표), `nav2_*.yaml`, YOLO 가중치 |
 | **`scene/`** | 구역별 Reference 분리 | `main_world.usd`(최상위 조합), `env_facility_2lane.usd`, `cell_inspection_kuka1.usd`, `cell_overpack_kuka2.usd`, `assets_drums_packs.usd` |
 | **`nuclear_interfaces`** | 팀원 5 | `msg/`(5종: `DrumInspection`, `DoseReading`, `SortDecision`, `PatrolAlert`, `FacilityState`), `srv/`(2종), `action/`(4종: `ForkliftTransport` 4드럼 배치·스트랩 포함) |
-| **`nuclear_sim_bridge`** | 팀원 1 | `facility_spawner.py`, `virtual_scale_node.py`(`±2%`), `virtual_dosimeter_node.py`(역제곱 + 오버팩 `0.1x`) |
+| **`nuclear_sim_bridge`** | 팀원 1 | `facility_spawner.py`, `virtual_scale_node.py`(`±2%`), `virtual_dosimeter_node.py`(역제곱 + 오버팩 `0.1x`), **PhysX 충돌 감지 이벤트 퍼블리셔** |
 | **`nuclear_vision`** | 팀원 4 | `eye_in_hand_scanner.py`, `yolo_defect_node.py`(6클래스), `grade_pose_estimator.py`(OpenCV/AprilTag + `tf2`), `replicator_sdg.py` |
 | **`nuclear_arm_control`** | 팀원 3 | `kuka_lula_controller.py`(Lula IK + 클램프 + 핸드오프 인터록), `sorter_arm_node.py`(팔 #1), `overpack_arm_node.py`(팔 #2) |
 | **`nuclear_fleet_nav`** | 팀원 2 | `forklift_controller.py`(Nav2 Ackermann + 4드럼 스트랩 + 적재 감속 `0.5m/s`), `patrol_controller.py`(Nova Carter), `traffic_zone_lock.py` |
-| **`nuclear_manager`** | 팀원 5 | `rule_validator.py`(2×2 배치 버퍼 + 즉시 격리), `recovery_fsm.py`(횡단 통로 우회·만석·누적 복구), `safety_guard.py`(혼적·교차 차단), `audit_logger.py`, `monitor_ui.py` |
+| **`nuclear_manager`** | 팀원 5 | `rule_validator.py`(2×2 배치 버퍼 + 즉시 격리), `recovery_fsm.py`(횡단 통로 우회·만석·누적 복구), `safety_guard.py`(혼적·교차 차단), `audit_logger.py`(**오류·충돌·디버깅·이력 통합 로거**), `monitor_ui.py` |
 
 ---
 

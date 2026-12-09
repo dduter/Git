@@ -46,3 +46,6 @@
 - **2026-12-09 14:29 (입고 터널 스폰 반영)**: 차폐 반입 터널(`X=-7.2m`) 내부 1개씩 이벤트 기반 순차 스폰(시드 고정, 정상 70%/이상 30%) 설정과 터널·A/B/C 팔레트 도크 시각화를 `nuclear_waste_architecture_blueprint.md`, `facility_zones.yaml`, `drum_specs.yaml`, `poc2_facility_2lane_scene.py`에 반영 및 구문·단위 테스트 통과.
 
 - **2026-12-09 14:42 (엔드이펙터 · 무충격 안착 반영)**: 진공 흡착 대신 기계식 상단 드럼 림 클램프(Liftomatic Parrot-Beak® / Morse 92 Series 레퍼런스) 및 오버팩 저속 바닥 안착(`0.05 m/s`, 낙하 `0 mm`) 규율을 `nuclear_waste_architecture_blueprint.md`와 `config/drum_specs.yaml`에 반영 후 `origin/yongsoo` 푸시.
+
+- **2026-12-09 14:56 (프로젝트명 · 통합 디버깅 로그 설계 반영)**: `nuclear_waste_architecture_blueprint.md` 제목을 `방사능 폐기물 처리 로봇`으로 변경하고, 1.4절 오류·충돌·디버깅용 통합 로그 파일 설계(`logs/system_debug.log`, `logs/collision_error.jsonl`, `logs/drum_audit_log.jsonl/.csv`) 및 4.1·4.2절 패키지 역할을 추가.
+- **2026-12-09 14:58 (PC 간 인수인계 규칙 추가)**: `nuclear_waste_architecture_blueprint.md`에 1.5절 `개인 PC(디버깅) ↔ GPU PC(테스트) GitHub 작업 인수인계 규칙` 및 `HANDOFF.md`/`WORKLOG.md` 디렉터리 항목 추가.
