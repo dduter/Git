@@ -1,7 +1,7 @@
 """[Day 1-2 PoC 1] KUKA KR210 L150 + 200L Drum (180kg) -> Hollow 320L Overpack Physics Check
 
 실행 (GPU PC A / 데스크탑):
-    isaac_python isaacpjt/nuclear_poc/poc1_kuka_overpack.py
+    isaac_python nuclear_poc/poc1_kuka_overpack.py
 
 검증 항목:
 1. Isaac Sim 5.1 공식 내장 KUKA KR210 L150 USD 로드 및 관절(Drive) 목록 출력
@@ -27,7 +27,7 @@ from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, UsdGeom, UsdPhysics
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 DRUM_CFG = yaml.safe_load((ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
 
 

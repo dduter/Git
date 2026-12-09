@@ -1,7 +1,7 @@
 """[Day 1-2 PoC 2] 2-Lane Concrete-Shielded Nuclear Waste Facility + All 4 Robots FPS Check
 
 실행 (GPU PC A / 데스크탑):
-    isaac_python isaacpjt/nuclear_poc/poc2_facility_2lane_scene.py
+    isaac_python nuclear_poc/poc2_facility_2lane_scene.py
 
 검증 항목:
 1. config/facility_zones.yaml 좌표 기반 2-라인(Clean / Quarantine) 콘크리트 차폐벽 · 게이트 · A/B/C · Q1/Q2 자동 생성
@@ -27,7 +27,7 @@ from isaacsim.core.utils.stage import add_reference_to_stage
 from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, UsdGeom
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 ZONES = yaml.safe_load((ROOT / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
 
 

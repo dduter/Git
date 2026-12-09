@@ -95,3 +95,4 @@
   - 공용 GPU 노트북에서 작업 이어받을 때 `cd ~/rokey_project_b1_pjt3 && git pull origin yongsoo` 실행.
 
 - **2026-12-09 16:33** (`fix(poc3)[pc]`): Isaac Sim 5.1 GPU 테스트에서 `Articulation.get_body_poses()` AttributeError 발생 → `isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py`의 플랜지/손목 포즈 조회를 `SingleXFormPrim.get_world_pose()`로 교체 (`py_compile` 통과).
+- **2026-12-09 16:40** (`chore(repo)[pc]`): 프로젝트 파일과 이론 수업 파일 완전 분리 — `isaacpjt/nuclear_poc/` → 루트 `nuclear_poc/`로 이동(`ROOT` 경로 `parents[2]`→`parents[1]` 및 `HANDOFF.md`/`README.md` 갱신), `src/m0609/` 제거하여 `isaacpjt/`는 이론 수업 전용으로 정리 (`py_compile` 통과).
