@@ -100,3 +100,27 @@
 - **2026-12-09 16:58** (`docs/config[pc]`): 표면선량률 법령 근거 정정(`2.0 mSv/h`=일반 운반물 법정 한도 기반 보수적 ALARA 차폐 기준, 실제 KORAD `WAC-SIL`/전용운반 드럼 상한=`10.0 mSv/h` 명시 및 분류 고시 제2025-11호와 운반·인수 규정 분리) 및 `C`등급 하한 `0.01→0.0 mSv/h` 보정을 `config/drum_specs.yaml`, `rule_validator.py`, `test_safety_and_rules.py`, `nuclear_waste_architecture_blueprint.md`에 반영.
 - **2026-12-09 17:03** (`docs/config[pc]`): 개별 드럼 표면 기준(`2.0 mSv/h`)과 순찰 통로 공간선량률 경보 기준 분리(`zone_dose_alert_msvh: 2.0 → 1.0 mSv/h`) 및 가상 방사능 필드 점선원 정규화 식(`S_i = D_surf * r_min^2`)을 `config/drum_specs.yaml`, `nuclear_waste_architecture_blueprint.md`에 반영 (로컬 전용, GitHub 미푸시).
 - **2026-12-09 17:29** (`feat(manager)[pc]`): 방법 2 반영 — 준위 분류(`AprilTag` → `waste_manifest_db` 원안위 고시 제2025-11호 실제 `Cs-137` 농도 `0.1`/`10`/`1.11×10⁶ Bq/g`)와 차폐 격리(선량계 실측 `> 2.0 mSv/h` → `320L` 오버팩) 완전 분리. ROS 인터페이스 무수정(`DrumInspection.apriltag_id` 활용), `config/drum_specs.yaml`, `rule_validator.py`, `manager_node.py`, `test_safety_and_rules.py`, `nuclear_waste_architecture_blueprint.md` 갱신 (로컬 전용, GitHub 미푸시).
+
+## 2026-12-09 18:27 — 순찰로봇 `nuclear_fleet_nav` 1단계 구현 (2D 지도 · Nav2 장애물 회피 · 지게차 양보 · PatrolZone Action 서버)
+
+- **Goal / Background**: 최종 3D 씬 및 타 파트 구현 완료 전에도 개인 PC(CPU)에서 순찰로봇(`Nova Carter`, `/nova_carter`)을 단독 개발·검증하고, 추후 자율주행 지게차(`Forklift B`)와의 멀티로봇 공존(우선 양보·게이트 락) 및 좁은 통로 장애물 회피·차단 우회 고도화 기반을 마련.
+- **Responsible Agent(s)**: Antigravity (Gemini) 직접 구현 및 단위 테스트·ROS 2 빌드 검증 (로컬 전용, GitHub 미푸시).
+- **Detailed Changes**:
+  - `src/nuclear_fleet_nav/` (`ament_python` 패키지 신규 생성):
+    - `nuclear_fleet_nav/map_generator.py`: `config/facility_zones.yaml` 기반 정적 2D OccupancyGrid 지도 자동 생성 → `config/maps/facility_2lane.pgm` (`360×260 @ 0.05m/px`) 및 `facility_2lane.yaml` 생성.
+    - `nuclear_fleet_nav/patrol_planner.py`: 동측 횡단통로(`[8.8, 0.0]`) 자동 경유 경로 생성, `Forklift B` 우선 양보(`YIELD_GATE_LOCK` / `YIELD_SAME_LANE` / `YIELD_WAYPOINT_OCCUPIED`), 통로 완전 차단 시 동측 횡단통로 우회/스킵 복구(`plan_detour_on_block`), 순찰 통로 공간선량률 경보(`≥ 1.0 mSv/h` `DOSE_SPIKE`) 구현.
+    - `nuclear_fleet_nav/patrol_node.py`: `/nova_carter/patrol_zone` (`PatrolZone.action`) 서버 구현. `use_mock_nav=true`(개인 PC 단독 테스트)와 `use_mock_nav=false`(실제 Nav2 `NavigateToPose` + 주행 중 지게차 실시간 양보) 이중 모드 지원.
+    - `launch/patrol_nav2.launch.py`: Mock 단독 / Full Nav2 겸용 런치 파일.
+    - `test/test_patrol_and_map.py`: 2D 지도 기하·게이트·웨이포인트 검증, 횡단통로 경유, 지게차 양보, 차단 우회·선량 경보 단위 테스트 4건.
+  - `config/nav2_patrol.yaml`: ROS 2 Jazzy 설치 플러그인 사전 확인 후 `SmacPlanner2D` + `RotationShimController(DWBLocalPlanner)` + LiDAR 실시간 장애물 회피(`obstacle_layer` + `inflation_radius: 0.60`) + `/nova_carter` 네임스페이스 격리 설정 작성.
+- **Trial-and-Error / Troubleshooting (시행착오)**:
+  - 작성 전 `/opt/ros/jazzy/lib/`의 실제 설치 플러그인을 점검해 `nav2_mppi_controller`가 미설치 상태임을 사전 확인하고, 기본 설치된 `SmacPlanner2D` + `RotationShimController` + `DWBLocalPlanner` 조합으로 구성해 런타임 플러그인 누락 오류를 예방.
+- **Verification & Review**:
+  - `python3 -m nuclear_fleet_nav.map_generator` → `config/maps/facility_2lane.pgm/.yaml` 생성 성공.
+  - `pytest src/nuclear_fleet_nav/test/test_patrol_and_map.py -v` → `4 passed in 0.08s`.
+  - `colcon build --packages-select nuclear_fleet_nav` → 성공 (`0.99s`).
+- **Follow-ups / Caveats**:
+  - 개인 PC에서 `ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_mock_nav:=true use_sim_time:=false` + `ros2 action send_goal /nova_carter/patrol_zone ...`로 즉시 동작 확인 가능.
+  - 다음 단계로 GPU PC에서 `Nova Carter` ROS 2 브리지(`/nova_carter/scan`, `/odom`, `/cmd_vel`, `TF`)를 띄워 `use_mock_nav:=false`로 Nav2 실주행·장애물 회피 검증 진행.
+
+- **2026-12-09 18:36** (`feat(nav)[pc]`): GPU PC 단독 Nav2 장애물 회피·지게차 공존 테스트 스크립트 `src/nuclear_fleet_nav/scripts/poc4_patrol_nav2_sim.py` 작성(2D 지도와 1:1 일치하는 차폐벽/Bay 격벽 + 부분 장애물/전도 드럼/`--block-clean-lane`/`--with-forklift` 옵션 + `Nova_Carter_ROS.usd` `/nova_carter` 네임스페이스 자동 패치), `map_generator.py` Bay 격벽 반영 및 `config/maps/facility_2lane.pgm/.yaml` 재생성 (`pytest 4/4`, `py_compile` 통과, 로컬 전용).

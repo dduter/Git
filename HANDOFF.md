@@ -30,6 +30,29 @@ isaac_python src/nuclear_arm_control/scripts/poc3_kuka2_overpack_seal.py --mass 
   3. 이어서 `5 kg` 뚜껑을 파지해 오버팩 상단에 안착(`lid_Z ≈ 1.155 m`) 후 `RETURN_HOME` 완료
   4. `logs/collision_error.jsonl`에 벽면 충돌 기록 **0건**
 
+### 신규 테스트: PoC 4 — `Nova Carter` + `Nav2` 단독 자율 순찰 · 장애물 회피 (`nuclear_fleet_nav`)
+```bash
+# 터미널 1: Isaac Sim 5.1 임시 2-라인 시설 + Nova Carter + 통로 장애물 (최종 씬 없이 단독 실행)
+isaac_python src/nuclear_fleet_nav/scripts/poc4_patrol_nav2_sim.py
+# (옵션) 통로 완전 차단 우회 테스트: --block-clean-lane
+# (옵션) 지게차 공존/양보 테스트:    --with-forklift
+
+# 터미널 2: ROS 2 Nav2 + 순찰 Action 서버 실행
+cd ~/rokey_project_b1_pjt3
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_mock_nav:=false use_sim_time:=true
+
+# 터미널 3: 순찰 명령 전송
+cd ~/rokey_project_b1_pjt3
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 action send_goal --feedback /nova_carter/patrol_zone nuclear_interfaces/action/PatrolZone \
+  "{target_zones: ['A', 'B', 'C', 'Q2', 'Q1'], stop_on_alert: false}"
+```
+- **정상 판정 기준**:
+  1. 터미널 1 시작 시 `[PoC 4] Inspected/patched ... ROS 2 OmniGraph nodes` 로그와 `ros2 topic list | grep nova_carter`에 `/nova_carter/scan`, `/nova_carter/odom`, `/nova_carter/cmd_vel` 확인
+  2. `Nova Carter`가 통로 부분 장애물(`aisle_crate_clean`, `aisle_crate_quarantine`)을 LiDAR + `Nav2`로 부드럽게 우회하며 `A → B → C → 동측 횡단통로 → Q2 → Q1` 완주
+  3. `--block-clean-lane` 실행 시 차단 감지 → `LANE_BLOCKED` 발행 후 동측 횡단통로 우회 동작 확인
+
 ## 3. 테스트 후 개인 PC로 회신할 정보
 - **PASS / FAIL 요약** (어느 단계에서 멈추거나 어긋났는지 1~2줄)
 - `logs/system_debug.log`의 `[INIT]` 줄(`DOFs`, `bodies`, `detected_axis`)과 마지막 `[DONE]` 줄(`drum_Z`, `drum_radial_err`, `lid_Z`)

@@ -1,0 +1,255 @@
+# ROS 2 Jazzy Nav2 Configuration for Nova Carter Patrol Robot (/nova_carter)
+# Tuned for:
+# - 2-Lane Concrete-Shielded Nuclear Waste Hall (aisle width 2.4~2.6m, gates 2.6m)
+# - Dynamic obstacle avoidance (dropped drums, aisle boxes, moving Forklift B)
+# - Multi-robot namespace isolation (/nova_carter/*, ready for future /forklift_b/*)
+
+/nova_carter/amcl:
+  ros__parameters:
+    use_sim_time: True
+    alpha1: 0.15
+    alpha2: 0.15
+    alpha3: 0.15
+    alpha4: 0.15
+    alpha5: 0.15
+    base_frame_id: "nova_carter/base_link"
+    global_frame_id: "map"
+    odom_frame_id: "nova_carter/odom"
+    scan_topic: "/nova_carter/scan"
+    laser_model_type: "likelihood_field"
+    max_beams: 90
+    max_particles: 2000
+    min_particles: 500
+    pf_err: 0.05
+    pf_z: 0.99
+    robot_model_type: "nav2_amcl::DifferentialMotionModel"
+    set_initial_pose: True
+    initial_pose:
+      x: 1.2
+      y: -2.5
+      z: 0.0
+      yaw: 0.0
+    transform_tolerance: 0.5
+    update_min_a: 0.15
+    update_min_d: 0.15
+
+/nova_carter/bt_navigator:
+  ros__parameters:
+    use_sim_time: True
+    global_frame: "map"
+    robot_base_frame: "nova_carter/base_link"
+    odom_topic: "/nova_carter/odom"
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    wait_for_service_timeout: 1000
+    navigators: ["navigate_to_pose", "navigate_through_poses"]
+    navigate_to_pose:
+      plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
+    navigate_through_poses:
+      plugin: "nav2_bt_navigator::NavigateThroughPosesNavigator"
+
+/nova_carter/controller_server:
+  ros__parameters:
+    use_sim_time: True
+    controller_frequency: 20.0
+    costmap_update_timeout: 0.30
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.5
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+    odom_topic: "/nova_carter/odom"
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.30
+      movement_time_allowance: 8.0
+
+    general_goal_checker:
+      stateful: True
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 0.25
+
+    # RotationShimController aligns heading cleanly before entering narrow aisles,
+    # then hands off to DWB for smooth real-time LiDAR obstacle avoidance
+    FollowPath:
+      plugin: "nav2_rotation_shim_controller::RotationShimController"
+      primary_controller: "dwb_core::DWBLocalPlanner"
+      angular_dist_threshold: 0.785
+      forward_sampling_distance: 0.5
+      rotate_to_heading_angular_vel: 1.0
+      max_angular_accel: 2.0
+      simulate_ahead_time: 1.0
+      rotate_to_goal_heading: True
+
+      debug_trajectory_details: False
+      min_vel_x: 0.0
+      min_vel_y: 0.0
+      max_vel_x: 0.85
+      max_vel_y: 0.0
+      max_vel_theta: 1.0
+      min_speed_xy: 0.0
+      max_speed_xy: 0.85
+      min_speed_theta: 0.0
+      acc_lim_x: 1.5
+      acc_lim_y: 0.0
+      acc_lim_theta: 2.0
+      decel_lim_x: -2.0
+      decel_lim_y: 0.0
+      decel_lim_theta: -2.5
+      vx_samples: 20
+      vy_samples: 1
+      vtheta_samples: 24
+      sim_time: 1.8
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      transform_tolerance: 0.2
+      xy_goal_tolerance: 0.25
+      trans_stopped_velocity: 0.15
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 0.05
+      PathAlign.scale: 28.0
+      PathAlign.forward_point_distance: 0.25
+      GoalAlign.scale: 20.0
+      GoalAlign.forward_point_distance: 0.25
+      PathDist.scale: 28.0
+      GoalDist.scale: 20.0
+      RotateToGoal.scale: 32.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: -1.0
+
+/nova_carter/local_costmap:
+  local_costmap:
+    ros__parameters:
+      use_sim_time: True
+      update_frequency: 10.0
+      publish_frequency: 5.0
+      global_frame: "nova_carter/odom"
+      robot_base_frame: "nova_carter/base_link"
+      rolling_window: True
+      width: 6
+      height: 6
+      resolution: 0.05
+      robot_radius: 0.36
+      plugins: ["obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: "scan"
+        scan:
+          topic: "/nova_carter/scan"
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 8.0
+          raytrace_min_range: 0.15
+          obstacle_max_range: 6.5
+          obstacle_min_range: 0.15
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.60
+      always_send_full_costmap: True
+
+/nova_carter/global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: True
+      update_frequency: 2.0
+      publish_frequency: 1.0
+      global_frame: "map"
+      robot_base_frame: "nova_carter/base_link"
+      robot_radius: 0.36
+      resolution: 0.05
+      track_unknown_space: False
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: True
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: "scan"
+        scan:
+          topic: "/nova_carter/scan"
+          max_obstacle_height: 2.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 8.0
+          raytrace_min_range: 0.15
+          obstacle_max_range: 6.5
+          obstacle_min_range: 0.15
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.65
+      always_send_full_costmap: True
+
+/nova_carter/map_server:
+  ros__parameters:
+    use_sim_time: True
+    yaml_filename: ""
+
+/nova_carter/planner_server:
+  ros__parameters:
+    use_sim_time: True
+    expected_planner_frequency: 10.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_smac_planner::SmacPlanner2D"
+      tolerance: 0.25
+      downsample_costmap: False
+      allow_unknown: False
+      max_iterations: 1000000
+      max_on_approach_iterations: 1000
+      max_planning_time: 2.0
+      cost_travel_multiplier: 2.5
+      use_final_approach_orientation: False
+      smoother:
+        max_iterations: 1000
+        w_smooth: 0.3
+        w_data: 0.2
+        tolerance: 1.0e-10
+
+/nova_carter/behavior_server:
+  ros__parameters:
+    use_sim_time: True
+    costmap_topic: "local_costmap/costmap_raw"
+    footprint_topic: "local_costmap/published_footprint"
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "wait"]
+    spin:
+      plugin: "nav2_behaviors::Spin"
+    backup:
+      plugin: "nav2_behaviors::BackUp"
+    wait:
+      plugin: "nav2_behaviors::Wait"
+    global_frame: "nova_carter/odom"
+    robot_base_frame: "nova_carter/base_link"
+    transform_tolerance: 0.2
+    simulate_ahead_time: 2.0
+    max_rotational_vel: 0.8
+    min_rotational_vel: 0.3
+    rotational_acc_lim: 2.0
+
+/nova_carter/velocity_smoother:
+  ros__parameters:
+    use_sim_time: True
+    smoothing_frequency: 20.0
+    scale_velocities: False
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.85, 0.0, 1.0]
+    min_velocity: [-0.30, 0.0, -1.0]
+    max_accel: [1.5, 0.0, 2.0]
+    max_decel: [-2.0, 0.0, -2.5]
+    odom_topic: "/nova_carter/odom"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0

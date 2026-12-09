@@ -1,0 +1,267 @@
+"""Pure-Python patrol route planner, Forklift B right-of-way yield, detour recovery, and dose-spike checks.
+
+Designed for zero-ROS CPU unit testing and future multi-robot coexistence with Forklift B:
+- Automatically inserts East Cross-Aisle transition waypoints when switching between Clean (North)
+  and Quarantine (South) lanes so Nova Carter never crosses the central horizontal shielding wall.
+- Enforces Forklift B right-of-way yield (heavy 4-drum radioactive pallet carrier always gets priority
+  in narrow aisles and shielded gates to prevent head-on deadlocks).
+- Handles blocked-aisle recovery (emits LANE_BLOCKED alert + re-routes via East Cross-Aisle or skips
+  unreachable zone cleanly so the remaining patrol still completes).
+- Monitors ambient radiation against drum_specs.yaml radiation_field.zone_dose_alert_msvh (1.0 mSv/h).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from typing import Dict, List, Optional, Tuple
+
+
+@dataclass
+class PatrolWaypoint:
+    zone_id: str          # "A", "B", "C", "Q1", "Q2", "CROSS_AISLE", "YIELD_PULLOFF"
+    x: float
+    y: float
+    yaw_rad: float
+    lane: str             # "CLEAN", "QUARANTINE", "CROSS_AISLE"
+    is_transition: bool = False
+
+
+@dataclass
+class YieldDecision:
+    should_yield: bool
+    reason: str
+    standoff_xy: Optional[Tuple[float, float]] = None
+
+
+@dataclass
+class DoseAlertPayload:
+    triggered: bool
+    severity: str         # "LOW", "MEDIUM", "HIGH"
+    zone_id: str
+    dose_msvh: float
+    summary: str
+
+
+@dataclass
+class DetourDecision:
+    action: str           # "DETOUR_VIA_CROSS_AISLE", "SKIP_ZONE", "ABORT"
+    detour_waypoints: List[PatrolWaypoint] = field(default_factory=list)
+    reason: str = ""
+
+
+class PatrolPlanner:
+    """Deterministic patrol waypoint planner + multi-robot Forklift yield & obstacle recovery engine."""
+
+    def __init__(self, facility_zones: dict, drum_specs: dict):
+        self.facility_zones = facility_zones
+        self.drum_specs = drum_specs
+
+        rf = drum_specs.get("radiation_field", {})
+        self.zone_dose_alert_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0))
+
+        lanes = facility_zones["lanes"]
+        self.clean_lane_y: float = float(lanes["clean_lane"]["y_center_m"])
+        self.quarantine_lane_y: float = float(lanes["quarantine_lane"]["y_center_m"])
+        self.cross_aisle_x: float = float(lanes["cross_aisle_east"]["x_center_m"])
+        self.clean_gate_xy: Tuple[float, float] = tuple(
+            map(float, facility_zones["gates"]["clean_gate"]["center_xy"])
+        )
+        self.quarantine_gate_xy: Tuple[float, float] = tuple(
+            map(float, facility_zones["gates"]["quarantine_gate"]["center_xy"])
+        )
+
+        # Build canonical zone -> patrol inspection point along the aisle facing each bay
+        self.zone_waypoints: Dict[str, PatrolWaypoint] = {}
+        for z_id, zcfg in facility_zones["storage_zones"].items():
+            ex, _ = map(float, zcfg["entry_xy"])
+            lane = str(zcfg["lane"]).upper()
+            if lane == "CLEAN":
+                # Face North (+pi/2) into Bay A/B/C from Clean Lane centerline
+                wp = PatrolWaypoint(z_id, ex, self.clean_lane_y, math.pi / 2.0, "CLEAN")
+            else:
+                # Face South (-pi/2) into Bay Q1/Q2 from Quarantine Lane centerline
+                wp = PatrolWaypoint(z_id, ex, self.quarantine_lane_y, -math.pi / 2.0, "QUARANTINE")
+            self.zone_waypoints[z_id] = wp
+
+        # Safe pull-off pockets along East Cross-Aisle & lane margins for yielding to Forklift B
+        self.yield_standoff_points: Dict[str, Tuple[float, float]] = {
+            "CLEAN": (self.cross_aisle_x, self.clean_lane_y),
+            "QUARANTINE": (self.cross_aisle_x, self.quarantine_lane_y),
+            "CROSS_AISLE": (self.cross_aisle_x, 0.0),
+        }
+
+    def classify_lane(self, x: float, y: float) -> str:
+        if x >= self.cross_aisle_x - 1.0:
+            return "CROSS_AISLE"
+        return "CLEAN" if y >= -0.3 else "QUARANTINE"
+
+    def build_route(
+        self,
+        target_zones: List[str],
+        start_xy: Tuple[float, float],
+    ) -> List[PatrolWaypoint]:
+        """Build collision-free patrol waypoint sequence with East Cross-Aisle transitions."""
+        zones = list(target_zones) if target_zones else ["A", "B", "C", "Q2", "Q1"]
+        route: List[PatrolWaypoint] = []
+        cur_lane = self.classify_lane(start_xy[0], start_xy[1])
+
+        for z_id in zones:
+            if z_id not in self.zone_waypoints:
+                continue
+            target = self.zone_waypoints[z_id]
+            # Crossing between North (CLEAN) and South (QUARANTINE) must pass through East Cross-Aisle
+            if cur_lane in ("CLEAN", "QUARANTINE") and target.lane != cur_lane:
+                if cur_lane == "CLEAN":
+                    route.append(
+                        PatrolWaypoint(
+                            "CROSS_AISLE_N", self.cross_aisle_x, self.clean_lane_y, -math.pi / 2.0,
+                            "CROSS_AISLE", is_transition=True,
+                        )
+                    )
+                    route.append(
+                        PatrolWaypoint(
+                            "CROSS_AISLE_MID", self.cross_aisle_x, 0.0, -math.pi / 2.0,
+                            "CROSS_AISLE", is_transition=True,
+                        )
+                    )
+                    route.append(
+                        PatrolWaypoint(
+                            "CROSS_AISLE_S", self.cross_aisle_x, self.quarantine_lane_y, math.pi,
+                            "CROSS_AISLE", is_transition=True,
+                        )
+                    )
+                else:
+                    route.append(
+                        PatrolWaypoint(
+                            "CROSS_AISLE_S", self.cross_aisle_x, self.quarantine_lane_y, math.pi / 2.0,
+                            "CROSS_AISLE", is_transition=True,
+                        )
+                    )
+                    route.append(
+                        PatrolWaypoint(
+                            "CROSS_AISLE_MID", self.cross_aisle_x, 0.0, math.pi / 2.0,
+                            "CROSS_AISLE", is_transition=True,
+                        )
+                    )
+                    route.append(
+                        PatrolWaypoint(
+                            "CROSS_AISLE_N", self.cross_aisle_x, self.clean_lane_y, math.pi,
+                            "CROSS_AISLE", is_transition=True,
+                        )
+                    )
+            route.append(target)
+            cur_lane = target.lane
+
+        return route
+
+    def evaluate_forklift_yield(
+        self,
+        patrol_xy: Tuple[float, float],
+        forklift_xy: Optional[Tuple[float, float]],
+        next_wp: Optional[PatrolWaypoint] = None,
+        yield_distance_m: float = 2.6,
+        gate_clearance_m: float = 2.0,
+    ) -> YieldDecision:
+        """Give Forklift B strict right-of-way in shared aisles and shielded gates."""
+        if forklift_xy is None:
+            return YieldDecision(False, "NO_FORKLIFT_DATA")
+
+        px, py = patrol_xy
+        fx, fy = forklift_xy
+        dist = math.hypot(px - fx, py - fy)
+        p_lane = self.classify_lane(px, py)
+        f_lane = self.classify_lane(fx, fy)
+
+        # 1. Shared shielded gate Zone Lock check (never enter a gate occupied by Forklift B)
+        for gate_name, (gx, gy) in (
+            ("clean_gate", self.clean_gate_xy),
+            ("quarantine_gate", self.quarantine_gate_xy),
+        ):
+            forklift_in_gate = math.hypot(fx - gx, fy - gy) <= gate_clearance_m
+            patrol_near_gate = math.hypot(px - gx, py - gy) <= (gate_clearance_m + 1.0)
+            if forklift_in_gate and patrol_near_gate:
+                return YieldDecision(
+                    True,
+                    f"YIELD_GATE_LOCK:{gate_name}",
+                    standoff_xy=self.yield_standoff_points.get(p_lane),
+                )
+
+        # 2. Same-lane close proximity check (Forklift B carries up to ~745 kg -> strict right-of-way)
+        if p_lane == f_lane and dist <= yield_distance_m:
+            return YieldDecision(
+                True,
+                f"YIELD_SAME_LANE:{p_lane} dist={dist:.2f}m",
+                standoff_xy=self.yield_standoff_points.get(p_lane),
+            )
+
+        # 3. Target waypoint directly occupied by Forklift B
+        if next_wp is not None and math.hypot(fx - next_wp.x, fy - next_wp.y) <= 1.6:
+            return YieldDecision(
+                True,
+                f"YIELD_WAYPOINT_OCCUPIED:{next_wp.zone_id}",
+                standoff_xy=self.yield_standoff_points.get(p_lane),
+            )
+
+        return YieldDecision(False, "CLEAR")
+
+    def plan_detour_on_block(
+        self,
+        blocked_wp: PatrolWaypoint,
+        remaining_wps: List[PatrolWaypoint],
+        patrol_xy: Tuple[float, float],
+    ) -> DetourDecision:
+        """Compute deterministic recovery when Nav2 cannot traverse a fully blocked aisle."""
+        # If there are still waypoints in the opposite lane, detour via East Cross-Aisle
+        other_lane_wps = [w for w in remaining_wps if not w.is_transition and w.lane != blocked_wp.lane]
+        if other_lane_wps:
+            target_zones = [w.zone_id for w in other_lane_wps]
+            detour_route = self.build_route(target_zones, patrol_xy)
+            return DetourDecision(
+                action="DETOUR_VIA_CROSS_AISLE",
+                detour_waypoints=detour_route,
+                reason=f"Zone {blocked_wp.zone_id} blocked; rerouting via East Cross-Aisle to {target_zones}",
+            )
+
+        # If another zone in the same lane remains beyond the blocked one, skip the blocked zone
+        same_lane_remaining = [
+            w for w in remaining_wps if not w.is_transition and w.zone_id != blocked_wp.zone_id
+        ]
+        if same_lane_remaining:
+            return DetourDecision(
+                action="SKIP_ZONE",
+                detour_waypoints=same_lane_remaining,
+                reason=f"Zone {blocked_wp.zone_id} blocked; skipping to remaining zones {[w.zone_id for w in same_lane_remaining]}",
+            )
+
+        return DetourDecision(
+            action="ABORT",
+            detour_waypoints=[],
+            reason=f"Final patrol target {blocked_wp.zone_id} unreachable due to lane blockage",
+        )
+
+    def check_dose_spike(self, zone_id: str, ambient_dose_msvh: float) -> DoseAlertPayload:
+        """Evaluate ambient dose rate against patrol-lane alert threshold (default 1.0 mSv/h)."""
+        if ambient_dose_msvh >= self.zone_dose_alert_msvh * 2.0:
+            return DoseAlertPayload(
+                triggered=True,
+                severity="HIGH",
+                zone_id=zone_id,
+                dose_msvh=ambient_dose_msvh,
+                summary=f"Critical ambient dose {ambient_dose_msvh:.2f} mSv/h in {zone_id} (>= {self.zone_dose_alert_msvh * 2.0:.1f})",
+            )
+        if ambient_dose_msvh >= self.zone_dose_alert_msvh:
+            return DoseAlertPayload(
+                triggered=True,
+                severity="MEDIUM",
+                zone_id=zone_id,
+                dose_msvh=ambient_dose_msvh,
+                summary=f"Ambient dose spike {ambient_dose_msvh:.2f} mSv/h in {zone_id} (>= {self.zone_dose_alert_msvh:.1f})",
+            )
+        return DoseAlertPayload(
+            triggered=False,
+            severity="LOW",
+            zone_id=zone_id,
+            dose_msvh=ambient_dose_msvh,
+            summary="Normal ambient dose",
+        )
