@@ -58,6 +58,7 @@ class NuclearManagerNode(Node):
             label_grade=ins.label_grade,
             measured_weight_kg=ins.measured_weight_kg,
             measured_dose_msvh=ins.measured_dose_msvh,
+            apriltag_id=ins.apriltag_id if ins.apriltag_id >= 0 else None,
         )
         out = self.validator.evaluate(inp, reserve=True)
         saved = self.audit.record(inp, out)

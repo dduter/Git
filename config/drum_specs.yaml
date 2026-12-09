@@ -46,34 +46,58 @@ containers:
     strap_lock_during_transit: true
 
 radiation_policy:
-  legal_reference: "NSSC Notice No. 2025-11 (classification) & NSSC Packaging/Transport Regs / KORAD WAC-SIL (dose rate)" # 분류: 원안위 고시 제2025-11호(Bq/g) / 선량률: 포장·운반 규정 및 KORAD 인수기준
-  reference_nuclide: "Cs-137"           # Single representative gamma marker nuclide (Bq/g <-> mSv/h 1:1)
-  korad_surface_dose_limit_msvh: 2.0    # Conservative in-house ALARA shielding trigger (= general non-exclusive transport legal limit 2.0 mSv/h); >2.0 mSv/h requires 320L overpack shielding
+  legal_reference: "NSSC Notice No. 2025-11 (classification, Bq/g) & NSSC Packaging/Transport Regs / KORAD WAC-SIL (surface dose, mSv/h)" # 분류: 원안위 고시 제2025-11호(Bq/g) / 차폐·선량률: 포장·운반 규정 및 KORAD 인수기준
+  classification_method: "nssc_2025_11_activity_concentration_bq_g" # AprilTag -> manifest DB (Cs-137 Bq/g) for A/B/C grade; dosimeter (mSv/h) for shielding/overpack check
+  reference_nuclide: "Cs-137"           # Representative gamma marker nuclide for NSSC Notice No. 2025-11 thresholds
+  clearance_limit_bq_g: 0.1             # Self-disposal / clearance threshold (< 0.1 Bq/g for Cs-137)
+  korad_surface_dose_limit_msvh: 2.0    # Conservative in-house ALARA shielding trigger (= general non-exclusive transport legal limit 2.0 mSv/h); >2.0 mSv/h (e.g. high-dose ILW filter) requires 320L overpack shielding
   korad_exclusive_use_limit_msvh: 10.0  # Reference: KORAD WAC-SIL & exclusive-use drum surface dose acceptance limit (10.0 mSv/h; vehicle exterior remains <= 2.0 mSv/h)
   worker_expected_dose_msv_yr: 3.39     # Waste inspection worker predicted dose (~7x plant avg 0.5 mSv/yr)
   korad_mgmt_limit_msv_yr: 20.0         # KORAD internal limit (legal max 50 mSv/yr, 100 mSv/5yr)
 
 radiation_grades:
-  # Surface dose rate proxy ranges (mSv/h) under Cs-137 single-nuclide assumption within conservative <= 2.0 mSv/h operational limit
-  # Note: Legal classification is by nuclide activity concentration (Bq/g), never by drum mass.
+  # Primary legal classification: NSSC Notice No. 2025-11 Cs-137 activity concentration (Bq/g) via AprilTag manifest DB.
+  # dose_msvh_min/max are retained solely as fallback reference ranges when manifest/apriltag_id is omitted in mock tests.
   A:
-    name: "intermediate_level"    # 중준위 (ILW) -> Bay A
+    name: "intermediate_level"    # 중준위 (ILW) -> Bay A (Cs-137 >= 1.11e6 Bq/g)
     band_color: "red"
     apriltag_id_range: [10, 19]
+    activity_bq_g_min: 1110000.0  # 1.11 x 10^6 Bq/g (NSSC Notice No. 2025-11 Appendix 2)
+    activity_bq_g_max: null       # Unbounded upper (high-dose gamma ILW >2.0 mSv/h triggers 320L shielded overpack)
     dose_msvh_min: 0.5
     dose_msvh_max: 2.0
   B:
-    name: "low_level"             # 저준위 (LLW) -> Bay B
+    name: "low_level"             # 저준위 (LLW) -> Bay B (10 <= Cs-137 < 1.11e6 Bq/g)
     band_color: "yellow"
     apriltag_id_range: [20, 29]
+    activity_bq_g_min: 10.0       # 100x clearance limit (0.1 x 100 = 10 Bq/g)
+    activity_bq_g_max: 1110000.0  # Exclusive upper bound (< 1.11e6 Bq/g)
     dose_msvh_min: 0.1
     dose_msvh_max: 0.5
   C:
-    name: "very_low_level"        # 극저준위 (VLLW) -> Bay C
+    name: "very_low_level"        # 극저준위 (VLLW) -> Bay C (0.1 <= Cs-137 < 10 Bq/g)
     band_color: "green"
     apriltag_id_range: [30, 39]
+    activity_bq_g_min: 0.1        # Clearance limit (NSSC Notice No. 2025-11 Appendix 1)
+    activity_bq_g_max: 10.0       # Exclusive upper bound (< 10 Bq/g)
     dose_msvh_min: 0.0
     dose_msvh_max: 0.1
+
+waste_manifest_db:
+  # Generator-submitted assay database keyed by AprilTag ID (Cs-137 activity concentration in Bq/g)
+  # Exact ID records take precedence; any other ID within apriltag_id_range uses default_activity_bq_g_by_grade.
+  default_activity_bq_g_by_grade:
+    A: 2500000.0                  # 2.5e6 Bq/g (ILW)
+    B: 5000.0                     # 5.0e3 Bq/g (LLW)
+    C: 2.5                        # 2.5 Bq/g (VLLW)
+  records:
+    10: {activity_bq_g: 2500000.0, waste_type: "ilw_beta_alpha_daw"}        # Low-gamma beta/alpha ILW (<=2.0 mSv/h -> Bay A)
+    11: {activity_bq_g: 1500000.0, waste_type: "ilw_hvac_filter_compressed"} # Compressed contaminated filter (<=2.0 mSv/h -> Bay A)
+    12: {activity_bq_g: 5000000.0, waste_type: "ilw_high_dose_filter"}      # High-dose gamma ILW filter (>2.0 mSv/h -> 320L overpack)
+    20: {activity_bq_g: 5000.0,    waste_type: "llw_daw_compressed"}        # Typical compressed DAW drum (-> Bay B)
+    21: {activity_bq_g: 120000.0,  waste_type: "llw_hvac_hepa_filter"}      # HVAC HEPA air filter (-> Bay B)
+    30: {activity_bq_g: 2.5,       waste_type: "vllw_daw_ppe"}              # Protective suits/gloves (-> Bay C)
+    31: {activity_bq_g: 0.5,       waste_type: "vllw_metal_scrap"}          # Very-low-level scrap (-> Bay C)
 
 virtual_sensors:
   scale_noise_sigma_ratio: 0.02   # ±2% Gaussian noise on conveyor scale

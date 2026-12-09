@@ -3,8 +3,9 @@
 Handles normal & deterministic exception rules with zero LLM latency or hallucination:
 - Exterior defect check (YOLO class != drum_normal)
 - Weight range check (105~180kg valid for KUKA KR210 + ~30kg clamp, >180kg SAFETY_STOP -> KR500/crane reroute)
-- Surface dose check (conservative ALARA trigger = general non-exclusive transport legal limit <= 2.0 mSv/h under Cs-137 single-nuclide proxy; actual KORAD WAC-SIL / exclusive-use drum limit is 10.0 mSv/h; >2.0 mSv/h -> FAIL overpack)
-- Label-vs-dose mismatch (bidirectional, when physically normal & <= 2.0 mSv/h): reclassify by measured dose grade (RECLASSIFIED_PASS -> Bay A/B/C) + audit warning instead of wasting 320L overpack
+- Legal grade classification (NSSC Notice No. 2025-11, Cs-137 Bq/g via AprilTag manifest DB: C=0.1~10, B=10~1.11e6, A>=1.11e6 Bq/g; falls back to dose range when apriltag_id/activity is omitted)
+- Independent surface dose shielding check (conservative ALARA trigger = general non-exclusive transport legal limit <= 2.0 mSv/h; KORAD WAC-SIL exclusive-use limit is 10.0 mSv/h; >2.0 mSv/h such as high-dose ILW filter -> FAIL 320L shielded overpack)
+- Label-vs-manifest/measured mismatch (bidirectional, when physically normal & <= 2.0 mSv/h): reclassify by authoritative grade (RECLASSIFIED_PASS -> Bay A/B/C) + audit warning instead of wasting 320L overpack
 - Clean drums (PASS): staged on grade-dedicated 2x2 pallets (A/B/C); Forklift dispatches on 4th drum (75% fewer trips)
 - Quarantine drums (FAIL): NEVER delayed for batching; immediately dispatched 1-by-1 to Q1 (or Q2 spillover)
 - Facility-wide full-capacity Safety Interlock
@@ -25,6 +26,8 @@ class InspectionInput:
     label_grade: str
     measured_weight_kg: float
     measured_dose_msvh: float
+    apriltag_id: Optional[int] = None
+    activity_bq_per_g: Optional[float] = None
 
 
 @dataclass
@@ -55,6 +58,10 @@ class RuleValidator:
         self.weight_min_kg, self.weight_max_kg = map(float, d200["valid_mass_range_kg"])
         self.overload_stop_kg = float(d200["overload_stop_kg"])
         self.grades = drum_specs["radiation_grades"]
+        self.manifest_db = drum_specs.get("waste_manifest_db", {})
+        self.clearance_limit_bq_g: float = float(
+            drum_specs.get("radiation_policy", {}).get("clearance_limit_bq_g", 0.1)
+        )
         self.korad_dose_limit_msvh: float = float(
             drum_specs.get("radiation_policy", {}).get("korad_surface_dose_limit_msvh", 2.0)
         )
@@ -71,13 +78,61 @@ class RuleValidator:
 
         self.intake_interlock_active: bool = False
 
+    def lookup_manifest_activity_bq_g(self, apriltag_id: int) -> Optional[float]:
+        """Look up generator-submitted Cs-137 activity concentration (Bq/g) by AprilTag ID."""
+        records = self.manifest_db.get("records", {})
+        rec = records.get(apriltag_id)
+        if rec is None:
+            rec = records.get(str(apriltag_id))
+        if rec is not None and "activity_bq_g" in rec:
+            return float(rec["activity_bq_g"])
+
+        defaults = self.manifest_db.get("default_activity_bq_g_by_grade", {})
+        for grade in ("A", "B", "C"):
+            id_range = self.grades[grade].get("apriltag_id_range")
+            if id_range and int(id_range[0]) <= apriltag_id <= int(id_range[1]):
+                if grade in defaults:
+                    return float(defaults[grade])
+        return None
+
+    def classify_activity_grade(self, activity_bq_g: float) -> str:
+        """Classify ILW(A)/LLW(B)/VLLW(C) strictly per NSSC Notice No. 2025-11 Cs-137 Bq/g."""
+        if activity_bq_g < 0.0:
+            return "OUT_OF_RANGE"
+        if activity_bq_g < self.clearance_limit_bq_g:
+            return "CLEARANCE"
+        for grade in ("A", "B", "C"):
+            g = self.grades[grade]
+            lo = g.get("activity_bq_g_min")
+            hi = g.get("activity_bq_g_max")
+            if lo is None:
+                continue
+            lo_f = float(lo)
+            if hi is None:
+                if activity_bq_g >= lo_f:
+                    return grade
+            elif lo_f <= activity_bq_g < float(hi):
+                return grade
+        return "OUT_OF_RANGE"
+
     def classify_dose_grade(self, dose_msvh: float) -> str:
-        """Map surface dose rate (mSv/h) to KORAD grade A (ILW), B (LLW), or C (VLLW)."""
+        """Fallback surface dose rate (mSv/h) grade mapping when manifest/activity is unavailable."""
         for grade in ("A", "B", "C"):
             g = self.grades[grade]
             if float(g["dose_msvh_min"]) <= dose_msvh <= float(g["dose_msvh_max"]):
                 return grade
         return "OUT_OF_RANGE"
+
+    def resolve_authoritative_grade(self, inp: InspectionInput) -> Tuple[str, str]:
+        """Resolve authoritative grade: NSSC 2025-11 Bq/g (direct or AprilTag DB) -> fallback dose."""
+        if inp.activity_bq_per_g is not None:
+            return self.classify_activity_grade(inp.activity_bq_per_g), "ACTIVITY_DIRECT"
+        if inp.apriltag_id is not None and inp.apriltag_id >= 0:
+            activity = self.lookup_manifest_activity_bq_g(inp.apriltag_id)
+            if activity is None:
+                return "MANIFEST_NOT_FOUND", "APRILTAG_DB"
+            return self.classify_activity_grade(activity), "APRILTAG_DB"
+        return self.classify_dose_grade(inp.measured_dose_msvh), "DOSE_FALLBACK"
 
     def find_available_slot(self, lane: str, requested_grade: str) -> Tuple[Optional[str], int]:
         """Return (zone_id, slot_index) or (None, -1) if full."""
@@ -113,7 +168,7 @@ class RuleValidator:
 
     def evaluate(self, inp: InspectionInput, reserve: bool = True) -> EvaluationOutput:
         """Run deterministic full inspection + 2x2 Clean batching + SafetyGuard verification."""
-        dose_grade = self.classify_dose_grade(inp.measured_dose_msvh)
+        dose_grade, grade_source = self.resolve_authoritative_grade(inp)
 
         # 1. Hard overload safety stop
         if inp.measured_weight_kg > self.overload_stop_kg:
@@ -139,12 +194,24 @@ class RuleValidator:
             reasons.append("WEIGHT_OOR")
         if inp.label_grade not in ("A", "B", "C"):
             reasons.append("LABEL_ERR")
-        if inp.measured_dose_msvh > self.korad_dose_limit_msvh:
-            reasons.append("DOSE_EXCEEDS_2MSVH_LIMIT")
-        elif dose_grade == "OUT_OF_RANGE":
+        if inp.measured_dose_msvh < 0.0:
             reasons.append("DOSE_OOR")
-        elif inp.label_grade in ("A", "B", "C") and inp.label_grade != dose_grade:
-            # Measured-dose-first bidirectional reclassification (Cs-137 single-nuclide assumption)
+        elif inp.measured_dose_msvh > self.korad_dose_limit_msvh:
+            reasons.append("DOSE_EXCEEDS_2MSVH_LIMIT")
+
+        if dose_grade == "MANIFEST_NOT_FOUND":
+            reasons.append("MANIFEST_NOT_FOUND")
+        elif dose_grade == "CLEARANCE":
+            reasons.append("ACTIVITY_BELOW_CLEARANCE")
+        elif dose_grade == "OUT_OF_RANGE":
+            if "DOSE_EXCEEDS_2MSVH_LIMIT" not in reasons and "DOSE_OOR" not in reasons:
+                reasons.append("DOSE_OOR")
+        elif (
+            "DOSE_EXCEEDS_2MSVH_LIMIT" not in reasons
+            and inp.label_grade in ("A", "B", "C")
+            and inp.label_grade != dose_grade
+        ):
+            # Authoritative grade (NSSC 2025-11 Bq/g DB or fallback dose) bidirectional reclassification
             warnings.append(f"LABEL_MISMATCH_RECLASSIFIED:{inp.label_grade}->{dose_grade}")
 
         # 3. PASS / RECLASSIFIED_PASS -> stage onto measured dose_grade 2x2 Clean pallet
