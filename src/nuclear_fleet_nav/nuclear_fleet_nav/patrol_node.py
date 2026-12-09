@@ -53,6 +53,28 @@ def _yaw_to_quat_zw(yaw_rad: float) -> Tuple[float, float]:
     return math.sin(yaw_rad / 2.0), math.cos(yaw_rad / 2.0)
 
 
+class _InternalGoalHandle:
+    """Lightweight goal-handle shim for internal continuous_patrol loop execution."""
+
+    def __init__(self, target_zones: List[str], stop_on_alert: bool = False):
+        self.request = PatrolZone.Goal()
+        self.request.target_zones = list(target_zones)
+        self.request.stop_on_alert = stop_on_alert
+        self.is_cancel_requested = False
+
+    def publish_feedback(self, _fb) -> None:
+        pass
+
+    def succeed(self) -> None:
+        pass
+
+    def abort(self) -> None:
+        pass
+
+    def canceled(self) -> None:
+        pass
+
+
 class NovaCarterPatrolNode(Node):
     def __init__(self):
         super().__init__("nova_carter_patrol_node")
@@ -106,6 +128,7 @@ class NovaCarterPatrolNode(Node):
         self._has_map_pose: bool = False
         self._mission_lock = threading.Lock()
         self._continuous_busy: bool = False
+        self._continuous_loop_count: int = 0
 
         self.cb_group = ReentrantCallbackGroup()
 
@@ -134,9 +157,6 @@ class NovaCarterPatrolNode(Node):
         )
 
         self.nav_client = ActionClient(self, NavigateToPose, nav2_action_name, callback_group=self.cb_group)
-        self.self_patrol_client = ActionClient(
-            self, PatrolZone, "/nova_carter/patrol_zone", callback_group=self.cb_group
-        )
         self.action_server = ActionServer(
             self,
             PatrolZone,
@@ -148,11 +168,12 @@ class NovaCarterPatrolNode(Node):
         )
 
         if self.continuous_patrol:
-            self.create_timer(
-                max(2.0, self.continuous_interval_sec),
-                self._continuous_patrol_tick,
-                callback_group=self.cb_group,
+            self._continuous_thread = threading.Thread(
+                target=self._continuous_patrol_worker,
+                name="continuous_patrol_worker",
+                daemon=True,
             )
+            self._continuous_thread.start()
 
         msg = (
             f"NovaCarterPatrolNode ready (use_mock_nav={self.use_mock_nav}, nav2={nav2_action_name}, "
@@ -189,28 +210,28 @@ class NovaCarterPatrolNode(Node):
             time.sleep(0.1)
         return False
 
-    def _continuous_patrol_tick(self) -> None:
-        if self._continuous_busy or self._mission_lock.locked():
-            return
-        if not self.use_mock_nav and not self.nav_client.server_is_ready():
-            return
-        if not self.self_patrol_client.server_is_ready():
-            return
-        self._continuous_busy = True
-        goal = PatrolZone.Goal()
-        goal.target_zones = list(self.continuous_zones)
-        goal.stop_on_alert = False
-        self.get_logger().info(f"[Continuous Patrol] Dispatching patrol loop: {goal.target_zones}")
-        future = self.self_patrol_client.send_goal_async(goal)
-        future.add_done_callback(self._on_continuous_goal_response)
-
-    def _on_continuous_goal_response(self, future) -> None:
-        handle = future.result()
-        if handle is None or not handle.accepted:
-            self._continuous_busy = False
-            return
-        res_future = handle.get_result_async()
-        res_future.add_done_callback(lambda _f: setattr(self, "_continuous_busy", False))
+    def _continuous_patrol_worker(self) -> None:
+        """Wall-clock worker thread that runs autonomous continuous patrol loops without intra-node action deadlocks."""
+        # Wait for Nav2 NavigateToPose server + initial AMCL pose before starting Loop #1
+        while rclpy.ok():
+            if self.use_mock_nav:
+                break
+            if self.nav_client.wait_for_server(timeout_sec=1.0):
+                time.sleep(2.0)  # brief settle for lifecycle_manager_navigation activation
+                break
+        while rclpy.ok():
+            if not self._mission_lock.locked():
+                self._continuous_loop_count += 1
+                msg = f"[Continuous Patrol] Dispatching patrol loop #{self._continuous_loop_count}: {self.continuous_zones}"
+                self.get_logger().info(msg)
+                self._log_debug("INFO", msg, phase="CONTINUOUS")
+                shim = _InternalGoalHandle(self.continuous_zones, stop_on_alert=False)
+                res = self._execute_patrol(shim)
+                self.get_logger().info(
+                    f"[Continuous Patrol] Loop #{self._continuous_loop_count} finished "
+                    f"(success={res.success}, alerts={res.alerts_detected}, elapsed={res.elapsed_sec:.1f}s)"
+                )
+            time.sleep(max(2.0, self.continuous_interval_sec))
 
     def _on_goal(self, _goal_request: PatrolZone.Goal) -> GoalResponse:
         return GoalResponse.ACCEPT

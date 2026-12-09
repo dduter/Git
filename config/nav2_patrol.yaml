@@ -73,45 +73,45 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.30
-      yaw_goal_tolerance: 0.35
+      xy_goal_tolerance: 0.35
+      yaw_goal_tolerance: 0.45
 
     # RotationShimController aligns heading cleanly before entering narrow aisles,
     # then hands off to DWB for smooth real-time LiDAR obstacle avoidance
     FollowPath:
       plugin: "nav2_rotation_shim_controller::RotationShimController"
       primary_controller: "dwb_core::DWBLocalPlanner"
-      angular_dist_threshold: 0.785
-      forward_sampling_distance: 0.5
-      rotate_to_heading_angular_vel: 1.0
-      max_angular_accel: 2.0
+      angular_dist_threshold: 0.85
+      forward_sampling_distance: 0.55
+      rotate_to_heading_angular_vel: 1.35
+      max_angular_accel: 2.5
       simulate_ahead_time: 1.0
       rotate_to_goal_heading: True
 
       debug_trajectory_details: False
       min_vel_x: 0.0
       min_vel_y: 0.0
-      max_vel_x: 0.85
+      max_vel_x: 1.10
       max_vel_y: 0.0
-      max_vel_theta: 1.0
+      max_vel_theta: 1.35
       min_speed_xy: 0.0
-      max_speed_xy: 0.85
+      max_speed_xy: 1.10
       min_speed_theta: 0.0
-      acc_lim_x: 1.5
+      acc_lim_x: 1.8
       acc_lim_y: 0.0
-      acc_lim_theta: 2.0
-      decel_lim_x: -2.0
+      acc_lim_theta: 2.5
+      decel_lim_x: -2.2
       decel_lim_y: 0.0
-      decel_lim_theta: -2.5
+      decel_lim_theta: -2.8
       vx_samples: 20
       vy_samples: 1
       vtheta_samples: 24
-      sim_time: 1.8
+      sim_time: 1.6
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.3
-      xy_goal_tolerance: 0.30
-      trans_stopped_velocity: 0.15
+      xy_goal_tolerance: 0.35
+      trans_stopped_velocity: 0.20
       short_circuit_trajectory_evaluation: True
       stateful: True
       critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
@@ -156,8 +156,8 @@ local_costmap:
           obstacle_min_range: 0.25
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.60
+        cost_scaling_factor: 5.0
+        inflation_radius: 0.55
       always_send_full_costmap: True
 
 global_costmap:
@@ -191,8 +191,8 @@ global_costmap:
           obstacle_min_range: 0.25
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.65
+        cost_scaling_factor: 5.0
+        inflation_radius: 0.60
       always_send_full_costmap: True
 
 map_saver:
@@ -302,10 +302,10 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [0.85, 0.0, 1.0]
-    min_velocity: [-0.30, 0.0, -1.0]
-    max_accel: [1.5, 0.0, 2.0]
-    max_decel: [-2.0, 0.0, -2.5]
+    max_velocity: [1.10, 0.0, 1.35]
+    min_velocity: [-0.35, 0.0, -1.35]
+    max_accel: [1.8, 0.0, 2.5]
+    max_decel: [-2.2, 0.0, -2.8]
     odom_topic: "/nova_carter/odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
@@ -328,7 +328,7 @@ collision_monitor:
       type: "polygon"
       action_type: "approach"
       footprint_topic: "local_costmap/published_footprint"
-      time_before_collision: 0.8
+      time_before_collision: 0.6
       simulation_time_step: 0.1
       min_points: 6
       visualize: False
