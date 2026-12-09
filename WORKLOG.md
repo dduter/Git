@@ -49,3 +49,4 @@
 
 - **2026-12-09 14:56 (프로젝트명 · 통합 디버깅 로그 설계 반영)**: `nuclear_waste_architecture_blueprint.md` 제목을 `방사능 폐기물 처리 로봇`으로 변경하고, 1.4절 오류·충돌·디버깅용 통합 로그 파일 설계(`logs/system_debug.log`, `logs/collision_error.jsonl`, `logs/drum_audit_log.jsonl/.csv`) 및 4.1·4.2절 패키지 역할을 추가.
 - **2026-12-09 14:58 (PC 간 인수인계 규칙 추가)**: `nuclear_waste_architecture_blueprint.md`에 1.5절 `개인 PC(디버깅) ↔ GPU PC(테스트) GitHub 작업 인수인계 규칙` 및 `HANDOFF.md`/`WORKLOG.md` 디렉터리 항목 추가.
+- **2026-12-09 15:00 (부록 추가)**: `nuclear_waste_architecture_blueprint.md` 하단에 개인 PC ↔ GPU PC Git 커밋 이력 구분 팁(선택 적용 부록) 추가 및 개인 PC 로컬 `user.name`(`yongsoo-pc`) 설정.

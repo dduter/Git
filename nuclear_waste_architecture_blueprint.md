@@ -193,3 +193,22 @@ sequenceDiagram
 - **바닥 누설 (`floor_leak`)**: `Nova Carter` 안전 거리 정지 + 스냅샷 저장 → 관제 모니터에 위치·사진·선량 **경고 알람** 발행 + 해당 구역 진입 제한 표시
 - **통로 장애물**: 부분 장애물 → `Forklift B` Nav2 실시간 우회 / 완전 차단 → `Recovery FSM`이 동측 **횡단 통로(Cross-Aisle)** 우회 경유지 자동 할당
 - **구역 만석 & 누적**: `Q1` 만석 → `Q2` 자동 전환 / `Q1+Q2` 또는 전 구역 만석 → **입고 안전 인터록(`SAFETY_STOP`)**
+
+---
+
+## 부록. 개인 PC ↔ GPU PC Git 커밋 이력 구분 팁 (필요시 선택 적용)
+
+동일한 개인 브랜치에서 개인 PC(디버깅·수정)와 공용 GPU PC(시뮬레이션 테스트)를 오가며 작업할 때, 어느 PC에서 올린 커밋인지 구분이 필요하면 아래 방법을 선택 적용할 수 있습니다.
+
+1. **PC별 로컬 `user.name` 분리 (자동 기록)**: `user.email`은 GitHub 계정 이메일 그대로 유지하고 저장소별 `user.name`만 구분합니다.
+   ```bash
+   # 개인 PC (레포 폴더 내 1회 설정)
+   git config --local user.name "<이름>-pc"
+
+   # 공용 GPU PC (팀원별 별도 clone 폴더 내 1회 설정)
+   git config --local user.name "<이름>-gpu"
+   git config --local user.email "<GitHub 계정 이메일>"
+   ```
+2. **커밋 메시지 태그 병행 (한눈에 확인)**: `git log --oneline`에서 바로 보이도록 `[pc]` / `[gpu]` 태그를 붙입니다.
+   - 예: `fix(arm)[pc]: 오버팩 하강 속도 조정` / `test(sim)[gpu]: poc1 안착 확인 및 USD 저장`
+3. **공용 GPU PC 폴더 분리**: 여러 팀원이 같은 GPU PC를 공유할 경우, 동일 폴더 대신 팀원별 별도 폴더에 클론해 `--local` 설정이 섞이지 않도록 합니다.
