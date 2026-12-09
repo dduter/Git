@@ -1,13 +1,14 @@
 # PC 간 작업 인수인계 (`개인 PC ↔ GPU PC`)
 
-> **마지막 갱신**: 2026-12-09 23:46 (중앙 관제·전사 안전·SCADA 웹 대시보드 통합 E2E 검증 반영)
+> **마지막 갱신**: 2026-12-10 00:01 (관제·안전 SCADA 실무 보완 7대 항목 E2E 검증 반영)
 > **브랜치**: `yongsoo`
 
 ## 1. 최근 완료 및 GPU PC 실주행 검증 내역
-- **중앙 관제 · 전사 안전 · 실시간 SCADA 웹 대시보드 (`nuclear_manager`) 구현 및 통합 E2E PASS (`pytest 25/25`)**:
-  - `facility_safety.py`, `dashboard_server.py`, `manager_node.py`, `mock_facility_servers.py`, `launch/manager.launch.py` 추가
-  - 실행: `ros2 launch nuclear_manager manager.launch.py use_sim_time:=true dashboard_port:=8090` → 브라우저 `http://localhost:8090` 접속
-  - 검증 결과: 4로봇 파이프라인(2×2 청정 배치 + 누출 오버팩 격리 + 195kg 과적 E-Stop/리셋) PASS + **Isaac Sim 5.1 + Nav2 순찰로봇 실연동**(웹 대시보드 출동 → 전사 E-Stop 동시 정지 → 통합 리셋 → `Q1` 순찰 완주 `5.8s`) PASS
+- **중앙 관제 · 전사 안전 · 실시간 SCADA 웹 대시보드 (`nuclear_manager`) 실무 보완 7종 완료 & 통합 E2E PASS (`pytest 29/29`)**:
+  - `facility_safety.py`, `dashboard_server.py`, `manager_node.py`, `mock_facility_servers.py`, `launch/manager.launch.py`
+  - 보완 내역: 비전 중복 `drum_id` 차단, ISO 10218-2 도크 인터록 실연결, Pre-Reset 위험 해소 검증 + `operator_audit.jsonl`, 순찰로봇 `COMM_LOST` 5s Watchdog, Action 실패 시 슬롯 롤백, ISA-18.2 알람 폭주 억제(`×N`), `facility_state_snapshot.json` 상태 복원(`restore_state:=true`)
+  - 실행: `ros2 launch nuclear_manager manager.launch.py use_sim_time:=true dashboard_port:=8090` → 브라우저 `http://127.0.0.1:8090`
+  - 검증 결과: 10× 중복 드럼 차단 + 2×2 배치/누출 이송 + ISA-18.2 5회 병합 + 과적 미해소 시 리셋 거부/해소 후 리셋 PASS + `restore_state:=true` 재기동 복원 및 **Isaac Sim 5.1 + Nav2 순찰로봇 실연동**(`PATROL_SUCCEEDED`, `9s`) PASS
 - **PoC 4 (`Nova Carter` + `Nav2` 감시로봇) 상용 산업안전 7대 기능 구현 및 E2E PASS (`pytest 11/11`)**:
   - ISO 3691-4 2단계 전방 방호구역(`PolygonStop` `0.40~0.62m` + `PolygonSlowdown` `0.62~1.25m`, RViz2 시각화), Latching E-Stop(`/nova_carter/estop`, `/nova_carter/reset_estop`), LiDAR/AMCL/Forklift Watchdog, 실시간 ALARA(`>=1.0` 경보 / `>=2.0 mSv/h` 비상 후퇴 / 누적 `mSv` / 격리→청정 3초 `DECON` / `logs/patrol_audit.jsonl`), KUKA Keepout(`X < 0.35m`), 구역별 동적 속도 제한(`/nova_carter/speed_limit`), 1Hz 안전 상태 JSON(`/nova_carter/safety_status`) 및 저배터리(`<=20%`) 자동 복귀 구현 완료
   - 실시간 Isaac Sim 5.1 + Nav2 E2E 검증 결과: E-Stop 래칭·거부·리셋 PASS (`4.37s`), 격리→청정 3.0s `DECON_COMPLETE` + `2.6 mSv/h` `HIGH_DOSE_RETREAT` → `HOME_SAFE` 귀환 PASS (`cumulative_msv=0.005422 mSv`), `15%` `LOW_BATTERY` 자동 귀환 PASS (`35.1s`)

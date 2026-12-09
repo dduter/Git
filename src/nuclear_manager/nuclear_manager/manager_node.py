@@ -1,32 +1,13 @@
 """ROS 2 Central Facility Control, Safety Supervisor & Multi-Robot Orchestrator Node.
 
-Implements the complete nuclear_manager contract (config/ros_contract.yaml) plus industrial SCADA safety:
-- Services:
-  - /manager/evaluate_drum     (nuclear_interfaces/srv/EvaluateDrum)
-  - /manager/query_slot        (nuclear_interfaces/srv/QuerySlot)
-  - /manager/emergency_stop    (std_srvs/srv/Trigger)
-  - /manager/reset_all         (std_srvs/srv/Trigger)
-  - /manager/dispatch_patrol   (std_srvs/srv/Trigger)
-- Publishers:
-  - /manager/facility_state    (nuclear_interfaces/msg/FacilityState, 1Hz)
-  - /manager/status_json       (std_msgs/msg/String, 1Hz full SCADA telemetry)
-  - /nova_carter/estop         (std_msgs/msg/Bool, broadcast on facility E-Stop)
-- Subscriptions:
-  - /vision/drum_inspection    (nuclear_interfaces/msg/DrumInspection -> auto orchestrate)
-  - /vision/patrol_alert       (nuclear_interfaces/msg/PatrolAlert -> alert & safety escalation)
-  - /nova_carter/safety_status (std_msgs/msg/String -> live patrol robot telemetry)
-  - /sim/collision_event       (std_msgs/msg/String -> severe collision E-Stop)
-  - /sim/conveyor/weight_kg    (std_msgs/msg/Float32 -> >180kg overload guard)
-  - /sim/conveyor/dose_msvh    (nuclear_interfaces/msg/DoseReading)
-  - /sim/patrol/dose_msvh      (nuclear_interfaces/msg/DoseReading -> zone cumulative mSv)
-  - /forklift_b/odom           (nav_msgs/msg/Odometry -> gate Zone Lock tracking)
-  - /nova_carter/amcl_pose     (geometry_msgs/msg/PoseWithCovarianceStamped -> gate Zone Lock tracking)
-- Action Clients (Central Orchestrator):
-  - /kuka_sorter/scan_and_sort
-  - /kuka_overpack/execute_overpack
-  - /forklift_b/transport
-  - /nova_carter/patrol_zone
-- Optional Embedded SCADA Web Dashboard (http://0.0.0.0:8090)
+Implements the complete nuclear_manager contract (config/ros_contract.yaml) plus industrial SCADA hardening:
+- Duplicate Drum ID Idempotency Guard (prevents high-rate /vision/drum_inspection double-reservation)
+- ISO 10218-2 Live Dock Interlock Wait (blocks KUKA #1/#2 while Forklift B occupies target dock)
+- Pre-Reset Hazard Verification + Operator Audit Trail (logs/operator_audit.jsonl)
+- Patrol Robot Heartbeat Watchdog (5.0s silence -> COMM_LOST + WARNING)
+- Slot Rollback Transaction Safety (clears reserved slot if KUKA/Forklift action fails or cancels)
+- ISA-18.2 Alarm Flooding Deduplication (5.0s window merge)
+- Atomic Facility State Snapshot Persistence (logs/facility_state_snapshot.json, restore_state:=true)
 """
 
 from __future__ import annotations
@@ -88,8 +69,10 @@ class NuclearManagerNode(Node):
         self.declare_parameter("audit_dir", str(default_root / "logs"))
         self.declare_parameter("auto_orchestrate", True)
         self.declare_parameter("action_server_wait_sec", 2.0)
+        self.declare_parameter("dock_interlock_wait_sec", 30.0)
+        self.declare_parameter("restore_state", False)
         self.declare_parameter("enable_dashboard", True)
-        self.declare_parameter("dashboard_host", "0.0.0.0")
+        self.declare_parameter("dashboard_host", "127.0.0.1")
         self.declare_parameter("dashboard_port", 8090)
         self.declare_parameter("default_patrol_zones", ["A", "B", "Q2", "Q1"])
 
@@ -97,6 +80,8 @@ class NuclearManagerNode(Node):
         audit_dir = Path(self.get_parameter("audit_dir").get_parameter_value().string_value)
         self.auto_orchestrate = bool(self.get_parameter("auto_orchestrate").value)
         self.action_server_wait_sec = float(self.get_parameter("action_server_wait_sec").value)
+        self.dock_interlock_wait_sec = float(self.get_parameter("dock_interlock_wait_sec").value)
+        self.restore_state = bool(self.get_parameter("restore_state").value)
         self.enable_dashboard = bool(self.get_parameter("enable_dashboard").value)
         self.dashboard_host = str(self.get_parameter("dashboard_host").value)
         self.dashboard_port = int(self.get_parameter("dashboard_port").value)
@@ -110,8 +95,17 @@ class NuclearManagerNode(Node):
         self.audit = AuditLogger(audit_dir)
         self.debug_logger = SystemDebugLogger(audit_dir, "nuclear_manager_node")
         self.safety_engine = FacilitySafetyEngine(
-            self.drum_specs, self.facility_zones, self.guard, self.validator
+            self.drum_specs, self.facility_zones, self.guard, self.validator, log_dir=audit_dir
         )
+
+        if self.restore_state:
+            loaded, saved_msv = self.safety_engine.load_state_snapshot()
+            if loaded:
+                self.audit.total_human_dose_saved_msv = saved_msv
+                self.get_logger().info(
+                    f"Restored persisted facility state (processed={self.safety_engine.total_drums_processed}, "
+                    f"ALARA_saved={saved_msv:.4f}mSv)"
+                )
 
         self._state_lock = threading.RLock()
         self._drum_queue: "queue.Queue[Tuple[InspectionInput, EvaluationOutput, Pose]]" = queue.Queue()
@@ -205,6 +199,7 @@ class NuclearManagerNode(Node):
 
         msg = (
             f"NuclearManagerNode ready (config={cfg_dir}, auto_orchestrate={self.auto_orchestrate}, "
+            f"restore_state={self.restore_state}, "
             f"dashboard={'http://'+self.dashboard_host+':'+str(self.dashboard_port) if self.enable_dashboard else 'disabled'})"
         )
         self.get_logger().info(msg)
@@ -223,17 +218,29 @@ class NuclearManagerNode(Node):
         with self._state_lock:
             return self.safety_engine.build_dashboard_snapshot(self.audit.total_human_dose_saved_msv)
 
-    def trigger_facility_estop(self, reason: str = "OPERATOR_ESTOP") -> Tuple[bool, str]:
+    def trigger_facility_estop(
+        self, reason: str = "OPERATOR_ESTOP", operator_id: str = "OPERATOR"
+    ) -> Tuple[bool, str]:
         with self._state_lock:
-            self.safety_engine.trigger_estop(reason, source="OPERATOR")
+            self.safety_engine.trigger_estop(reason, source="OPERATOR", operator_id=operator_id)
         self.patrol_estop_pub.publish(Bool(data=True))
-        self.get_logger().error(f"[FACILITY E-STOP] {reason} -> broadcast /nova_carter/estop=True")
-        self.debug_logger.log_debug("ERROR", f"Facility E-Stop: {reason}", robot_id="nuclear_manager", state_phase="ESTOP")
+        self.get_logger().error(f"[FACILITY E-STOP] ({operator_id}) {reason} -> broadcast /nova_carter/estop=True")
+        self.debug_logger.log_debug(
+            "ERROR", f"Facility E-Stop by {operator_id}: {reason}", robot_id="nuclear_manager", state_phase="ESTOP"
+        )
         return True, f"Facility E-Stop latched ({reason}) & broadcast to Nova Carter"
 
-    def reset_facility_all(self) -> Tuple[bool, str]:
+    def reset_facility_all(
+        self, operator_id: str = "OPERATOR", note: str = ""
+    ) -> Tuple[bool, str]:
         with self._state_lock:
-            ok, msg = self.safety_engine.reset_all()
+            ok, msg = self.safety_engine.reset_all(operator_id=operator_id, note=note)
+            if ok:
+                self.safety_engine.save_state_snapshot(self.audit.total_human_dose_saved_msv)
+        if not ok:
+            self.get_logger().warn(f"[FACILITY RESET REFUSED] ({operator_id}) {msg}")
+            return False, msg
+
         patrol_note = ""
         if self.patrol_reset_client.wait_for_service(timeout_sec=1.0):
             fut = self.patrol_reset_client.call_async(Trigger.Request())
@@ -246,16 +253,23 @@ class NuclearManagerNode(Node):
             else:
                 patrol_note = " | Nova Carter reset timeout"
         full_msg = msg + patrol_note
-        self.get_logger().info(f"[FACILITY RESET] ok={ok} | {full_msg}")
-        self.debug_logger.log_debug("INFO", f"Facility reset: {full_msg}", robot_id="nuclear_manager", state_phase="RESET")
+        self.get_logger().info(f"[FACILITY RESET] ({operator_id}) ok={ok} | {full_msg}")
+        self.debug_logger.log_debug(
+            "INFO", f"Facility reset by {operator_id}: {full_msg}", robot_id="nuclear_manager", state_phase="RESET"
+        )
         return ok, full_msg
 
-    def clear_blocked_lanes(self) -> Tuple[bool, str]:
+    def clear_blocked_lanes(self, operator_id: str = "OPERATOR") -> Tuple[bool, str]:
         with self._state_lock:
-            self.safety_engine.clear_blocked_lanes()
+            self.safety_engine.clear_blocked_lanes(operator_id=operator_id)
         return True, "Blocked lane flags cleared"
 
-    def dispatch_patrol(self, zones: Optional[List[str]] = None, stop_on_alert: bool = False) -> Tuple[bool, str]:
+    def dispatch_patrol(
+        self,
+        zones: Optional[List[str]] = None,
+        stop_on_alert: bool = False,
+        operator_id: str = "OPERATOR",
+    ) -> Tuple[bool, str]:
         with self._state_lock:
             if self.safety_engine.estop_latched:
                 return False, f"Cannot dispatch patrol while Facility E-Stop is active ({self.safety_engine.estop_reason})"
@@ -281,10 +295,14 @@ class NuclearManagerNode(Node):
             self.safety_engine.record_alert(
                 "MANAGER", "PATROL_DISPATCHED", "INFO", ",".join(target_zones), f"Dispatched patrol: {target_zones}"
             )
-        self.get_logger().info(f"[Orchestrator] Dispatched Nova Carter patrol: {target_zones}")
+            self.safety_engine.operator_audit.record(
+                operator_id, "DISPATCH_PATROL", True, f"zones={target_zones}",
+                self.safety_engine.safety_state, self.safety_engine.safety_state,
+            )
+        self.get_logger().info(f"[Orchestrator] ({operator_id}) Dispatched Nova Carter patrol: {target_zones}")
         return True, f"Dispatched Nova Carter patrol to {target_zones}"
 
-    def inject_mock_drum(self, preset: str = "PASS_A") -> Tuple[bool, str]:
+    def inject_mock_drum(self, preset: str = "PASS_A", operator_id: str = "OPERATOR") -> Tuple[bool, str]:
         """Inject a preset drum inspection into the central evaluation & orchestration pipeline."""
         with self._state_lock:
             if self.safety_engine.estop_latched:
@@ -310,11 +328,11 @@ class NuclearManagerNode(Node):
         )
         out, saved = self._evaluate_and_record(inp)
         if self.auto_orchestrate and out.result != "SAFETY_STOP":
-            self._drum_queue.put((inp, out, _xyz_to_pose([-3.0, 0.0, 0.5])))
+            self._drum_queue.put((inp, out, _xyz_to_pose([-4.5, 4.2, 0.6])))
         return True, f"{drum_id} -> {out.result} ({out.target_lane}/{out.target_zone}, dispatch={out.dispatch_forklift_now}, saved={saved:.4f}mSv)"
 
     # ------------------------------------------------------------------
-    # Evaluation & Orchestration Pipeline
+    # Evaluation, ISO 10218-2 Dock Interlock & Orchestration Pipeline
     # ------------------------------------------------------------------
     def _evaluate_and_record(self, inp: InspectionInput) -> Tuple[EvaluationOutput, float]:
         with self._state_lock:
@@ -328,9 +346,40 @@ class NuclearManagerNode(Node):
                 note=out.decision_note,
                 dose_msvh=inp.measured_dose_msvh,
             )
+            self.safety_engine.save_state_snapshot(self.audit.total_human_dose_saved_msv)
         if out.result == "SAFETY_STOP":
-            self.trigger_facility_estop(f"DRUM_SAFETY_STOP:{out.drum_id}:{','.join(out.fail_reasons)}")
+            self.trigger_facility_estop(
+                f"DRUM_SAFETY_STOP:{out.drum_id}:{','.join(out.fail_reasons)}", operator_id="SYSTEM"
+            )
         return out, saved
+
+    def _wait_for_dock_interlock(self, dock_name: str, robot_id: str, drum_id: str) -> bool:
+        """ISO 10218-2 handoff interlock: wait until Forklift B vacates the target KUKA dock ROI."""
+        t0 = time.monotonic()
+        logged = False
+        while rclpy.ok() and not self._stop_event.is_set():
+            if self.safety_engine.estop_latched:
+                return False
+            with self._state_lock:
+                chk = self.guard.can_kuka_move(dock_name)
+            if chk.approved:
+                if logged:
+                    self.get_logger().info(f"[ISO 10218-2] Dock {dock_name} cleared; releasing {robot_id} for {drum_id}")
+                return True
+            if not logged:
+                with self._state_lock:
+                    self.safety_engine.set_pipeline_job(robot_id, "INTERLOCK_WAIT", drum_id, chk.reason)
+                    self.safety_engine.record_alert(
+                        "INTERLOCK", "HANDOFF_INTERLOCK", "MEDIUM", dock_name,
+                        f"Holding {robot_id} ({drum_id}): {chk.reason}",
+                    )
+                self.get_logger().warn(f"[ISO 10218-2] Holding {robot_id} ({drum_id}): {chk.reason}")
+                logged = True
+            if time.monotonic() - t0 > self.dock_interlock_wait_sec:
+                self.get_logger().error(f"[ISO 10218-2] Dock {dock_name} interlock timeout ({self.dock_interlock_wait_sec}s)")
+                return False
+            time.sleep(0.25)
+        return False
 
     def _run_action_sync(self, client: ActionClient, goal_msg, robot_id: str, drum_id: str, label: str) -> Tuple[bool, str]:
         if not client.wait_for_server(timeout_sec=self.action_server_wait_sec):
@@ -377,6 +426,20 @@ class NuclearManagerNode(Node):
             )
         return ok, err
 
+    def _rollback_reservation(self, out: EvaluationOutput, reason: str) -> None:
+        with self._state_lock:
+            rolled = self.safety_engine.rollback_slot(
+                zone=out.target_zone,
+                slot_idx=out.target_slot_index,
+                drum_id=out.drum_id,
+                lane=out.target_lane,
+                reason=reason,
+            )
+            if rolled:
+                self.safety_engine.save_state_snapshot(self.audit.total_human_dose_saved_msv)
+        if rolled:
+            self.get_logger().warn(f"[Orchestrator] Rolled back slot for {out.drum_id} ({out.target_zone}[{out.target_slot_index}]): {reason}")
+
     def _orchestrator_worker(self) -> None:
         while rclpy.ok() and not self._stop_event.is_set():
             try:
@@ -385,7 +448,7 @@ class NuclearManagerNode(Node):
                 continue
 
             if self.safety_engine.estop_latched:
-                self.get_logger().warn(f"[Orchestrator] Skipping queued drum {out.drum_id} while E-Stop active")
+                self._rollback_reservation(out, "ESTOP_ACTIVE_BEFORE_EXEC")
                 continue
 
             self.get_logger().info(
@@ -393,7 +456,13 @@ class NuclearManagerNode(Node):
                 f"zone={out.target_zone} dispatch_forklift={out.dispatch_forklift_now}"
             )
 
-            # Stage 1: KUKA #1 Scan & Sort
+            # Stage 1: KUKA #1 Scan & Sort (with ISO 10218-2 dock interlock check for CLEAN pallet docks)
+            if out.target_lane == "CLEAN" and out.target_zone in ("A", "B", "C"):
+                dock_k1 = f"clean_pallet_dock_{out.target_zone}"
+                if not self._wait_for_dock_interlock(dock_k1, "kuka_sorter", out.drum_id):
+                    self._rollback_reservation(out, f"DOCK_INTERLOCK_TIMEOUT:{dock_k1}")
+                    continue
+
             g1 = ScanAndSort.Goal()
             g1.drum_id = out.drum_id
             g1.scan_only = False
@@ -401,18 +470,24 @@ class NuclearManagerNode(Node):
             g1.drum_pose_world = drum_pose
             ok1, err1 = self._run_action_sync(self.kuka1_client, g1, "kuka_sorter", out.drum_id, f"Sort -> {out.target_lane}")
             if not ok1 and err1 != "SERVER_OFFLINE":
+                self._rollback_reservation(out, f"KUKA1_FAILED:{err1}")
                 continue
 
-            # Stage 2: KUKA #2 Overpack (only on FAIL)
+            # Stage 2: KUKA #2 Overpack (only on FAIL, with ISO 10218-2 overpack_pallet_dock interlock check)
             if out.result == "FAIL":
+                if not self._wait_for_dock_interlock("overpack_pallet_dock", "kuka_overpack", out.drum_id):
+                    self._rollback_reservation(out, "DOCK_INTERLOCK_TIMEOUT:overpack_pallet_dock")
+                    continue
+                dock_ov = self.safety_engine.get_dock_xy("overpack_pallet_dock")
                 g2 = ExecuteOverpack.Goal()
                 g2.drum_id = out.drum_id
-                g2.drum_pose_world = _xyz_to_pose([-2.2, -1.8, 0.5])
-                g2.overpack_pose_world = _xyz_to_pose([-2.2, -2.5, 0.0])
+                g2.drum_pose_world = _xyz_to_pose([-4.5, -0.3, 0.5])
+                g2.overpack_pose_world = _xyz_to_pose([dock_ov[0], dock_ov[1], 0.0])
                 ok2, err2 = self._run_action_sync(
                     self.kuka2_client, g2, "kuka_overpack", out.drum_id, "320L Overpack Seal"
                 )
                 if not ok2 and err2 != "SERVER_OFFLINE":
+                    self._rollback_reservation(out, f"KUKA2_FAILED:{err2}")
                     continue
 
             # Stage 3: Forklift B Transport (on 4-drum Clean batch OR immediate Quarantine FAIL)
@@ -423,26 +498,26 @@ class NuclearManagerNode(Node):
                 dock_key = (
                     "overpack_pallet_dock" if out.target_lane == "QUARANTINE" else f"clean_pallet_dock_{out.target_zone}"
                 )
-                dock_xy = self.facility_zones.get("docks", {}).get(dock_key, [-1.5, 2.2 if out.target_lane == "CLEAN" else -2.5])
-                if isinstance(dock_xy, dict):
-                    dock_xy = dock_xy.get("center_xy", [-1.5, 2.2])
+                dock_xy = self.safety_engine.get_dock_xy(dock_key)
 
                 gf = ForkliftTransport.Goal()
                 gf.drum_ids = list(out.batch_drum_ids) if out.batch_drum_ids else [out.drum_id]
                 gf.lane = out.target_lane
                 gf.target_zone = out.target_zone
                 gf.target_slot_index = int(slot_idx)
-                gf.pickup_dock_pose = _xyz_to_pose([float(dock_xy[0]), float(dock_xy[1]), 0.0])
+                gf.pickup_dock_pose = _xyz_to_pose([dock_xy[0], dock_xy[1], 0.0])
                 gf.dropoff_slot_pose = _xyz_to_pose([float(slot_xy[0]), float(slot_xy[1]), 0.0])
                 gf.payload_mass_kg = float(240.0 if out.target_lane == "QUARANTINE" else 745.0)
                 gf.strap_lock_required = True
-                self._run_action_sync(
+                okf, errf = self._run_action_sync(
                     self.forklift_client,
                     gf,
                     "forklift_b",
                     ",".join(gf.drum_ids),
                     f"Transport -> Bay {out.target_zone}[{slot_idx}]",
                 )
+                if not okf and errf != "SERVER_OFFLINE":
+                    self._rollback_reservation(out, f"FORKLIFT_FAILED:{errf}")
 
     # ------------------------------------------------------------------
     # ROS 2 Callbacks
@@ -507,19 +582,19 @@ class NuclearManagerNode(Node):
             return res
 
     def _on_emergency_stop_srv(self, _req: Trigger.Request, res: Trigger.Response):
-        ok, msg = self.trigger_facility_estop("SERVICE_/manager/emergency_stop")
+        ok, msg = self.trigger_facility_estop("SERVICE_/manager/emergency_stop", operator_id="ROS_SERVICE")
         res.success = ok
         res.message = msg
         return res
 
     def _on_reset_all_srv(self, _req: Trigger.Request, res: Trigger.Response):
-        ok, msg = self.reset_facility_all()
+        ok, msg = self.reset_facility_all(operator_id="ROS_SERVICE", note="Trigger service")
         res.success = ok
         res.message = msg
         return res
 
     def _on_dispatch_patrol_srv(self, _req: Trigger.Request, res: Trigger.Response):
-        ok, msg = self.dispatch_patrol(self.default_patrol_zones)
+        ok, msg = self.dispatch_patrol(self.default_patrol_zones, operator_id="ROS_SERVICE")
         res.success = ok
         res.message = msg
         return res
@@ -527,9 +602,14 @@ class NuclearManagerNode(Node):
     def _on_drum_inspection(self, msg: DrumInspection) -> None:
         if not self.auto_orchestrate:
             return
-        if self.safety_engine.estop_latched:
-            self.get_logger().warn(f"Ignoring /vision/drum_inspection ({msg.drum_id}) while Facility E-Stop active")
-            return
+        with self._state_lock:
+            if self.safety_engine.estop_latched:
+                return
+            if not msg.drum_id or self.safety_engine.is_duplicate_drum(msg.drum_id):
+                # Idempotency guard: ignore repeated frames for an already-processed drum_id
+                return
+            self.safety_engine.mark_drum_processed(msg.drum_id)
+
         inp = InspectionInput(
             drum_id=msg.drum_id,
             defect_class=msg.defect_class,
@@ -615,6 +695,10 @@ class NuclearManagerNode(Node):
     def _publish_state_loop(self) -> None:
         while rclpy.ok() and not self._stop_event.is_set():
             with self._state_lock:
+                # Heartbeat watchdog check (5.0s silence -> COMM_LOST)
+                if self.safety_engine.check_heartbeats():
+                    self.get_logger().warn("[WATCHDOG] Nova Carter heartbeat lost (>5s) -> COMM_LOST")
+
                 msg = FacilityState()
                 msg.header.stamp = self.get_clock().now().to_msg()
                 for zone_id, slots in self.validator.zone_slots.items():

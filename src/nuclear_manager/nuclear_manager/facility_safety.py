@@ -1,19 +1,26 @@
-"""Facility-wide industrial safety supervisor, gate lock tracker, and telemetry aggregator.
+"""Facility-wide industrial safety supervisor, gate/dock interlock tracker, and telemetry aggregator.
 
 Pure-Python deterministic engine (zero-ROS) used by NuclearManagerNode and unit tests:
 - Global safety state machine: NORMAL -> WARNING -> INTERLOCK_HOLD -> EMERGENCY_STOP
-- Automatic E-Stop escalation on critical PatrolAlerts, severe collisions, or crane overload (>180kg)
-- Automatic shielded-gate Zone Lock tracking from live robot map positions (clean_gate / quarantine_gate)
-- Zone-wise cumulative radiation integration (mSv) and blocked-lane tracking
-- Unified JSON telemetry snapshot for the live SCADA Web Control Dashboard
+- Automatic E-Stop escalation on critical PatrolAlerts, severe collisions (>=50N), or overload (>180kg)
+- Pre-Reset safety verification (refuses reset if overload/keepout/critical dose persists) + Operator Audit Log
+- ISO 10218-2 automatic KUKA dock interlock tracking + Shielded Gate single-occupancy Zone Lock
+- Duplicate drum ID idempotency guard (protects against high-rate /vision/drum_inspection repeats)
+- Slot rollback transaction safety (prevents ghost bay occupancy on failed/canceled robot actions)
+- Patrol robot Heartbeat Watchdog (5.0s silence -> COMM_LOST + WARNING)
+- ISA-18.2 alarm flooding deduplication (merges repeated alerts within 5.0s window with count badge)
+- Atomic JSON state snapshot persistence & optional restore across node restarts
 """
 
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 import math
+from pathlib import Path
+import time
 from typing import Deque, Dict, List, Optional, Set, Tuple
 
 from nuclear_manager.rule_validator import RuleValidator
@@ -38,10 +45,14 @@ class AlertRecord:
     summary: str
     dose_msvh: float = 0.0
     acknowledged: bool = False
+    count: int = 1
+    last_seen_utc: str = ""
+    _last_seen_mono: float = 0.0
 
     def to_dict(self) -> dict:
         return {
             "timestamp_utc": self.timestamp_utc,
+            "last_seen_utc": self.last_seen_utc or self.timestamp_utc,
             "source": self.source,
             "alert_type": self.alert_type,
             "severity": self.severity,
@@ -49,11 +60,46 @@ class AlertRecord:
             "summary": self.summary,
             "dose_msvh": round(float(self.dose_msvh), 4),
             "acknowledged": self.acknowledged,
+            "count": int(self.count),
         }
 
 
+class OperatorAuditLogger:
+    """Append-only immutable audit log for operator safety actions (logs/operator_audit.jsonl)."""
+
+    def __init__(self, log_dir: Optional[Path | str] = None):
+        self.audit_path: Optional[Path] = None
+        if log_dir is not None:
+            d = Path(log_dir)
+            d.mkdir(parents=True, exist_ok=True)
+            self.audit_path = d / "operator_audit.jsonl"
+
+    def record(
+        self,
+        operator_id: str,
+        action: str,
+        approved: bool,
+        note: str,
+        state_before: str,
+        state_after: str,
+    ) -> dict:
+        entry = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "operator_id": operator_id or "UNKNOWN",
+            "action": action,
+            "approved": bool(approved),
+            "note": note,
+            "safety_state_before": state_before,
+            "safety_state_after": state_after,
+        }
+        if self.audit_path is not None:
+            with self.audit_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return entry
+
+
 class FacilitySafetyEngine:
-    """Centralized safety, interlock, gate-lock, and SCADA state engine."""
+    """Centralized safety, interlock, gate/dock lock, persistence, and SCADA state engine."""
 
     def __init__(
         self,
@@ -61,8 +107,12 @@ class FacilitySafetyEngine:
         facility_zones: dict,
         guard: SafetyGuard,
         validator: RuleValidator,
+        log_dir: Optional[Path | str] = None,
         collision_estop_force_n: float = 50.0,
         gate_lock_radius_m: float = 2.0,
+        dock_interlock_radius_m: float = 1.8,
+        patrol_comm_timeout_sec: float = 5.0,
+        alarm_dedup_window_sec: float = 5.0,
     ):
         self.drum_specs = drum_specs
         self.facility_zones = facility_zones
@@ -70,6 +120,18 @@ class FacilitySafetyEngine:
         self.validator = validator
         self.collision_estop_force_n = float(collision_estop_force_n)
         self.gate_lock_radius_m = float(gate_lock_radius_m)
+        self.dock_interlock_radius_m = float(dock_interlock_radius_m)
+        self.patrol_comm_timeout_sec = float(patrol_comm_timeout_sec)
+        self.alarm_dedup_window_sec = float(alarm_dedup_window_sec)
+
+        self.log_dir = Path(log_dir) if log_dir is not None else None
+        self.operator_audit = OperatorAuditLogger(log_dir)
+        self.snapshot_path: Optional[Path] = (
+            (self.log_dir / "facility_state_snapshot.json") if self.log_dir is not None else None
+        )
+
+        rf = drum_specs.get("radiation_field", {})
+        self.critical_dose_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0)) * 2.0
 
         gates = facility_zones.get("gates", {})
         self.clean_gate_xy: Tuple[float, float] = tuple(
@@ -78,6 +140,17 @@ class FacilitySafetyEngine:
         self.quarantine_gate_xy: Tuple[float, float] = tuple(
             map(float, gates.get("quarantine_gate", {}).get("center_xy", [0.0, -2.5]))
         )
+
+        # Canonical ISO 10218-2 dock coordinates from facility_zones.yaml
+        cells = facility_zones.get("cells", {})
+        k1_docks = cells.get("kuka_1_sorter", {}).get("clean_pallet_docks_xy", {})
+        k2_dock = cells.get("kuka_2_overpack", {}).get("overpack_pallet_dock_xy", [-2.2, -2.5])
+        self.dock_coords_xy: Dict[str, Tuple[float, float]] = {
+            "clean_pallet_dock_A": tuple(map(float, k1_docks.get("A", [-2.4, 3.6]))),
+            "clean_pallet_dock_B": tuple(map(float, k1_docks.get("B", [-2.2, 2.2]))),
+            "clean_pallet_dock_C": tuple(map(float, k1_docks.get("C", [-2.4, 0.8]))),
+            "overpack_pallet_dock": tuple(map(float, k2_dock)),
+        }
 
         # Global safety state
         self.estop_latched: bool = False
@@ -91,8 +164,13 @@ class FacilitySafetyEngine:
         self._last_zone_dose_t: Dict[str, float] = {}
         self.blocked_lanes: Set[str] = set()
 
-        # Live robot telemetry
+        # Duplicate drum ID idempotency guard
+        self.processed_drum_ids: Set[str] = set()
+
+        # Live robot telemetry & heartbeat tracking
         self.robot_positions_xy: Dict[str, Tuple[float, float]] = {}
+        self._last_patrol_heartbeat_t: Optional[float] = None
+        self.patrol_comm_ok: bool = True
         self.patrol_status: Dict = {
             "robot_id": "nova_carter",
             "fsm_state": "OFFLINE",
@@ -105,6 +183,7 @@ class FacilitySafetyEngine:
             "amcl_ok": True,
             "dosimeter_ok": True,
             "in_keepout": False,
+            "comm_ok": True,
             "position_xy": list(facility_zones["robots"]["patrol_carter"]["spawn_xyz"][:2]),
         }
         self.conveyor_weight_kg: float = 0.0
@@ -128,19 +207,27 @@ class FacilitySafetyEngine:
     def _utc_now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
 
+    def get_dock_xy(self, dock_name: str) -> Tuple[float, float]:
+        return self.dock_coords_xy.get(dock_name, (-2.2, 2.2))
+
     def _recompute_safety_state(self) -> str:
         if self.estop_latched:
             self.safety_state = "EMERGENCY_STOP"
         elif self.validator.intake_interlock_active:
             self.safety_state = "INTERLOCK_HOLD"
-        elif self.blocked_lanes or any(
-            (not a.acknowledged) and a.severity == "HIGH" for a in list(self.alerts)[:5]
+        elif (
+            self.blocked_lanes
+            or not self.patrol_comm_ok
+            or any((not a.acknowledged) and a.severity == "HIGH" for a in list(self.alerts)[:5])
         ):
             self.safety_state = "WARNING"
         else:
             self.safety_state = "NORMAL"
         return self.safety_state
 
+    # ------------------------------------------------------------------
+    # ISA-18.2 Alarm Flooding Deduplication
+    # ------------------------------------------------------------------
     def record_alert(
         self,
         source: str,
@@ -149,35 +236,146 @@ class FacilitySafetyEngine:
         zone_id: str,
         summary: str,
         dose_msvh: float = 0.0,
+        now_sec: Optional[float] = None,
     ) -> AlertRecord:
+        now_m = time.monotonic() if now_sec is None else float(now_sec)
+        now_utc = self._utc_now()
+
+        # Merge repeated identical unacknowledged alerts within dedup window (prevents alarm flooding)
+        for existing in list(self.alerts)[:8]:
+            if (
+                not existing.acknowledged
+                and existing.source == source
+                and existing.alert_type == alert_type
+                and existing.zone_id == zone_id
+                and (now_m - existing._last_seen_mono) <= self.alarm_dedup_window_sec
+            ):
+                existing.count += 1
+                existing.last_seen_utc = now_utc
+                existing._last_seen_mono = now_m
+                existing.summary = summary
+                existing.dose_msvh = dose_msvh
+                self._recompute_safety_state()
+                return existing
+
         rec = AlertRecord(
-            timestamp_utc=self._utc_now(),
+            timestamp_utc=now_utc,
+            last_seen_utc=now_utc,
             source=source,
             alert_type=alert_type,
             severity=severity,
             zone_id=zone_id,
             summary=summary,
             dose_msvh=dose_msvh,
+            _last_seen_mono=now_m,
         )
         self.alerts.appendleft(rec)
         self._recompute_safety_state()
         return rec
 
     # ------------------------------------------------------------------
-    # Global E-Stop & Interlock Control
+    # Duplicate Drum ID Guard & Slot Rollback Transaction Safety
     # ------------------------------------------------------------------
-    def trigger_estop(self, reason: str, source: str = "MANAGER") -> bool:
+    def is_duplicate_drum(self, drum_id: str) -> bool:
+        return bool(drum_id) and (drum_id in self.processed_drum_ids)
+
+    def mark_drum_processed(self, drum_id: str) -> None:
+        if drum_id:
+            self.processed_drum_ids.add(drum_id)
+
+    def rollback_slot(
+        self,
+        zone: str,
+        slot_idx: int,
+        drum_id: str,
+        lane: str,
+        reason: str,
+    ) -> bool:
+        """Roll back a reserved bay slot or staging buffer entry when an action fails/cancels."""
+        rolled_back = False
+        if zone in self.validator.zone_slots and 0 <= slot_idx < len(self.validator.zone_slots[zone]):
+            if self.validator.zone_slots[zone][slot_idx] is not None:
+                self.validator.zone_slots[zone][slot_idx] = None
+                rolled_back = True
+        elif lane == "CLEAN" and zone in self.validator.clean_pallet_buffers:
+            if drum_id in self.validator.clean_pallet_buffers[zone]:
+                self.validator.clean_pallet_buffers[zone].remove(drum_id)
+                rolled_back = True
+
+        self.processed_drum_ids.discard(drum_id)
+        if rolled_back:
+            self.validator.intake_interlock_active = True
+            self.record_alert(
+                "ORCHESTRATOR",
+                "SLOT_ROLLBACK",
+                "HIGH",
+                zone or "FACILITY",
+                f"Rolled back reservation for {drum_id} ({lane}/{zone}[{slot_idx}]): {reason}",
+            )
+            self._recompute_safety_state()
+        return rolled_back
+
+    # ------------------------------------------------------------------
+    # Global E-Stop, Pre-Reset Safety Verification & Operator Audit
+    # ------------------------------------------------------------------
+    def trigger_estop(
+        self,
+        reason: str,
+        source: str = "MANAGER",
+        operator_id: str = "SYSTEM",
+        now_sec: Optional[float] = None,
+    ) -> bool:
         """Latch facility-wide E-Stop & intake interlock. Returns True if newly latched."""
+        before = self.safety_state
         newly = not self.estop_latched
         self.estop_latched = True
         self.estop_reason = reason
         self.validator.intake_interlock_active = True
-        self.record_alert(source, "FACILITY_ESTOP", "HIGH", "FACILITY", f"Facility E-Stop latched: {reason}")
+        self.record_alert(
+            source, "FACILITY_ESTOP", "HIGH", "FACILITY", f"Facility E-Stop latched: {reason}", now_sec=now_sec
+        )
         self._recompute_safety_state()
+        if newly:
+            self.operator_audit.record(
+                operator_id=operator_id,
+                action="TRIGGER_ESTOP",
+                approved=True,
+                note=f"{source}: {reason}",
+                state_before=before,
+                state_after=self.safety_state,
+            )
         return newly
 
-    def reset_all(self) -> Tuple[bool, str]:
-        """Clear latched E-Stop, intake interlock (if slots available), and blocked lanes."""
+    def _check_active_hazards_before_reset(self) -> List[str]:
+        """Verify unresolved physical hazards are cleared before allowing E-Stop reset (ISO 13849)."""
+        hazards: List[str] = []
+        if self.conveyor_weight_kg > self.guard.overload_stop_kg:
+            hazards.append(
+                f"Conveyor overload still active ({self.conveyor_weight_kg:.1f}kg > {self.guard.overload_stop_kg:.1f}kg)"
+            )
+        if bool(self.patrol_status.get("in_keepout", False)):
+            hazards.append("Nova Carter is still inside KUKA keepout zone (X < 0.35m)")
+        live_dose = float(self.patrol_status.get("latest_dose_msvh", 0.0))
+        if live_dose >= self.critical_dose_msvh:
+            hazards.append(f"Critical ambient radiation still active ({live_dose:.2f} >= {self.critical_dose_msvh:.1f} mSv/h)")
+        return hazards
+
+    def reset_all(self, operator_id: str = "OPERATOR", note: str = "") -> Tuple[bool, str]:
+        """Verify hazards are cleared, then clear latched E-Stop, intake interlock, and blocked lanes."""
+        before = self.safety_state
+        hazards = self._check_active_hazards_before_reset()
+        if hazards:
+            msg = "Reset REFUSED — unresolved hazard(s): " + "; ".join(hazards)
+            self.operator_audit.record(
+                operator_id=operator_id,
+                action="RESET_ALL",
+                approved=False,
+                note=f"{note} | {msg}".strip(" |"),
+                state_before=before,
+                state_after=self.safety_state,
+            )
+            return False, msg
+
         all_clean_full = all(
             all(s is not None for s in self.validator.zone_slots[z])
             for z in ("A", "B", "C")
@@ -197,20 +395,26 @@ class FacilitySafetyEngine:
         if all_clean_full and all_quarantine_full:
             self.validator.intake_interlock_active = True
             self._recompute_safety_state()
-            return False, "E-Stop cleared, but facility remains in INTERLOCK_HOLD because all storage bays are full"
+            msg = "E-Stop cleared, but facility remains in INTERLOCK_HOLD because all storage bays are full"
+            self.operator_audit.record(operator_id, "RESET_ALL", False, msg, before, self.safety_state)
+            return False, msg
 
         self.validator.intake_interlock_active = False
-        self.record_alert("OPERATOR", "FACILITY_RESET", "INFO", "FACILITY", "Operator cleared E-Stop and interlocks")
+        detail = f"Operator ({operator_id}) cleared E-Stop and interlocks" + (f" [{note}]" if note else "")
+        self.record_alert("OPERATOR", "FACILITY_RESET", "INFO", "FACILITY", detail)
         self._recompute_safety_state()
+        self.operator_audit.record(operator_id, "RESET_ALL", True, note or "Cleared", before, self.safety_state)
         return True, "Facility E-Stop, interlocks, and blocked lanes cleared"
 
-    def clear_blocked_lanes(self) -> None:
+    def clear_blocked_lanes(self, operator_id: str = "OPERATOR") -> None:
+        before = self.safety_state
         self.blocked_lanes.clear()
-        self.record_alert("OPERATOR", "LANES_CLEARED", "INFO", "FACILITY", "Blocked lane flags cleared by operator")
+        self.record_alert("OPERATOR", "LANES_CLEARED", "INFO", "FACILITY", f"Blocked lanes cleared by {operator_id}")
         self._recompute_safety_state()
+        self.operator_audit.record(operator_id, "CLEAR_LANES", True, "Blocked lanes cleared", before, self.safety_state)
 
     # ------------------------------------------------------------------
-    # Event Ingestion (Alerts, Collisions, Sensors, Robot Positions)
+    # Event Ingestion (Alerts, Collisions, Sensors, Heartbeats, Gate/Dock Locks)
     # ------------------------------------------------------------------
     def handle_patrol_alert(
         self,
@@ -219,29 +423,28 @@ class FacilitySafetyEngine:
         severity: str,
         summary: str,
         dose_msvh: float = 0.0,
+        now_sec: Optional[float] = None,
     ) -> bool:
         """Process /vision/patrol_alert; returns True if facility E-Stop should be broadcast."""
-        self.record_alert("PATROL", alert_type, severity, zone_id, summary, dose_msvh=dose_msvh)
+        self.record_alert("PATROL", alert_type, severity, zone_id, summary, dose_msvh=dose_msvh, now_sec=now_sec)
 
         if alert_type == "LANE_BLOCKED":
             lane_tag = "CLEAN_LANE" if zone_id in ("A", "B", "C", "CLEAN_LANE") else "QUARANTINE_LANE"
             self.blocked_lanes.add(lane_tag)
 
         if alert_type in CRITICAL_ALERT_TYPES:
-            # HIGH_DOSE_RETREAT allows Nova Carter to finish retreating to HOME_SAFE without freezing it in place,
-            # while activating intake interlock so no new drums enter the facility.
             if alert_type == "HIGH_DOSE_RETREAT":
                 self.validator.intake_interlock_active = True
                 self._recompute_safety_state()
                 return False
-            self.trigger_estop(f"PATROL_{alert_type}:{zone_id}", source="PATROL")
+            self.trigger_estop(f"PATROL_{alert_type}:{zone_id}", source="PATROL", now_sec=now_sec)
             return True
 
         self._recompute_safety_state()
         return False
 
-    def handle_collision_event(self, payload: dict) -> bool:
-        """Process /sim/collision_event JSON; triggers E-Stop if contact force >= threshold or critical."""
+    def handle_collision_event(self, payload: dict, now_sec: Optional[float] = None) -> bool:
+        """Process /sim/collision_event JSON; triggers E-Stop if contact force >= threshold."""
         ev_type = str(payload.get("event_type", "COLLISION"))
         robot_id = str(payload.get("robot_id", "unknown"))
         pair = str(payload.get("object_pair", ""))
@@ -249,19 +452,20 @@ class FacilitySafetyEngine:
         detail = str(payload.get("detail", ""))
         summary = f"{ev_type} [{robot_id}] {pair} force={force_n:.1f}N {detail}".strip()
 
-        self.record_alert("SIM_COLLISION", ev_type, "HIGH", robot_id, summary)
+        self.record_alert("SIM_COLLISION", ev_type, "HIGH", robot_id, summary, now_sec=now_sec)
         if ev_type == "COLLISION" and force_n >= self.collision_estop_force_n:
-            self.trigger_estop(f"SEVERE_COLLISION:{robot_id}:{force_n:.1f}N", source="SIM_COLLISION")
+            self.trigger_estop(f"SEVERE_COLLISION:{robot_id}:{force_n:.1f}N", source="SIM_COLLISION", now_sec=now_sec)
             return True
         return False
 
-    def update_conveyor_weight(self, weight_kg: float) -> bool:
-        """Monitor /sim/conveyor/weight_kg; triggers interlock if > 180 kg overload."""
+    def update_conveyor_weight(self, weight_kg: float, now_sec: Optional[float] = None) -> bool:
+        """Monitor /sim/conveyor/weight_kg; triggers E-Stop if > 180 kg overload."""
         self.conveyor_weight_kg = float(weight_kg)
         if self.conveyor_weight_kg > self.guard.overload_stop_kg:
             self.trigger_estop(
                 f"CONVEYOR_OVERLOAD:{self.conveyor_weight_kg:.1f}kg>{self.guard.overload_stop_kg:.1f}kg",
                 source="CONVEYOR_SCALE",
+                now_sec=now_sec,
             )
             return True
         return False
@@ -281,8 +485,12 @@ class FacilitySafetyEngine:
             self.zone_cumulative_msv[z] = round(self.zone_cumulative_msv[z] + d * (dt / 3600.0), 6)
         self._last_zone_dose_t[z] = now_sec
 
-    def update_patrol_status(self, status_dict: dict) -> None:
+    def update_patrol_status(self, status_dict: dict, now_sec: Optional[float] = None) -> None:
+        now_m = time.monotonic() if now_sec is None else float(now_sec)
+        self._last_patrol_heartbeat_t = now_m
+        self.patrol_comm_ok = True
         self.patrol_status.update(status_dict)
+        self.patrol_status["comm_ok"] = True
         pos = status_dict.get("position_xy")
         if isinstance(pos, (list, tuple)) and len(pos) >= 2:
             self.update_robot_position("nova_carter", float(pos[0]), float(pos[1]))
@@ -292,10 +500,40 @@ class FacilitySafetyEngine:
             "drum_id": "",
             "detail": f"bat={status_dict.get('battery_pct', 100)}% dose={status_dict.get('latest_dose_msvh', 0):.3f}mSv/h",
         }
+        self._recompute_safety_state()
+
+    def check_heartbeats(self, now_sec: Optional[float] = None) -> bool:
+        """Detect patrol robot communication loss (>5.0s silence after first heartbeat). Returns True on new fault."""
+        now_m = time.monotonic() if now_sec is None else float(now_sec)
+        if (
+            self._last_patrol_heartbeat_t is not None
+            and (now_m - self._last_patrol_heartbeat_t) > self.patrol_comm_timeout_sec
+        ):
+            if self.patrol_comm_ok:
+                self.patrol_comm_ok = False
+                self.patrol_status["comm_ok"] = False
+                self.patrol_status["fsm_state"] = "COMM_LOST"
+                self.pipeline_jobs["nova_carter"] = {
+                    "state": "COMM_LOST",
+                    "drum_id": "",
+                    "detail": f"No heartbeat for >{self.patrol_comm_timeout_sec:.0f}s",
+                }
+                self.record_alert(
+                    "WATCHDOG",
+                    "PATROL_COMM_LOST",
+                    "HIGH",
+                    "nova_carter",
+                    f"Nova Carter heartbeat silent for {now_m - self._last_patrol_heartbeat_t:.1f}s (>{self.patrol_comm_timeout_sec:.0f}s)",
+                    now_sec=now_m,
+                )
+                return True
+        return False
 
     def update_robot_position(self, robot_id: str, x: float, y: float) -> None:
-        """Track robot position and automatically maintain shielded gate Zone Locks."""
+        """Track robot position and automatically maintain Shielded Gate Zone Locks & ISO 10218-2 Dock Interlocks."""
         self.robot_positions_xy[robot_id] = (float(x), float(y))
+
+        # 1. Shielded Gate Zone Locks
         for gate_name, (gx, gy) in (
             ("clean_gate", self.clean_gate_xy),
             ("quarantine_gate", self.quarantine_gate_xy),
@@ -306,6 +544,15 @@ class FacilitySafetyEngine:
             else:
                 self.guard.release_gate_lock(gate_name, robot_id)
 
+        # 2. ISO 10218-2 KUKA Dock Occupancy Interlock (blocks KUKA while Forklift B is in dock ROI)
+        if robot_id == "forklift_b":
+            for dock_name, (dx, dy) in self.dock_coords_xy.items():
+                in_dock = math.hypot(x - dx, y - dy) <= self.dock_interlock_radius_m
+                if in_dock:
+                    self.guard.set_dock_occupant(dock_name, "forklift_b")
+                elif self.guard._dock_occupant.get(dock_name) == "forklift_b":
+                    self.guard.set_dock_occupant(dock_name, None)
+
     def get_active_gate_holder(self) -> str:
         holders = []
         for gate_name, holder in self.guard._gate_locks.items():
@@ -313,7 +560,16 @@ class FacilitySafetyEngine:
                 holders.append(f"{holder}@{gate_name}")
         return ",".join(holders)
 
-    def record_drum_decision(self, drum_id: str, result: str, target_lane: str, target_zone: str, note: str, dose_msvh: float) -> None:
+    def record_drum_decision(
+        self,
+        drum_id: str,
+        result: str,
+        target_lane: str,
+        target_zone: str,
+        note: str,
+        dose_msvh: float,
+    ) -> None:
+        self.mark_drum_processed(drum_id)
         self.total_drums_processed += 1
         if result == "PASS":
             self.total_pass += 1
@@ -326,7 +582,6 @@ class FacilitySafetyEngine:
             self.record_alert("EVALUATOR", "SAFETY_STOP", "HIGH", target_zone, f"{drum_id}: {note}", dose_msvh=dose_msvh)
 
         if target_zone in self.zone_cumulative_msv:
-            # Add small initial proxy contribution when drum enters storage bay
             self.zone_cumulative_msv[target_zone] = round(
                 self.zone_cumulative_msv[target_zone] + max(0.0, dose_msvh) * 0.01, 6
             )
@@ -347,6 +602,58 @@ class FacilitySafetyEngine:
     def set_pipeline_job(self, robot_id: str, state: str, drum_id: str = "", detail: str = "") -> None:
         self.pipeline_jobs[robot_id] = {"state": state, "drum_id": drum_id, "detail": detail}
 
+    # ------------------------------------------------------------------
+    # State Snapshot Persistence (Recovery Across Restarts)
+    # ------------------------------------------------------------------
+    def save_state_snapshot(self, human_dose_saved_msv: float, path: Optional[Path] = None) -> Optional[Path]:
+        target = path or self.snapshot_path
+        if target is None:
+            return None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "saved_utc": self._utc_now(),
+            "zone_slots": {z: list(slots) for z, slots in self.validator.zone_slots.items()},
+            "clean_pallet_buffers": {g: list(b) for g, b in self.validator.clean_pallet_buffers.items()},
+            "zone_cumulative_msv": dict(self.zone_cumulative_msv),
+            "processed_drum_ids": sorted(self.processed_drum_ids),
+            "human_dose_saved_msv": round(float(human_dose_saved_msv), 5),
+            "stats": {
+                "processed": self.total_drums_processed,
+                "pass": self.total_pass,
+                "reclassified": self.total_reclassified,
+                "fail": self.total_fail,
+                "safety_stop": self.total_safety_stop,
+            },
+        }
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+        return target
+
+    def load_state_snapshot(self, path: Optional[Path] = None) -> Tuple[bool, float]:
+        """Restore persisted bay inventory & stats. Returns (loaded, restored_human_dose_saved_msv)."""
+        target = path or self.snapshot_path
+        if target is None or not target.is_file():
+            return False, 0.0
+        data = json.loads(target.read_text(encoding="utf-8"))
+        for z, slots in data.get("zone_slots", {}).items():
+            if z in self.validator.zone_slots and len(slots) == len(self.validator.zone_slots[z]):
+                self.validator.zone_slots[z] = list(slots)
+        for g, buf in data.get("clean_pallet_buffers", {}).items():
+            if g in self.validator.clean_pallet_buffers:
+                self.validator.clean_pallet_buffers[g] = list(buf)
+        for z, val in data.get("zone_cumulative_msv", {}).items():
+            if z in self.zone_cumulative_msv:
+                self.zone_cumulative_msv[z] = float(val)
+        self.processed_drum_ids = set(data.get("processed_drum_ids", []))
+        st = data.get("stats", {})
+        self.total_drums_processed = int(st.get("processed", 0))
+        self.total_pass = int(st.get("pass", 0))
+        self.total_reclassified = int(st.get("reclassified", 0))
+        self.total_fail = int(st.get("fail", 0))
+        self.total_safety_stop = int(st.get("safety_stop", 0))
+        return True, float(data.get("human_dose_saved_msv", 0.0))
+
     def build_dashboard_snapshot(self, human_dose_saved_msv: float) -> dict:
         zones_summary = {}
         for z_id, slots in self.validator.zone_slots.items():
@@ -366,6 +673,7 @@ class FacilitySafetyEngine:
             "active_gate_holder": self.get_active_gate_holder(),
             "blocked_lanes": sorted(self.blocked_lanes),
             "human_dose_saved_msv": round(float(human_dose_saved_msv), 5),
+            "patrol_comm_ok": self.patrol_comm_ok,
             "conveyor": {
                 "weight_kg": round(self.conveyor_weight_kg, 2),
                 "dose_msvh": round(self.conveyor_dose_msvh, 4),

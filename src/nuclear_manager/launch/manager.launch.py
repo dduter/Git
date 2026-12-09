@@ -9,14 +9,18 @@ from launch_ros.actions import Node
 def generate_launch_description():
     use_sim_time = LaunchConfiguration("use_sim_time")
     auto_orchestrate = LaunchConfiguration("auto_orchestrate")
+    restore_state = LaunchConfiguration("restore_state")
     enable_dashboard = LaunchConfiguration("enable_dashboard")
+    dashboard_host = LaunchConfiguration("dashboard_host")
     dashboard_port = LaunchConfiguration("dashboard_port")
 
     return LaunchDescription(
         [
             DeclareLaunchArgument("use_sim_time", default_value="false"),
             DeclareLaunchArgument("auto_orchestrate", default_value="true"),
+            DeclareLaunchArgument("restore_state", default_value="false"),
             DeclareLaunchArgument("enable_dashboard", default_value="true"),
+            DeclareLaunchArgument("dashboard_host", default_value="127.0.0.1"),
             DeclareLaunchArgument("dashboard_port", default_value="8090"),
             Node(
                 package="nuclear_manager",
@@ -27,7 +31,9 @@ def generate_launch_description():
                     {
                         "use_sim_time": use_sim_time,
                         "auto_orchestrate": auto_orchestrate,
+                        "restore_state": restore_state,
                         "enable_dashboard": enable_dashboard,
+                        "dashboard_host": dashboard_host,
                         "dashboard_port": dashboard_port,
                     }
                 ],

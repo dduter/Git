@@ -164,3 +164,11 @@
     - **실시간 E2E 검증 (`ROS_DOMAIN_ID=59`) 전체 PASS**:
       - Suite 1 (4로봇 파이프라인 + SCADA HTTP API): 정상 A 4드럼 2×2 배치 이송(`Bay A[0]`) + 누출 FAIL 드럼 오버팩·격리 이송(`Bay Q1[0]`, `ALARA_saved=0.72mSv`) + 195kg 과적 자동 `EMERGENCY_STOP` → `/api/reset` `NORMAL` 복구 PASS.
       - Suite 2 (Isaac Sim 5.1 + Nav2 Nova Carter + `nuclear_manager` 실시간 통합): 웹 대시보드(`/api/patrol`) 출동 → 주행 중 속도제한 자동 전환(`0.45→1.10 m/s`) → 대시보드 `/api/estop` 클릭 시 관제·순찰로봇 동시 정지(`ESTOP`) → `/api/reset` 동시 해제(`IDLE`) → 재출동 `Q1` 완주(`5.8s`, `PATROL_SUCCEEDED`) PASS.
+  - **관제·안전 SCADA 실무 보완 7대 항목 구현 & 실시간 통합 E2E PASS (`pytest 29/29`)**:
+    - **#1 비전 중복 드럼 ID 차단(`processed_drum_ids`)**: 10회 연속 발행된 동일 `DRUM_DUP_01` → 1회만 처리 확인.
+    - **#2 ISO 10218-2 도크 인터록 실연결**: `/forklift_b/odom` 기반 `clean_pallet_dock_A/B/C`·`overpack_pallet_dock` 실시간 점유 추적 및 KUKA #1/#2 배차 전 `can_kuka_move()` 대기 적용(실제 `facility_zones.yaml` 도크 좌표 연동).
+    - **#3 Pre-Reset 위험 해소 재검증 & 조작자 감사 로그**: `195kg` 과적·Keepout·`>=2.0 mSv/h` 고선량 잔존 시 리셋 거부 + 대시보드 2단계 확인 + `logs/operator_audit.jsonl` 불변 기록.
+    - **#4 순찰로봇 통신 두절 감시(`COMM_LOST`)**: `/nova_carter/safety_status` 5초 무응답 시 `COMM_LOST` 및 `WARNING` 경보.
+    - **#5 작업 실패 시 슬롯 롤백(`rollback_slot`)**: Action 실패·E-Stop 취소 시 예약 슬롯/버퍼 자동 해제 + `INTERLOCK_HOLD`.
+    - **#6 ISA-18.2 알람 폭주 억제**: 5초 내 동일 경보 병합(`count` 표시, 5회 과적 경보 → 1건 `×5` 확인).
+    - **#7 시설 상태 영속성 스냅샷(`logs/facility_state_snapshot.json`)**: `restore_state:=true` 재기동 시 Bay A/Q1 점유 상태 자동 복원 확인 (`Suite 2` Isaac Sim 5.1 + Nav2 통합 `PATROL_SUCCEEDED` `9s` PASS).
