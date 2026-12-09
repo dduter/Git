@@ -82,6 +82,9 @@ safety_rules:
   no_double_stack_in_transit: true # Single-layer 2x2 transport only (anti-tipping)
   clean_batch_size: 4             # Dispatch Clean forklift when 2x2 pallet is full
   quarantine_immediate_dispatch: true # Never delay FAIL/leaking overpack dispatch
+  end_effector_type: "mechanical_top_rim_clamp" # Ref: Liftomatic Parrot-Beak / Morse 92 Series
+  overpack_descent_speed_mps: 0.05              # Zero-drop slow floor contact before release
+  overpack_drop_height_mm: 0.0                  # Strict zero-drop rule
 
 vision_classes:
   yolo_defect_classes:

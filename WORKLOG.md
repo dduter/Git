@@ -44,3 +44,5 @@
 - **2026-12-09 14:25 (청사진 이동)**: 최종 청사진을 프로젝트 루트 `nuclear_waste_architecture_blueprint.md`로 배치.
 
 - **2026-12-09 14:29 (입고 터널 스폰 반영)**: 차폐 반입 터널(`X=-7.2m`) 내부 1개씩 이벤트 기반 순차 스폰(시드 고정, 정상 70%/이상 30%) 설정과 터널·A/B/C 팔레트 도크 시각화를 `nuclear_waste_architecture_blueprint.md`, `facility_zones.yaml`, `drum_specs.yaml`, `poc2_facility_2lane_scene.py`에 반영 및 구문·단위 테스트 통과.
+
+- **2026-12-09 14:42 (엔드이펙터 · 무충격 안착 반영)**: 진공 흡착 대신 기계식 상단 드럼 림 클램프(Liftomatic Parrot-Beak® / Morse 92 Series 레퍼런스) 및 오버팩 저속 바닥 안착(`0.05 m/s`, 낙하 `0 mm`) 규율을 `nuclear_waste_architecture_blueprint.md`와 `config/drum_specs.yaml`에 반영 후 `origin/yongsoo` 푸시.
