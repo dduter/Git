@@ -46,14 +46,15 @@ containers:
     strap_lock_during_transit: true
 
 radiation_policy:
-  legal_reference: "NSSC Notice No. 2025-11 (2025.12.31)" # 원안위 고시 제2025-11호 (핵종별 농도 분류)
+  legal_reference: "NSSC Notice No. 2025-11 (classification) & NSSC Packaging/Transport Regs / KORAD WAC-SIL (dose rate)" # 분류: 원안위 고시 제2025-11호(Bq/g) / 선량률: 포장·운반 규정 및 KORAD 인수기준
   reference_nuclide: "Cs-137"           # Single representative gamma marker nuclide (Bq/g <-> mSv/h 1:1)
-  korad_surface_dose_limit_msvh: 2.0    # KORAD acceptance limit; >2.0 mSv/h requires 320L overpack shielding
+  korad_surface_dose_limit_msvh: 2.0    # Conservative in-house ALARA shielding trigger (= general non-exclusive transport legal limit 2.0 mSv/h); >2.0 mSv/h requires 320L overpack shielding
+  korad_exclusive_use_limit_msvh: 10.0  # Reference: KORAD WAC-SIL & exclusive-use drum surface dose acceptance limit (10.0 mSv/h; vehicle exterior remains <= 2.0 mSv/h)
   worker_expected_dose_msv_yr: 3.39     # Waste inspection worker predicted dose (~7x plant avg 0.5 mSv/yr)
-  korad_mgmt_limit_msv_yr: 20.0         # KORAD internal limit (legal max 50 mSv/yr)
+  korad_mgmt_limit_msv_yr: 20.0         # KORAD internal limit (legal max 50 mSv/yr, 100 mSv/5yr)
 
 radiation_grades:
-  # Surface dose rate proxy ranges (mSv/h) under Cs-137 single-nuclide assumption within KORAD <= 2.0 mSv/h limit
+  # Surface dose rate proxy ranges (mSv/h) under Cs-137 single-nuclide assumption within conservative <= 2.0 mSv/h operational limit
   # Note: Legal classification is by nuclide activity concentration (Bq/g), never by drum mass.
   A:
     name: "intermediate_level"    # 중준위 (ILW) -> Bay A
@@ -71,7 +72,7 @@ radiation_grades:
     name: "very_low_level"        # 극저준위 (VLLW) -> Bay C
     band_color: "green"
     apriltag_id_range: [30, 39]
-    dose_msvh_min: 0.01
+    dose_msvh_min: 0.0
     dose_msvh_max: 0.1
 
 virtual_sensors:
@@ -83,7 +84,7 @@ radiation_field:
   background_dose_msvh: 0.0002          # Natural background (~0.2 uSv/h)
   overpack_attenuation_factor: 0.10     # 90% attenuation inside lid-sealed 320L overpack
   concrete_wall_attenuation_factor: 0.05 # Attenuation per concrete shield wall crossing
-  zone_dose_alert_msvh: 2.0             # Patrol / storage cumulative dose alert threshold
+  zone_dose_alert_msvh: 1.0             # Patrol-lane ambient high-radiation alert (>=1.0 mSv/h, distinct from 2.0 mSv/h drum surface limit; Bay A 16-drum full load ~0.27~0.36 mSv/h with S_i = D_surf * r_min^2)
   grid_resolution_m: 0.25               # /sim/radiation_field_grid OccupancyGrid cell size
   grid_publish_hz: 2.0                  # Lightweight heatmap publish frequency
 

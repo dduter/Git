@@ -3,7 +3,7 @@
 Handles normal & deterministic exception rules with zero LLM latency or hallucination:
 - Exterior defect check (YOLO class != drum_normal)
 - Weight range check (105~180kg valid for KUKA KR210 + ~30kg clamp, >180kg SAFETY_STOP -> KR500/crane reroute)
-- Surface dose check (KORAD acceptance limit <= 2.0 mSv/h under Cs-137 single-nuclide proxy; >2.0 mSv/h -> FAIL overpack)
+- Surface dose check (conservative ALARA trigger = general non-exclusive transport legal limit <= 2.0 mSv/h under Cs-137 single-nuclide proxy; actual KORAD WAC-SIL / exclusive-use drum limit is 10.0 mSv/h; >2.0 mSv/h -> FAIL overpack)
 - Label-vs-dose mismatch (bidirectional, when physically normal & <= 2.0 mSv/h): reclassify by measured dose grade (RECLASSIFIED_PASS -> Bay A/B/C) + audit warning instead of wasting 320L overpack
 - Clean drums (PASS): staged on grade-dedicated 2x2 pallets (A/B/C); Forklift dispatches on 4th drum (75% fewer trips)
 - Quarantine drums (FAIL): NEVER delayed for batching; immediately dispatched 1-by-1 to Q1 (or Q2 spillover)

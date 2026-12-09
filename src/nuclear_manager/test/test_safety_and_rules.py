@@ -35,7 +35,7 @@ def test_clean_2x2_batch_dispatch_on_fourth_drum(configs):
         assert r.dispatch_forklift_now is False
         assert r.target_slot_index == -1
 
-    # Mixed grade C drum (0.01~0.1 mSv/h) goes to its own separate Clean pallet C (no grade mixing)
+    # Mixed grade C drum (0.0~0.1 mSv/h) goes to its own separate Clean pallet C (no grade mixing)
     rc = val.evaluate(InspectionInput("C_0", "drum_normal", "C", 130.0, 0.05))
     assert rc.target_zone == "C"
     assert rc.pallet_slot_index == 0
@@ -82,7 +82,7 @@ def test_dose_exceeds_korad_2msvh_limit_routes_to_overpack(configs):
     guard = SafetyGuard(drum_specs)
     val = RuleValidator(drum_specs, zones, guard)
 
-    # Surface dose > 2.0 mSv/h (KORAD acceptance limit) -> immediate 320L overpack Quarantine dispatch
+    # Surface dose > 2.0 mSv/h (conservative general-transport / ALARA shielding trigger; KORAD WAC-SIL exclusive-use limit is 10.0 mSv/h) -> immediate 320L overpack Quarantine dispatch
     res = val.evaluate(InspectionInput("D_HOT", "drum_normal", "A", 150.0, 3.5))
     assert res.result == "FAIL"
     assert "DOSE_EXCEEDS_2MSVH_LIMIT" in res.fail_reasons
