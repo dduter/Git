@@ -22,6 +22,8 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Point
 from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool, Float32
+from std_srvs.srv import Trigger
 from nuclear_interfaces.msg import DoseReading, PatrolAlert
 
 
@@ -31,6 +33,9 @@ class MockPatrolEventInjector(Node):
         self.dose_pub = self.create_publisher(DoseReading, "/sim/patrol/dose_msvh", 10)
         self.alert_pub = self.create_publisher(PatrolAlert, "/vision/patrol_alert", 10)
         self.forklift_pub = self.create_publisher(Odometry, "/forklift_b/odom", 10)
+        self.estop_pub = self.create_publisher(Bool, "/nova_carter/estop", 10)
+        self.battery_pub = self.create_publisher(Float32, "/nova_carter/battery_pct", 10)
+        self.reset_estop_cli = self.create_client(Trigger, "/nova_carter/reset_estop")
 
     def wait_for_subscriber(self, pub, topic_name: str, timeout_sec: float = 3.0) -> None:
         t0 = time.monotonic()
@@ -115,6 +120,27 @@ class MockPatrolEventInjector(Node):
         msg.pose.pose.orientation.w = 1.0
         self.forklift_pub.publish(msg)
 
+    def trigger_estop(self) -> None:
+        self.wait_for_subscriber(self.estop_pub, "/nova_carter/estop")
+        self.estop_pub.publish(Bool(data=True))
+        time.sleep(0.3)
+        self.get_logger().info("[MOCK SAFETY] Published /nova_carter/estop = True")
+
+    def reset_estop(self) -> None:
+        if not self.reset_estop_cli.wait_for_service(timeout_sec=3.0):
+            self.get_logger().error("Service /nova_carter/reset_estop unavailable")
+            return
+        fut = self.reset_estop_cli.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(self, fut, timeout_sec=5.0)
+        res = fut.result()
+        self.get_logger().info(f"[MOCK SAFETY] /nova_carter/reset_estop -> {res}")
+
+    def set_battery(self, pct: float) -> None:
+        self.wait_for_subscriber(self.battery_pub, "/nova_carter/battery_pct")
+        self.battery_pub.publish(Float32(data=float(pct)))
+        time.sleep(0.3)
+        self.get_logger().info(f"[MOCK SAFETY] Published /nova_carter/battery_pct = {pct:.1f}%")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inject mock teammate ROS 2 topics for Nova Carter patrol tests")
@@ -123,18 +149,34 @@ def main() -> None:
     parser.add_argument("--zone", type=str, default="B", help="Target zone ID for dose alert metadata")
     parser.add_argument("--fallen-drum", type=str, default=None, help="Inject FALLEN_DRUM alert for zone (e.g. B)")
     parser.add_argument("--forklift-yield", action="store_true", help="Inject Forklift B odom to test yield & resume")
+    parser.add_argument("--estop", action="store_true", help="Trigger /nova_carter/estop=True")
+    parser.add_argument("--reset-estop", action="store_true", help="Call /nova_carter/reset_estop service")
+    parser.add_argument("--battery", type=float, default=None, help="Inject /nova_carter/battery_pct (e.g. 15.0)")
     parser.add_argument("--x", type=float, default=5.0, help="X coordinate for mock fallen drum or forklift")
     parser.add_argument("--y", type=float, default=2.2, help="Y coordinate for mock fallen drum or forklift")
     parser.add_argument("--hold-sec", type=float, default=10.0, help="Seconds Forklift B holds position before clearing")
     args = parser.parse_args()
 
-    if args.dose is None and args.fallen_drum is None and not args.forklift_yield:
-        parser.error("Specify at least one of --dose, --fallen-drum, or --forklift-yield")
+    if (
+        args.dose is None
+        and args.fallen_drum is None
+        and not args.forklift_yield
+        and not args.estop
+        and not args.reset_estop
+        and args.battery is None
+    ):
+        parser.error("Specify at least one action flag")
 
     rclpy.init()
     node = MockPatrolEventInjector()
     time.sleep(0.5)  # allow DDS discovery
     try:
+        if args.estop:
+            node.trigger_estop()
+        if args.reset_estop:
+            node.reset_estop()
+        if args.battery is not None:
+            node.set_battery(args.battery)
         if args.dose is not None:
             node.publish_dose(args.dose, args.zone, args.duration)
         if args.fallen_drum is not None:

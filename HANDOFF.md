@@ -1,9 +1,12 @@
 # PC 간 작업 인수인계 (`개인 PC ↔ GPU PC`)
 
-> **마지막 갱신**: 2026-12-09 22:25 (GPU PC 검증 반영)
+> **마지막 갱신**: 2026-12-09 23:32 (GPU PC 상용 산업안전 7대 기능 E2E 검증 반영)
 > **브랜치**: `yongsoo`
 
 ## 1. 최근 완료 및 GPU PC 실주행 검증 내역
+- **PoC 4 (`Nova Carter` + `Nav2` 감시로봇) 상용 산업안전 7대 기능 구현 및 E2E PASS (`pytest 11/11`)**:
+  - ISO 3691-4 2단계 전방 방호구역(`PolygonStop` `0.40~0.62m` + `PolygonSlowdown` `0.62~1.25m`, RViz2 시각화), Latching E-Stop(`/nova_carter/estop`, `/nova_carter/reset_estop`), LiDAR/AMCL/Forklift Watchdog, 실시간 ALARA(`>=1.0` 경보 / `>=2.0 mSv/h` 비상 후퇴 / 누적 `mSv` / 격리→청정 3초 `DECON` / `logs/patrol_audit.jsonl`), KUKA Keepout(`X < 0.35m`), 구역별 동적 속도 제한(`/nova_carter/speed_limit`), 1Hz 안전 상태 JSON(`/nova_carter/safety_status`) 및 저배터리(`<=20%`) 자동 복귀 구현 완료
+  - 실시간 Isaac Sim 5.1 + Nav2 E2E 검증 결과: E-Stop 래칭·거부·리셋 PASS (`4.37s`), 격리→청정 3.0s `DECON_COMPLETE` + `2.6 mSv/h` `HIGH_DOSE_RETREAT` → `HOME_SAFE` 귀환 PASS (`cumulative_msv=0.005422 mSv`), `15%` `LOW_BATTERY` 자동 귀환 PASS (`35.1s`)
 - **PoC 4 (`Nova Carter` + `Nav2` 감시로봇) GPU PC 실주행 & 가짜 통신 3종 E2E PASS**:
   - `config/nav2_patrol.yaml`, `patrol_nav2.launch.py`, `patrol_node.py`, `poc4_patrol_nav2_sim.py`의 Jazzy `Nav2` 네임스페이스·2D LiDAR 활성화·미사용 3D LiDAR/카메라 프루닝·조감도 카메라·타임아웃·통합 로그(`logs/system_debug.log`) 수정 완료
   - `config/patrol_rviz.rviz` (`use_rviz:=true`) 및 `src/nuclear_fleet_nav/scripts/mock_patrol_events.py` 추가

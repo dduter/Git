@@ -143,3 +143,17 @@
     - `config/nav2_patrol.yaml`: 직진/회전 속도 상향(`max_vel_x: 0.85 → 1.10 m/s`, `max_vel_theta: 1.0 → 1.35 rad/s`), 목표 허용오차(`xy: 0.35m`, `yaw: 0.45rad`), costmap inflation(`0.55/0.60m`, `cost_scaling_factor: 5.0`) 및 `collision_monitor`(`time_before_collision: 0.6s`) 튜닝으로 횡단통로/코너 구간 주행 시간 약 30~35% 단축.
     - `src/nuclear_fleet_nav/nuclear_fleet_nav/patrol_node.py`: `continuous_patrol:=true` 시 `use_sim_time` + 동일 노드 내부 ActionClient 자기호출 멈춤 버그를 전용 워커 스레드(`_continuous_patrol_worker`) 방식으로 수정.
     - 헤드리스 실주행 검증(`poc4_patrol_nav2_sim.py --headless` 장애물 활성 + `patrol_nav2.launch.py continuous_patrol:=true`): 수동 명령 없이 **Loop #1 `A → B → C → Q2 → Q1` 전 11개 웨이포인트 장애물 회피 완주(`Patrol SUCCEEDED in 259.3s, alerts=0`, 22.8 FPS) → 5초 후 Loop #2 자동 시작**까지 통과.
+  - **상용 산업안전(ISO 3691-4 / IEC 61508 / ALARA) 7대 기능 구현 & 실시간 Isaac Sim + Nav2 E2E PASS**:
+    - 신규 안전 엔진 `src/nuclear_fleet_nav/nuclear_fleet_nav/patrol_safety.py` 및 유닛 테스트 `src/nuclear_fleet_nav/test/test_patrol_safety.py` 추가 (`pytest 11/11 PASS`).
+    - **#1 ISO 3691-4 2단계 전방 방호구역**: `config/nav2_patrol.yaml`의 `collision_monitor`에 전방 정지 구역(`PolygonStop`: `0.40~0.62m`, `polygon_stop`) + 50% 감속 경고구역(`PolygonSlowdown`: `0.62~1.25m`, `polygon_slowdown`) 추가 및 `config/patrol_rviz.rviz` 빨강/노랑 폴리곤 시각화 연결. (1차 E2E에서 차체 자체 반사 간섭을 잡아내어 전방 범퍼 기준 규격으로 교정)
+    - **#2 Latching 소프트웨어 E-Stop & 리셋**: `/nova_carter/estop` (`Bool`), `/nova_carter/reset_estop` (`Trigger`), 선택적 `/manager/facility_state` 인터록 연동.
+    - **#3 Fail-Safe Watchdogs**: 2D LiDAR(`/nova_carter/scan` 3.0s 타임아웃), AMCL 주행 중 타임아웃(10.0s) 및 공분산(`> 1.5 m^2`) 감시, `/forklift_b/odom` 4.0s stale 정리 (미연결 시 오탐 방지).
+    - **#4 실시간 ALARA 방사선 방호**: 이동 중 실시간 `>= 1.0 mSv/h` `DOSE_SPIKE` 경보, `>= 2.0 mSv/h` `HIGH_DOSE_RETREAT` 즉시 취소·안전지대`(1.2, -2.5)` 비상 후퇴, 누적 피폭선량(`cumulative_msv`) 적분, `QUARANTINE → CLEAN` 횡단 시 `CROSS_AISLE_MID` `3.0s` 의무 바퀴 오염 검사(`DECON`), `logs/patrol_audit.jsonl` 규제 감사 로그 자동 기록.
+    - **#5 KUKA 작업셀 Keepout 구역**: `X < 0.35m` 진입 차단 및 위반 시 즉시 `KEEPOUT_VIOLATION` 정지.
+    - **#6 구역별 동적 속도 제한**: `/nova_carter/speed_limit` (`0.45 m/s` 코너·게이트·베이 진입·고선량 vs `1.10 m/s` 직선 통로).
+    - **#7 1Hz 안전 상태 브로드캐스트 & 저배터리 자동 복귀**: `/nova_carter/safety_status` (JSON), `/nova_carter/battery_pct` (`<= 20%` `LOW_BATTERY` 자동 `HOME_SAFE` 귀환).
+    - `mock_patrol_events.py`에 `--estop`, `--reset-estop`, `--battery` 옵션 추가.
+    - **실시간 Isaac Sim 5.1 + Nav2 E2E 검증 (`ROS_DOMAIN_ID=59`) 전체 PASS**:
+      - Test A (Latching E-Stop): 주행 중 `--estop` → `4.37s` 즉시 `ABORTED (ESTOP:TOPIC_/nova_carter/estop)` → 후속 Goal `Rejected` → `--reset-estop` 후 `IDLE` 복귀.
+      - Test B (3.0s Decon + 고선량 비상 후퇴): `CROSS_AISLE_MID`에서 `DECON_COMPLETE (dwell=3.0s)` 확인 → 청정 통로 진입 중 `2.60 mSv/h` 인가 → `HIGH_DOSE_RETREAT` 발동 → `HOME_SAFE (1.45, -2.54)` 무충돌 귀환(`SAFE_RETREAT_END ok=True`, `cumulative_msv=0.005422 mSv`).
+      - Test C (저배터리 RTB): `Q2` 주행 중 `--battery 15.0` 인가 → `LOW_BATTERY` 발동 → `HOME_SAFE (1.48, -2.44)` 자동 복귀(`SAFE_RETREAT_END ok=True`, `35.1s`).

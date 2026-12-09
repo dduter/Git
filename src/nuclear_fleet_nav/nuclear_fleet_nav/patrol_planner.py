@@ -25,6 +25,7 @@ class PatrolWaypoint:
     yaw_rad: float
     lane: str             # "CLEAN", "QUARANTINE", "CROSS_AISLE"
     is_transition: bool = False
+    decon_dwell_sec: float = 0.0  # Non-zero when crossing QUARANTINE -> CLEAN (surface contamination check)
 
 
 @dataclass
@@ -58,7 +59,10 @@ class PatrolPlanner:
         self.drum_specs = drum_specs
 
         rf = drum_specs.get("radiation_field", {})
+        rules = drum_specs.get("safety_rules", {})
         self.zone_dose_alert_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0))
+        self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 3.0))
+        self.keepout_x_max_m: float = 0.35  # X < 0.35m is KUKA KR210 danger workcell (keepout for patrol AMR)
 
         lanes = facility_zones["lanes"]
         self.clean_lane_y: float = float(lanes["clean_lane"]["y_center_m"])
@@ -141,7 +145,7 @@ class PatrolPlanner:
                     route.append(
                         PatrolWaypoint(
                             "CROSS_AISLE_MID", self.cross_aisle_x, 0.0, math.pi / 2.0,
-                            "CROSS_AISLE", is_transition=True,
+                            "CROSS_AISLE", is_transition=True, decon_dwell_sec=self.decon_dwell_sec,
                         )
                     )
                     route.append(
