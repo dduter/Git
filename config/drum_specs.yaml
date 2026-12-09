@@ -22,7 +22,9 @@ containers:
     wall_thickness_m: 0.0165
     wall_segments: 12             # Hollow collider assembled from 12 wall segments + floor
     empty_mass_kg: 35.0
-    shielding_attenuation_factor: 0.10  # 90% surface dose reduction after encapsulation
+    lid_mass_kg: 5.0              # Shielded lid placed by KUKA #2 after 200L drum seating
+    auto_dispense_on_pallet: true # Auto-supplied on quarantine pallet via Overpack Dispenser Tunnel
+    shielding_attenuation_factor: 0.10  # 90% surface dose reduction after lid-sealed encapsulation
 
   pallet:
     length_m: 1.300               # Fits 2x2 (4x 600mm drums) with 40mm gap + rim
@@ -30,8 +32,8 @@ containers:
     height_m: 0.150
     rim_height_m: 0.060           # 4-sided retention lip on pallet perimeter
     mass_kg: 25.0
-    drums_per_clean_pallet: 4     # 2x2 batch transport (~745kg loaded)
-    drums_per_quarantine_pallet: 1 # Immediate 1-drum isolation for FAIL/leaking drums
+    drums_per_clean_pallet: 4     # 2x2 batch transport (~625~745kg loaded)
+    drums_per_quarantine_pallet: 1 # Immediate 1-drum isolation for FAIL/high-dose drums
     slot_offsets_2x2_m:
       - [-0.32,  0.32]
       - [ 0.32,  0.32]
@@ -40,13 +42,8 @@ containers:
     fork_pocket_width_m: 0.240
     fork_pocket_height_m: 0.100
     friction_static: 0.85
+    auto_clamp_dock_enabled: true # Auto-clamp frame locks 4 drums before transit (FixedJoint)
     strap_lock_during_transit: true
-
-  disposal_pack_2x2:
-    length_m: 1.500
-    width_m: 1.500
-    height_m: 0.950
-    slots_per_pack: 4
 
 radiation_policy:
   legal_reference: "NSSC Notice No. 2025-11 (2025.12.31)" # 원안위 고시 제2025-11호 (핵종별 농도 분류)
@@ -84,36 +81,37 @@ virtual_sensors:
 
 radiation_field:
   background_dose_msvh: 0.0002          # Natural background (~0.2 uSv/h)
-  overpack_attenuation_factor: 0.10     # 90% attenuation inside 320L overpack
+  overpack_attenuation_factor: 0.10     # 90% attenuation inside lid-sealed 320L overpack
   concrete_wall_attenuation_factor: 0.05 # Attenuation per concrete shield wall crossing
-  floor_leak_source_msvh: 8.0           # Virtual point-source strength for floor_leak hotspot
   zone_dose_alert_msvh: 2.0             # Patrol / storage cumulative dose alert threshold
   grid_resolution_m: 0.25               # /sim/radiation_field_grid OccupancyGrid cell size
   grid_publish_hz: 2.0                  # Lightweight heatmap publish frequency
 
 safety_rules:
   forklift_empty_max_mps: 1.0     # Unloaded travel speed limit
-  forklift_loaded_max_mps: 0.5    # Loaded (150~200kg) travel speed limit (anti-tipping)
+  forklift_loaded_max_mps: 0.5    # Loaded (105~180kg / 4-drum pallet) travel speed limit
   forklift_corner_max_radps: 0.35
-  alara_annual_limit_msv: 20.0    # ICRP / Korean Nuclear Safety Act 5-yr avg
+  alara_annual_limit_msv: 20.0    # ICRP / KORAD internal limit (legal max 50 mSv/yr)
   max_robots_per_gate: 1          # Shielded gate Zone Lock
+  quarantine_decon_checkpoint_sec: 3.0 # Auto surface contamination check at Quarantine Gate exit
   handoff_interlock_enabled: true # Pause KUKA when Forklift enters dock ROI
   no_grade_mixing_on_pallet: true # Prohibit mixing A/B/C grades on same pallet
   no_double_stack_in_transit: true # Single-layer 2x2 transport only (anti-tipping)
   clean_batch_size: 4             # Dispatch Clean forklift when 2x2 pallet is full
-  quarantine_immediate_dispatch: true # Never delay FAIL/leaking overpack dispatch
+  quarantine_immediate_dispatch: true # Never delay FAIL overpack dispatch
+  inspection_turntable_steps: 4   # 90 deg x 4 turntable scan (zero blind spots)
   end_effector_type: "mechanical_top_rim_clamp" # Ref: Liftomatic Parrot-Beak / Morse 92 Series
   overpack_descent_speed_mps: 0.05              # Zero-drop slow floor contact before release
   overpack_drop_height_mm: 0.0                  # Strict zero-drop rule
+  overpack_lid_seal_required: true              # KUKA #2 seals 320L lid before Forklift pickup
 
 vision_classes:
   yolo_defect_classes:
     - "drum_normal"
     - "drum_dented_corroded"
-    - "drum_leaking"
+    - "drum_leaking"              # Exterior stain/leak on incoming drum at inspection station
     - "drum_label_damaged"
-    - "fallen_drum"
-    - "floor_leak"
+    - "fallen_drum"               # Fallen/tilted drum in storage bay (no liquid spill in patrol MVP)
   domain_randomization:
     lighting_intensity_delta_ratio: 0.20  # ±20%
     drum_xy_jitter_m: 0.04                # ±40mm

@@ -1,15 +1,18 @@
 # PC 간 작업 인수인계 (`개인 PC ↔ GPU PC`)
 
-> **마지막 갱신**: 2026-12-09 15:16 (개인 PC → GPU PC)
+> **마지막 갱신**: 2026-12-09 15:38 (개인 PC → GPU PC / 팀 배포본 확정)
 > **브랜치**: `yongsoo`
 
 ## 1. 직전 수정 내역 (개인 PC)
-- **가상 방사능 필드 모델 추가**: `nuclear_waste_architecture_blueprint.md`(1.6절) 및 `config/drum_specs.yaml`(`radiation_field`: 다중 선원 역제곱 + 오버팩 `0.10x`/콘크리트벽 `0.05x` 차폐 + `2Hz` 히트맵)
-- **팀원 도메인 조사 기반 법령·규격·가반하중 보정**:
-  - `DOT-17H` / `UN 1A2 (IP-2)` 코드, 200L 잡고체 드럼 범위(`105~180kg`, 빈 드럼 `22kg`, `KUKA KR210` 210kg − 클램프 30kg = `180kg` 과적 인터록 & `KR500` 비교)
-  - 원안위 고시 제2025-11호 + **`Cs-137` 단일 지표 핵종** + KORAD 표면선량률 인수 상한 **`2.0 mSv/h`** (초과 시 `FAIL` → `320L` 오버팩 격리)
-- **라벨-실측 불일치 실측 우선 자동 재분류 (`RECLASSIFIED_PASS`)**:
-  - `rule_validator.py`, `safety_guard.py`, `manager_node.py`, `SortDecision.msg`, `test_safety_and_rules.py` 반영 (`B→A`, `A→B` 양방향 모두 실측 선량 준위 `Bay A/B/C`로 재분류 + 경보 로그 기록, `audit_dir` 기본 경로를 `logs/`로 통일, `pytest 7/7 통과`)
+- **팀 배포용 최종 청사진 완성 (`nuclear_waste_architecture_blueprint.md`)**:
+  - **매립·영구처분 완전 제외** 명시, **순찰 누수(`floor_leak`)·이송 중 전도 유출 제외**
+  - **오버팩 자동 공급 터널** 설계(격리 팔레트 위 빈 320L+뚜껑 자동 스폰 → 빈 용기 운반 제거 & `KUKA #2` 200L 안착+5kg 뚜껑 밀봉만 수행)
+  - 검사대 **90°×4 턴테이블**, 팔레트 **자동 결속 프레임(Auto-Clamp)**, `Quarantine Gate` **3초 제염 체크포인트** 반영
+  - **5인 균등 업무 배분표(각 20%)**, **공용 GPU PC A/B + 야간 데스크탑 무병목 배분표**, **팀 협업·변경 동기화(Change-Sync) 프로토콜(6절)** 추가
+- **전 팀원 공통 계약 & 로거 추가**:
+  - `config/ros_contract.yaml` 신규 생성 (토픽·서비스·액션·TF·USD Prim 경로 동결)
+  - `src/nuclear_manager/nuclear_manager/debug_logger.py` 신규 구현 (`logs/system_debug.log`, `logs/collision_error.jsonl` 공용 로거)
+  - `config/drum_specs.yaml`, `config/facility_zones.yaml`, `PatrolAlert.msg` 동기화 (`pytest 8/8 통과`)
 
 ## 2. GPU PC에서 바로 테스트할 항목
 ```bash

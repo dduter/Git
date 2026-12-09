@@ -1,0 +1,115 @@
+# Day 1 Frozen Team Contract: ROS 2 Topics / Services / Actions / TF / USD Prim Paths
+# Owner: 팀원 5 (nuclear_interfaces / nuclear_manager)
+# 변경 규칙: 타 파트에 영향을 주는 항목은 영향 파트와 사전 토의 후 오너가 갱신하고 전 팀원 git pull로 동기화
+
+environment:
+  os: "Ubuntu 24.04 LTS"
+  ros_distro: "jazzy"
+  isaac_sim_version: "5.1.0"
+  units: "meters"
+  up_axis: "Z"
+  rmw_implementation: "rmw_fastrtps_cpp"
+
+namespaces:
+  sim_bridge: "/sim"
+  vision: "/vision"
+  kuka_sorter: "/kuka_sorter"
+  kuka_overpack: "/kuka_overpack"
+  forklift: "/forklift_b"
+  patrol: "/nova_carter"
+  manager: "/manager"
+
+tf_frames:
+  world_frame: "map"
+  forklift_odom: "forklift_b/odom"
+  forklift_base: "forklift_b/base_link"
+  patrol_odom: "nova_carter/odom"
+  patrol_base: "nova_carter/base_link"
+  kuka1_base: "kuka_sorter/base_link"
+  kuka1_camera_optical: "kuka_sorter/d455_optical_frame"
+  kuka2_base: "kuka_overpack/base_link"
+
+usd_prim_paths:
+  facility_root: "/World/Facility"
+  intake_tunnel: "/World/Facility/IntakeShieldingTunnel"
+  inspection_turntable: "/World/Facility/InspectionTurntable"
+  overpack_dispenser_tunnel: "/World/Facility/OverpackDispenserTunnel"
+  quarantine_decon_gate: "/World/Facility/QuarantineDeconCheckpoint"
+  robots:
+    kuka_sorter: "/World/Robots/KukaSorter"
+    kuka_overpack: "/World/Robots/KukaOverpack"
+    forklift_b: "/World/Robots/ForkliftB"
+    nova_carter: "/World/Robots/NovaCarter"
+  dynamic_containers:
+    drums_root: "/World/Drums"           # /World/Drums/drum_0001
+    overpacks_root: "/World/Overpacks"   # /World/Overpacks/overpack_0001
+    pallets_root: "/World/Pallets"       # /World/Pallets/pallet_A_01
+
+topics:
+  - name: "/sim/conveyor/weight_kg"
+    type: "std_msgs/msg/Float32"
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/sim/conveyor/dose_msvh"
+    type: "nuclear_interfaces/msg/DoseReading"
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/sim/patrol/dose_msvh"
+    type: "nuclear_interfaces/msg/DoseReading"
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
+  - name: "/sim/radiation_field_grid"
+    type: "nav_msgs/msg/OccupancyGrid"
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (monitor_ui / RViz2)"]
+  - name: "/sim/collision_event"
+    type: "std_msgs/msg/String"          # JSON payload matching logs/collision_error.jsonl schema
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager / debug_logger)"]
+  - name: "/vision/drum_inspection"
+    type: "nuclear_interfaces/msg/DrumInspection"
+    publisher: "팀원 4 (nuclear_vision)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/vision/patrol_alert"
+    type: "nuclear_interfaces/msg/PatrolAlert"
+    publisher: "팀원 4 (nuclear_vision)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
+  - name: "/manager/facility_state"
+    type: "nuclear_interfaces/msg/FacilityState"
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["팀원 1 (facility_spawner)", "팀원 2 (fleet_nav)", "팀원 5 (monitor_ui)"]
+
+services:
+  - name: "/manager/evaluate_drum"
+    type: "nuclear_interfaces/srv/EvaluateDrum"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["팀원 3 (nuclear_arm_control)", "팀원 4 (nuclear_vision)"]
+  - name: "/manager/query_slot"
+    type: "nuclear_interfaces/srv/QuerySlot"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["팀원 2 (nuclear_fleet_nav)", "팀원 3 (nuclear_arm_control)"]
+
+actions:
+  - name: "/kuka_sorter/scan_and_sort"
+    type: "nuclear_interfaces/action/ScanAndSort"
+    server: "팀원 3 (nuclear_arm_control)"
+    clients: ["팀원 5 (nuclear_manager)"]
+  - name: "/kuka_overpack/execute_overpack"
+    type: "nuclear_interfaces/action/ExecuteOverpack"
+    server: "팀원 3 (nuclear_arm_control)"
+    clients: ["팀원 5 (nuclear_manager)"]
+  - name: "/forklift_b/transport"
+    type: "nuclear_interfaces/action/ForkliftTransport"
+    server: "팀원 2 (nuclear_fleet_nav)"
+    clients: ["팀원 5 (nuclear_manager)"]
+  - name: "/nova_carter/patrol_zone"
+    type: "nuclear_interfaces/action/PatrolZone"
+    server: "팀원 2 (nuclear_fleet_nav)"
+    clients: ["팀원 5 (nuclear_manager)"]
+
+shared_logs:
+  directory: "logs"
+  system_debug: "logs/system_debug.log"
+  collision_error: "logs/collision_error.jsonl"
+  drum_audit_jsonl: "logs/drum_audit_log.jsonl"
+  drum_audit_csv: "logs/drum_audit_log.csv"

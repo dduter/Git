@@ -22,6 +22,8 @@ gates:
     center_xy: [0.0, -2.5]
     width_m: 2.6
     allowed_lanes: ["QUARANTINE"]
+    decon_checkpoint_xy: [-0.8, -2.5]  # Auto wheel/fork surface contamination check (3s dwell)
+    decon_dwell_sec: 3.0
 
 cells:
   intake_conveyor:
@@ -30,6 +32,8 @@ cells:
     spawn_xy: [-7.3, 4.2]              # Inside tunnel (out of overview camera view)
     start_xy: [-7.2, 4.2]
     inspect_stop_xy: [-4.5, 4.2]
+    turntable_enabled: true            # 90 deg x 4 rotation for zero-blind-spot 360 deg scan
+    turntable_step_deg: 90.0
     surface_z_m: 0.60
     conveyor_speed_mps: 0.35
     spawn_mode: "event_driven_when_inspect_clear"
@@ -48,8 +52,13 @@ cells:
   kuka_2_overpack:
     base_xyz: [-4.5, -2.5, 0.0]
     yaw_deg: 0.0
-    role: "overpack_encapsulation_only"
+    role: "overpack_encapsulation_and_lid_seal"
+    # Empty 320L overpack (pre-mounted on quarantine pallet) + lid auto-spawn from opaque dispenser tunnel
+    overpack_dispenser_tunnel_xy: [-2.2, -5.2]
+    overpack_dispenser_size_xyz: [1.6, 1.5, 1.8]
     overpack_pallet_dock_xy: [-2.2, -2.5]
+    overpack_lid_stand_xy: [-3.2, -3.5]
+    overpack_spawn_mode: "event_driven_when_dock_clear"
 
 lanes:
   clean_lane:

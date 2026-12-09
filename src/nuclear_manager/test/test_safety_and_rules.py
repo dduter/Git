@@ -1,10 +1,12 @@
 """Unit tests for 2x2 Clean batching, immediate Quarantine dispatch, SafetyGuard interlocks, and ALARA logging."""
 
 from pathlib import Path
+import json
 import yaml
 import pytest
 
 from nuclear_manager.audit_logger import AuditLogger
+from nuclear_manager.debug_logger import SystemDebugLogger
 from nuclear_manager.rule_validator import InspectionInput, RuleValidator
 from nuclear_manager.safety_guard import SafetyGuard
 
@@ -168,3 +170,26 @@ def test_audit_logger_and_alara(configs, tmp_path):
     assert saved == pytest.approx(0.45)
     assert logger.jsonl_path.exists()
     assert logger.csv_path.exists()
+
+
+def test_system_debug_and_collision_logger(tmp_path):
+    dbg = SystemDebugLogger(tmp_path, "test_arm_node")
+    dbg.log_debug("ERROR", "Overpack rim contact detected", robot_id="kuka_overpack", state_phase="DESCENT")
+    rec = dbg.log_event(
+        event_type="COLLISION",
+        robot_id="kuka_overpack",
+        object_pair="drum_04 <-> overpack_wall_03",
+        contact_force_n=142.5,
+        pose_world=[-2.2, -2.5, 0.45],
+        joint_positions=[0.1, -0.5, 0.8, 0.0, 0.2, 0.0],
+        snapshot_path="logs/snap_04.png",
+        detail="Radial clearance violation during low-speed seating",
+    )
+
+    assert dbg.debug_log_path.exists()
+    assert "Overpack rim contact detected" in dbg.debug_log_path.read_text(encoding="utf-8")
+    assert dbg.collision_jsonl_path.exists()
+    parsed = json.loads(dbg.collision_jsonl_path.read_text(encoding="utf-8").strip())
+    assert parsed["event_type"] == "COLLISION"
+    assert parsed["object_pair"] == rec["object_pair"]
+    assert parsed["contact_force_n"] == pytest.approx(142.5)
