@@ -23,7 +23,7 @@ from isaacsim.core.prims import SingleArticulation
 from isaacsim.core.utils.stage import add_reference_to_stage
 from isaacsim.core.utils.types import ArticulationAction
 
-ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
+ROBOT_USD = Path(__file__).resolve().parents[2] / "M0609" / "robot" / "m0609_rg2_d455.usd"
 HOME_DEG = [0, 0, 90, 0, 90, 0]
 TOLERANCE_DEG = 1.0  # 목표와 이만큼 안으로 들어오면 "도착"
 

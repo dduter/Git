@@ -1,6 +1,6 @@
-"""[L7 예제] 그리퍼와 pick and place: 큐브 집어 들기
+"""[L7 연습 문제] 큐브를 집고 옆(-45 deg)으로 옮겨 놓기 (Pick & Place)
 
-실행: isaac_python L7_gripper_steps.py
+실행: isaac_python L7_practice.py
 """
 
 from pathlib import Path
@@ -26,24 +26,28 @@ from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.robot.manipulators.grippers import ParallelGripper
 from isaacsim.robot.manipulators.manipulators import SingleManipulator
 
-ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
+ROBOT_USD = Path(__file__).resolve().parents[2] / "M0609" / "robot" / "m0609_rg2_d455.usd"
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 HOME_DEG = [0, 0, 90, 0, 90, 0]
-ABOVE_DEG = [0, 12, 83, 0, 85, 0]   # 큐브 위 자세: 그리퍼가 아래를 보고, 그리퍼 끝이 바닥에서 약 0.2 m
-PICK_DEG = [0, 18, 101, 0, 61, 0]   # 큐브를 집는 자세: 그리퍼 끝이 큐브 높이
-CUBE_POSITION = np.array([0.45, 0.0, 0.02575])  # 로봇 정면 (m)
-CUBE_SIZE = 0.0515                               # 큐브 한 변 (m)
-TOLERANCE_DEG = 1.0  # 팔 관절이 모두 목표와 이만큼 안으로 들어오면 "도착"
-GRIPPER_FRAMES = 60  # 그리퍼 단계는 이만큼 기다린 뒤 다음 단계로 (60 프레임 = 1 초)
+ABOVE_DEG = [0, 12, 83, 0, 85, 0]
+PICK_DEG = [0, 18, 101, 0, 61, 0]
+PLACE_ABOVE_DEG = [-45, 12, 83, 0, 85, 0]  # 같은 거리(0.45 m), -45 deg 방향 위 자세
+PLACE_DEG = [-45, 18, 101, 0, 61, 0]       # 같은 거리(0.45 m), -45 deg 방향 바닥 내려놓기 자세
+CUBE_POSITION = np.array([0.45, 0.0, 0.02575])
+CUBE_SIZE = 0.0515
+TOLERANCE_DEG = 1.0
+GRIPPER_FRAMES = 60
 
-# 단계 목록: (이름, 종류, 값)
-#   종류 "arm"     : 값 = 팔 관절 목표 (deg). 도착하면 다음 단계
-#   종류 "gripper" : 값 = "open" 또는 "close". GRIPPER_FRAMES 가 지나면 다음 단계
+# 8단계 Pick & Place: Controller / 메인 루프는 그대로 두고 STEPS 만 확장
 STEPS = [
     ("큐브 위로", "arm", ABOVE_DEG),
     ("내려가기", "arm", PICK_DEG),
     ("그리퍼 닫기", "gripper", "close"),
     ("들어 올리기", "arm", ABOVE_DEG),
+    ("옆으로 돌기", "arm", PLACE_ABOVE_DEG),
+    ("내려놓기", "arm", PLACE_DEG),
+    ("그리퍼 열기", "gripper", "open"),
+    ("올라가기", "arm", PLACE_ABOVE_DEG),
 ]
 
 
@@ -124,7 +128,7 @@ class PickEnvTask(BaseTask):
 # (나) Controller: 단계 목록(STEPS)을 하나씩 진행한다 (상태 머신)
 # ------------------------------------------------------------
 class StepController(BaseController):
-    """STEPS 의 단계를 차례로 진행한다. 팔 단계는 관절 목표를, 그리퍼 단계는 그리퍼 명령을 돌려준다"""
+    """STEPS 의 단계를 차례로 진행한다"""
 
     def __init__(self, name, gripper, arm_indices):
         super().__init__(name)
@@ -189,7 +193,7 @@ controller = StepController(
 )
 
 # ============================================================
-# 3. 메인 루프 (창이 열려 있는 동안 한 프레임씩 진행)
+# 3. 메인 루프
 # ============================================================
 reset_needed = False
 last_step = 0

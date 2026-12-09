@@ -76,3 +76,20 @@
   - `colcon build --packages-select nuclear_arm_control` → 성공 (`1.75s`).
 - **Follow-ups / Caveats**:
   - GPU PC 또는 데스크탑에서 `poc3_kuka2_overpack_seal.py` (`--mass 150`, `--mass 180`) 실행 후 `logs/system_debug.log`와 `logs/collision_error.jsonl` 결과를 회신받아 드라이브 게인·IK 추적 정밀도를 미세 튜닝하고, ROS 2 Action 서버(`overpack_arm_node.py`)로 래핑 예정.
+
+## 2026-12-09 16:22 — `rokey_project_b1_pjt3` (`yongsoo` 브랜치) 수업 가이드 기준 폴더 정리
+
+- **Goal / Background**: 수업 Git 가이드(`GPU-개인PC — Git`) 구조에 맞춰 `rokey_project_b1_pjt3` 내 개인 실습 폴더를 분리하고, 진행 중인 프로젝트 패키지와 로컬/GitHub `yongsoo` 브랜치를 깔끔하게 정리.
+- **Responsible Agent(s)**: Antigravity (Gemini) 직접 정리 및 구문·경로 검증.
+- **Detailed Changes**:
+  - `isaacpjt/M0609/basic/*.py` (16개 파일) → `isaacpjt/basic/yongsoo/`로 이동 (`git mv`).
+  - 이동한 `L4~L7` 8개 스크립트(`L4_practice.py`, `L4_robot_joints.py`, `L5_main_loop_quiz.py`, `L5_main_loop_quiz_before.py`, `L6_practice.py`, `L6_task_controller.py`, `L7_gripper_steps.py`, `L7_practice.py`)의 `ROBOT_USD` 상대경로를 `Path(__file__).resolve().parents[2] / "M0609" / "robot" / "m0609_rg2_d455.usd"`로 보정.
+  - `src/m0609/yongsoo/.gitkeep` 생성 (`src/basic/yongsoo/.gitkeep` 및 프로젝트 패키지 `src/nuclear_*`, `isaacpjt/nuclear_poc/`, `config/`, `.gitignore` 팀 설정 `#*.usd`는 그대로 유지).
+  - 로컬 `main` 브랜치를 `origin/main`과 fast-forward 동기화 (`~/cobot3_ws`는 사용자 요청에 따라 미변경).
+- **Trial-and-Error / Troubleshooting (시행착오)**:
+  - `isaacpjt/M0609/basic/` 스크립트를 `isaacpjt/basic/yongsoo/`로 이동할 때 기존 `parents[1] / "robot" / ...` 상대경로가 깨지는 문제를 사전 점검으로 확인하고 `parents[2] / "M0609" / "robot" / ...`로 일괄 보정.
+- **Verification & Review**:
+  - `py_compile`로 이동된 16개 파이썬 파일 전체 구문 검사 통과 및 `ROBOT_USD` 실제 파일 존재 확인.
+  - 기존 프로젝트 코드·문서 내 `M0609/basic` 깨진 참조 없음(`grep` 0건) 확인.
+- **Follow-ups / Caveats**:
+  - 공용 GPU 노트북에서 작업 이어받을 때 `cd ~/rokey_project_b1_pjt3 && git pull origin yongsoo` 실행.
