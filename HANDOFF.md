@@ -9,6 +9,9 @@
   - `config/patrol_rviz.rviz` (`use_rviz:=true`) 및 `src/nuclear_fleet_nav/scripts/mock_patrol_events.py` 추가
   - 실주행 검증 결과: `Q1 → Q2` 장애물 회피 + 지게차 양보(`YIELD` → 재출발) + `FALLEN_DRUM` 수신 + `DOSE_SPIKE (1.80 mSv/h)` 경보 → **`SUCCEEDED` (`47.4s`, GPU 17%, VRAM 3.55 GB)**
   - `--block-clean-lane` 완전 차단 우회 검증 결과: `C → B → A(차단)` 감지 → `LANE_BLOCKED` & `collision_error.jsonl` 기록 → 동측 횡단통로 우회 → `Q2` 도달 → **`SUCCEEDED` (`308.4s`, `alerts=1`)**
+- **PoC 3 (`KUKA KR210 #2` 320L 오버팩 무충격 안착 + 5kg 뚜껑 밀봉) GPU PC 150kg / 180kg PASS**:
+  - `DOFs=['joint_a1'..'joint_a6']`, `ee=tool0`, `detected_axis=[1.0, 0.0, 0.0]`
+  - `150kg` & `180kg` 모두 `drum_Z=0.622m` (기대 `0.622m`), `drum_radial_err=0.5mm`, `lid_Z=1.155m` (기대 `1.155m`), 벽면 충돌 **0건** 통과
 - **신규 패키지 `src/nuclear_arm_control/` 구현 (`pytest 5/5 통과`, `colcon build` 성공)**:
   - `dls_ik.py`: PhysX 실시간 Jacobian 기반 DLS(Damped Least Squares) 카테시안 속도 IK + 플랜지 접근 축 자동 감지(`+X`/`+Z`)
   - `overpack_planner.py`: `config/drum_specs.yaml` 기반 19-웨이포인트 무충격 안착(`0.05 m/s`, 낙하 `0 mm`) + `5 kg` 뚜껑 밀봉 궤적 플래너, `>180 kg` 과적 및 ISO 10218 도크 인터록 사전 검증, `40 mm` 반경 여유 감시
