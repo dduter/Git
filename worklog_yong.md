@@ -172,3 +172,67 @@
     - **#5 작업 실패 시 슬롯 롤백(`rollback_slot`)**: Action 실패·E-Stop 취소 시 예약 슬롯/버퍼 자동 해제 + `INTERLOCK_HOLD`.
     - **#6 ISA-18.2 알람 폭주 억제**: 5초 내 동일 경보 병합(`count` 표시, 5회 과적 경보 → 1건 `×5` 확인).
     - **#7 시설 상태 영속성 스냅샷(`logs/facility_state_snapshot.json`)**: `restore_state:=true` 재기동 시 Bay A/Q1 점유 상태 자동 복원 확인 (`Suite 2` Isaac Sim 5.1 + Nav2 통합 `PATROL_SUCCEEDED` `9s` PASS).
+
+
+---
+
+## [종합 정리] 트러블슈팅 · 기술 최적화 · 미채택/아카이빙 이력 (2026-12-09 ~ 12-10)
+
+### 1. 주요 시행착오 & 트러블슈팅 (Root Cause → 해결)
+1. **Isaac Sim 실행 멈춤 & `libcuda.so.1` 누락 (`NVK AD104`)**
+   - 원인: 기본 오픈소스 드라이버(`nouveau`) 로드로 CUDA/Vulkan GPU 가속 비활성화.
+   - 해결: `nvidia-driver-580-open` 설치 + Wayland 비활성화(`Xorg`) + Secure Boot MOK 등록 및 재부팅으로 RTX 4070 SUPER 가속 정상화.
+2. **비대화형 셸 Isaac Sim ROS 2 브리지 로드 실패 (`Could not find node type interface`)**
+   - 원인: `isaacsim/python.sh`(Python 3.11)에 `ROS_DISTRO=jazzy`·`LD_LIBRARY_PATH=.../jazzy/lib` 누락 및 시스템 ROS 2 Python 3.12 `PYTHONPATH` 충돌.
+   - 해결: `env -u PYTHONPATH` 격리 및 `ROS_DISTRO=jazzy`, `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`, `LD_LIBRARY_PATH` 명시 주입.
+3. **다운로드 폴더 `isaac-sim-standalone` 삭제 후 자동 재생성**
+   - 원인: 백그라운드 `nautilus`(PID 8183)가 zip 압축 해제를 반복 재시도.
+   - 해결: `nautilus -q` 종료 후 잔여 디렉터리 삭제.
+4. **Nav2 `component_container_isolated` 즉시 크래시 (`exit code -6`, `/nova_carter//nova_carter/`)**
+   - 원인: Jazzy `RewrittenYaml(root_key="nova_carter")`와 `nav2_patrol.yaml` 최상위 네임스페이스 중복 + Jazzy 필수 라이프사이클 노드(`smoother_server`, `route_server`, `collision_monitor`, `docking_server`) 누락.
+   - 해결: 최상위 네임스페이스 중복 제거 + 10개 라이프사이클 노드 전체 구성 + `/nova_carter/tf` 내 `odom → base_link → front_2d_lidar` TF 트리 연결.
+5. **Nova Carter OmniGraph 네임스페이스 미반영 & `/scan` 무출력**
+   - 원인: 상위 `omni.graph.nodes.ConstantString`이 `inputs:nodeNamespace`를 덮어쓰고, `front_2d_lidar_render_product`가 기본 `False`.
+   - 해결: `configure_carter_ros2_namespace()`에서 `ConstantString.inputs:value` 패치 + 2D LiDAR 활성화(`topicName="scan"`, Best Effort).
+6. **ISO 3691-4 `PolygonStop` 추가 직후 스폰 지점 영구 정지**
+   - 원인: `collision_monitor`의 `scan` 소스에 `min_range` 필터가 없어 후방 포함 `PolygonStop([-0.45..0.52])`이 차체 자체 LiDAR 반사를 장애물로 오인.
+   - 해결: 전방 범퍼 기준 2단계 방호구역(`PolygonStop: 0.40~0.62m`, `PolygonSlowdown: 0.62~1.25m`)으로 교정 → 오정지 0건.
+7. **`use_sim_time:=true` 환경에서 `continuous_patrol` 교착 & AMCL 정지 중 타임아웃 오탐 위험**
+   - 원인: 내부 `create_timer` + 자기 자신 `ActionClient` 콜백 경합 / AMCL은 `update_min_d(0.15m)` 이동 시에만 발행.
+   - 해결: Wall-clock 데몬 스레드 직접 실행 전환 + `/nova_carter/odom` 이동 시에만 AMCL 타임아웃(10s) 감시(LiDAR 3s 및 AMCL 공분산 `> 1.5 m^2`은 상시 감시).
+8. **자동화 테스트 `pkill -f` 자폭(exit 137) & Mock ROS 2 단발 메시지 유실**
+   - 원인: `pkill -f`가 테스트 셸 커맨드라인과 자기 매칭 / DDS 디스커버리 전 `publish()` 유실.
+   - 해결: 명시적 PID + `trap cleanup EXIT`, `ROS_DOMAIN_ID=59` 격리, `mock_patrol_events.py`에 `wait_for_subscriber()` 추가.
+9. **`colcon build` 버전 변경(`0.1.0 → 0.2.0`) 후 `ros2 run` 실패 (`StopIteration`)**
+   - 원인: 기존 `build/`·`install/`에 구버전 `egg-info` 잔존.
+   - 해결: `build/nuclear_manager`, `install/nuclear_manager` 클린 삭제 후 재빌드.
+10. **SCADA 실무 통합 맹점 (비전 10~30Hz 중복 드럼 예약, 위험 미해소 리셋, 알람 폭주)**
+    - 해결: `processed_drum_ids` Idempotency 가드, Pre-Reset 위험 재검증, ISA-18.2 5초 알람 병합(`×N`), ISO 10218-2 도크 인터록, 실패 시 슬롯 롤백, `COMM_LOST` 감시, 스냅샷 영속성 7종 반영.
+
+### 2. 기술 전환 및 최적화 사례 (Before → After)
+| 영역 | Before | After | 효과 |
+|---|---|---|---|
+| **센서 렌더링** | 3D LiDAR + 스테레오/어안 카메라 8종 전부 활성 | `prune_unused_carter_sensors()`로 전방 2D LiDAR 1종만 유지 | **FPS <15 → 22.8 FPS**, **GPU 17% · VRAM 3.55 GB** |
+| **안전 방호구역** | `FootprintApproach` 단일 감시 | **ISO 3691-4 전방 2단계**(`PolygonStop` + `PolygonSlowdown` + RViz2 시각화) | 산업용 안전 스캐너 규격 구현, 차체 오탐 0건 |
+| **속도 제어** | 전 구간 단일 속도 | 직선 `1.10 m/s` ↔ 코너·게이트·베이·고선량 `0.45 m/s` (`/nova_carter/speed_limit`) | 순찰 효율 + 위험 구간 감속 동시 확보 |
+| **방사선 방호(ALARA)** | 웨이포인트 도착 시 1회 확인 | 실시간 `>=1.0` 경보 / `>=2.0 mSv/h` 비상 후퇴 / 누적 `mSv` / 3초 `DECON` | 원전 ALARA 절차 구현, GPU 추가 부하 **0%** |
+| **연속 순찰** | `create_timer` + 내부 `ActionClient` | Wall-clock 데몬 스레드 직접 실행 | `use_sim_time:=true` 무한 순찰 안정화 |
+| **SCADA 웹 UI** | 외부 프레임워크/CDN 의존 고려 | Python 내장 `ThreadingHTTPServer` + 오프라인 HTML5 Canvas | **추가 설치 0개**, 폐쇄망 100% 동작 |
+| **다중 로봇 인터록** | `SafetyGuard` 정적 유닛 로직만 존재 | `/forklift_b/odom` 기반 게이트 Zone Lock + ISO 10218-2 도크 인터록 + 슬롯 롤백 | 충돌·유령 슬롯 원천 차단 |
+| **테스트 격리** | 수동 터미널 반복 실행 | `ROS_DOMAIN_ID=59` 격리 + CPU 유닛(29개) + 헤드리스 E2E 자동화 | 2분 내 전체 회귀 검증, GUI 세션 무간섭 |
+
+### 3. 시도했으나 미채택 · 아카이빙한 접근 (Tried & Discarded / Archived)
+| 항목 | 시도 내용 | 미채택 / 이관 사유 | 대안 · 보관 위치 |
+|---|---|---|---|
+| **Forklift B (`PoC 5`)** | Ackermann Nav2 + `forklift_planner.py`(745kg `0.5m/s`, 게이트 Lock, 3초 제염) + `poc5` 시뮬 검증(유닛 4/4 PASS) | 팀 내 역할 분담 정리(순찰 + 중앙 관제 집중) | 개인 레포(`dduter/Git`, `91bc225`) 아카이빙 후 팀 브랜치 제거 |
+| **KUKA #2 (`nuclear_arm_control` / `PoC 1, 3`)** | PhysX DLS IK + 19-WP 무충격 안착(150/180kg, `radial_err=0.5mm`, 충돌 0건) | 타 팀원(팀원 3) 전담 이관 | 개인 레포(`dduter/Git`, `f776ce3`)에 `src/nuclear_arm_control` + USD 아카이빙 후 팀 브랜치 제거 |
+| **Nova Carter 3D LiDAR + 카메라 8종 유지** | USD 기본 센서 전체 활성 유지 | GPU/VRAM 과부하(<20 FPS), 2D Nav2에 불필요 | 2D LiDAR 1종만 유지, 나머지 프루닝 |
+| **전방+후방 통합 `PolygonStop([-0.45..0.52])`** | 차체 둘레 전체 정지 폴리곤 | 차체 자체 LiDAR 반사로 영구 정지 | 전방 범퍼 기준 2단계(`0.40~0.62m` / `0.62~1.25m`)로 교체 |
+| **공용 2D 맵(`facility_2lane.pgm`)에 Keepout 마스킹** | 정적 지도의 `X<0.35m` 직접 장애물 칠하기 | Forklift B 공용 지도·도크 경로 및 기존 테스트 침해 | 순찰로봇 소프트웨어 Keepout + 관제 감시로 분리 |
+| **ROS 2 `create_timer` 내부 자기호출** | 타이머에서 자기 ActionServer 호출 | `use_sim_time:=true`에서 교착 | Wall-clock 스레드 직접 호출로 교체 |
+| **전도 드럼(`fallen_drum`) & 극저준위(`Grade C`) 실운영** | 초기 설계 기반 구현 | 팀 스코프 축소 합의 | 코드·호환성 유지하되 관제 기본 순찰 경로(`['A','B','Q2','Q1']`)에서 제외 |
+
+### 4. 핵심 성과 지표 요약
+- **테스트**: CPU 유닛 테스트 **29 / 29 PASS** (`1.22s`) + Isaac Sim 5.1/Nav2 실시간 헤드리스 E2E 전 시나리오 PASS
+- **성능**: RTX 4070 SUPER 기준 **GPU 17% · VRAM 3.55 GB · 22.8 FPS**, 산업안전·중앙관제·SCADA 추가 GPU 부하 **0%**
+- **통합 대비**: `config/ros_contract.yaml` **14 / 14 인터페이스 100% 연결** + `mock_facility_servers` 독립 시연 완비
