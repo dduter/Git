@@ -1,18 +1,14 @@
 # PC 간 작업 인수인계 (`개인 PC ↔ GPU PC`)
 
-> **마지막 갱신**: 2026-12-09 15:38 (개인 PC → GPU PC / 팀 배포본 확정)
+> **마지막 갱신**: 2026-12-09 15:58 (개인 PC → GPU PC)
 > **브랜치**: `yongsoo`
 
 ## 1. 직전 수정 내역 (개인 PC)
-- **팀 배포용 최종 청사진 완성 (`nuclear_waste_architecture_blueprint.md`)**:
-  - **매립·영구처분 완전 제외** 명시, **순찰 누수(`floor_leak`)·이송 중 전도 유출 제외**
-  - **오버팩 자동 공급 터널** 설계(격리 팔레트 위 빈 320L+뚜껑 자동 스폰 → 빈 용기 운반 제거 & `KUKA #2` 200L 안착+5kg 뚜껑 밀봉만 수행)
-  - 검사대 **90°×4 턴테이블**, 팔레트 **자동 결속 프레임(Auto-Clamp)**, `Quarantine Gate` **3초 제염 체크포인트** 반영
-  - **5인 균등 업무 배분표(각 20%)**, **공용 GPU PC A/B + 야간 데스크탑 무병목 배분표**, **팀 협업·변경 동기화(Change-Sync) 프로토콜(6절)** 추가
-- **전 팀원 공통 계약 & 로거 추가**:
-  - `config/ros_contract.yaml` 신규 생성 (토픽·서비스·액션·TF·USD Prim 경로 동결)
-  - `src/nuclear_manager/nuclear_manager/debug_logger.py` 신규 구현 (`logs/system_debug.log`, `logs/collision_error.jsonl` 공용 로거)
-  - `config/drum_specs.yaml`, `config/facility_zones.yaml`, `PatrolAlert.msg` 동기화 (`pytest 8/8 통과`)
+- **신규 패키지 `src/nuclear_arm_control/` 구현 (`pytest 5/5 통과`, `colcon build` 성공)**:
+  - `dls_ik.py`: PhysX 실시간 Jacobian 기반 DLS(Damped Least Squares) 카테시안 속도 IK + 플랜지 접근 축 자동 감지(`+X`/`+Z`)
+  - `overpack_planner.py`: `config/drum_specs.yaml` 기반 19-웨이포인트 무충격 안착(`0.05 m/s`, 낙하 `0 mm`) + `5 kg` 뚜껑 밀봉 궤적 플래너, `>180 kg` 과적 및 ISO 10218 도크 인터록 사전 검증, `40 mm` 반경 여유 감시
+- **GPU PC 독립 셀 검증 스크립트 신규 작성**:
+  - `isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py`: 다른 팀원 씬 없이 `KUKA KR210 #2` + `150~180kg` 200L 드럼 + 속 빈 12면 `320L` 오버팩 + `5kg` 뚜껑을 띄워 상단 림 클램프(`FixedJoint`) 파지 → 무충격 삽입 → 뚜껑 밀봉 전 과정을 실행하고 `logs/system_debug.log` 및 `logs/collision_error.jsonl` 자동 저장
 
 ## 2. GPU PC에서 바로 테스트할 항목
 ```bash
@@ -20,23 +16,21 @@ cd ~/rokey_project_b1_pjt3
 git pull origin yongsoo
 ```
 
-### 테스트 ①: PoC 1 — `KUKA KR210` DOF 및 180kg 드럼 → 320L 오버팩 물리 안착
+### 최우선 테스트: PoC 3 — `KUKA KR210 #2` 320L 오버팩 무충격 안착 + 뚜껑 밀봉
 ```bash
-isaac_python isaacpjt/nuclear_poc/poc1_kuka_overpack.py
-```
-- **정상 기준**:
-  1. 터미널에 `KUKA KR210` 관절(DOF) 이름 목록 정상 출력
-  2. `180kg` 200L 드럼이 속 빈 320L 오버팩(12면 벽체) 내부로 튕김·끼임 없이 안착
+# 1차 기본 하중 (150kg) 테스트
+isaac_python isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py
 
-### 테스트 ②: PoC 2 — 2-라인 차폐 저장동(반입 터널 · A/B/C 팔레트 도크) + 로봇 4대 FPS
-```bash
-isaac_python isaacpjt/nuclear_poc/poc2_facility_2lane_scene.py
+# 2차 최대 하중 (180kg) 스트레스 테스트
+isaac_python isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py --mass 180
 ```
-- **정상 기준**:
-  1. `KUKA #1·#2`, `Forklift B`, `Nova Carter` 4대 동시 구동 시 **20~30 FPS 이상** 유지
-  2. 차폐 반입 터널·A/B/C 도크·2-라인 구조 확인 및 `scene/env_facility_2lane_poc.usd` 생성
+- **정상 판정 기준**:
+  1. 시작 시 터미널과 `logs/system_debug.log`에 `KUKA KR210`의 `DOFs`, `bodies`, `detected_axis`가 정상 출력됨
+  2. `200L` 드럼을 상단 림 클램프(`LOCK_DRUM`)로 들어 올려 처짐·낙하 없이 `320L` 오버팩 내부로 **`0.05 m/s` 저속 바닥 안착(`drum_Z ≈ 0.622 m`, `drum_radial_err < 35 mm`)** 완료
+  3. 이어서 `5 kg` 뚜껑을 파지해 오버팩 상단에 안착(`lid_Z ≈ 1.155 m`) 후 `RETURN_HOME` 완료
+  4. `logs/collision_error.jsonl`에 벽면 충돌 기록 **0건**
 
 ## 3. 테스트 후 개인 PC로 회신할 정보
-- **PASS / FAIL 요약** (증상 1줄)
-- `poc1`에서 출력된 **`KUKA KR210` DOF 이름 목록** 및 드럼 안착 Z 높이 / 튕김 여부
-- `poc2`에서 측정된 **4대 동시 구동 평균 FPS** 및 USD 로드 오류 메시지(있는 경우)
+- **PASS / FAIL 요약** (어느 단계에서 멈추거나 어긋났는지 1~2줄)
+- `logs/system_debug.log`의 `[INIT]` 줄(`DOFs`, `bodies`, `detected_axis`)과 마지막 `[DONE]` 줄(`drum_Z`, `drum_radial_err`, `lid_Z`)
+- 실패·충돌 시 `logs/collision_error.jsonl` 내용 또는 터미널 에러 메시지

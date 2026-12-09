@@ -55,3 +55,24 @@
 - **2026-12-09 15:16 (라벨-실측 불일치 양방향 실측 우선 재분류 반영)**: 외관 정상·`105~180kg`·`≤ 2.0 mSv/h` 조건에서 표기 준위와 실측 선량 준위가 다를 경우(저→중, 중→저 양방향) 오버팩 격리 대신 실측 준위 `Bay A/B/C`로 자동 재분류(`RECLASSIFIED_PASS` + `LABEL_MISMATCH_RECLASSIFIED` 경보/이력 기록)하도록 `rule_validator.py`, `safety_guard.py`, `manager_node.py`(기본 로그 경로 `logs/` 통일), `SortDecision.msg`, `test_safety_and_rules.py`, `nuclear_waste_architecture_blueprint.md`, `HANDOFF.md` 일괄 업데이트.
 - **2026-12-09 15:38 (팀 배포용 최종 킥오프 패키지 완성)**: `config/ros_contract.yaml`(토픽·서비스·액션·TF·USD Prim 경로 계약서) 및 `src/nuclear_manager/nuclear_manager/debug_logger.py`(공용 오류·충돌 로거) 신규 작성; `drum_specs.yaml`, `facility_zones.yaml`, `PatrolAlert.msg`, `nuclear_waste_architecture_blueprint.md`에 매립/영구처분·순찰 누수 제외, 오버팩 자동 공급 터널+뚜껑 밀봉, 90°×4 턴테이블, 3초 제염 체크포인트, 5인 균등 업무 배분표(각 20%), 공용 GPU PC 무병목 배분표, 6절 팀 협업·변경 동기화 프로토콜 반영.
 - **2026-12-09 15:40 (통일 항목 요약표 & 분리 개발 소유권 정비 후 푸시)**: `nuclear_waste_architecture_blueprint.md`에 4.0절(전 팀원 Day 1 동결 통일 항목 6종 요약표) 추가 및 4.1·4.2절을 분리 개발 중심 소유권(KUKA 셀 USD=팀원 3, 드럼 에셋 USD=팀원 4, 파트별 단독 Mock 검증 방식)으로 정비 후 `origin/yongsoo` 푸시.
+
+## 2026-12-09 15:58 — 1순위 `nuclear_arm_control` 패키지 및 GPU PC 독립 오버팩·뚜껑 밀봉 PoC 3 구현
+
+- **Goal / Background**: 타 팀원이 시설 씬과 방사능 필드를 구현하는 동안 대기 병목 없이 가장 물리 실패 리스크가 큰 `KUKA KR210 #2`의 상단 림 클램프 파지 · `320L` 오버팩 무충격(`0.05 m/s`, 낙하 `0 mm`) 안착 · `5 kg` 뚜껑 밀봉을 독립 패키지 및 GPU PC 검증 스크립트로 선구현.
+- **Responsible Agent(s)**: Antigravity (Gemini) 직접 구현 및 로컬 단위 테스트·ROS 2 빌드 검증.
+- **Detailed Changes**:
+  - `src/nuclear_arm_control/`: ROS 2 `ament_python` 패키지 신규 생성 (`package.xml`, `setup.py`, `setup.cfg`).
+  - `src/nuclear_arm_control/nuclear_arm_control/dls_ik.py`: 외부 URDF/Lula YAML 없이도 Isaac Sim PhysX 실시간 Jacobian으로 동작하는 Damped Least Squares(DLS) 카테시안 속도 IK + 플랜지 접근 축 자동 탐지(`detect_local_approach_axis`) 구현.
+  - `src/nuclear_arm_control/nuclear_arm_control/overpack_planner.py`: `config/drum_specs.yaml` 연동 19-웨이포인트 무충격 안착(`0.05 m/s`, `0 mm` 낙하) + 뚜껑 밀봉 플래너, `>180 kg` 과적 / ISO 10218 도크 인터록 사전 검증, `40 mm` 반경 여유 감시 구현.
+  - `isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py`: GPU PC 독립 셀 실행 스크립트 (고하중 드라이브 게인 튜닝, 상대 변환 보존 무충격 `UsdPhysics.FixedJoint` 림 클램프 체결/해제, `stage.GetRootLayer().Export`로 `scene/cell_overpack_kuka2_poc.usd` 저장, `SystemDebugLogger` 연동).
+  - `src/nuclear_arm_control/test/test_overpack_and_ik.py`: CPU 전용 단위 테스트 5건 작성.
+  - `HANDOFF.md` 및 `isaacpjt/nuclear_poc/README.md`: PoC 3 실행 명령어 및 GPU PC 테스트 판정 기준 갱신.
+- **Trial-and-Error / Troubleshooting (시행착오)**:
+  - GPU PC에서 `KR210_L150` USD의 플랜지 로컬 축(`+X` vs `+Z`)과 고정 베이스 Articulation Jacobian 인덱싱(`num_bodies - 1` 오프셋) 불확실성을 사전에 제거하기 위해, 런타임 자동 축 탐지 및 Jacobian shape 동적 분기를 코드에 선반영.
+  - Isaac Sim 5.1에서 `SurfaceGripper` ActionGraph 복잡도 대신, 현재 월드 변환에서 정확한 상대 오프셋(`t_target * inv(t_flange)`)을 계산해 스냅 없이 체결하는 `UsdPhysics.FixedJoint` 림 클램프 방식을 채택.
+- **Verification & Review**:
+  - `pytest src/nuclear_arm_control/test/test_overpack_and_ik.py -v` → `5 passed in 0.15s`.
+  - `python3 -m py_compile isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py` → 통과.
+  - `colcon build --packages-select nuclear_arm_control` → 성공 (`1.75s`).
+- **Follow-ups / Caveats**:
+  - GPU PC 또는 데스크탑에서 `poc3_kuka2_overpack_seal.py` (`--mass 150`, `--mass 180`) 실행 후 `logs/system_debug.log`와 `logs/collision_error.jsonl` 결과를 회신받아 드라이브 게인·IK 추적 정밀도를 미세 튜닝하고, ROS 2 Action 서버(`overpack_arm_node.py`)로 래핑 예정.

@@ -19,3 +19,15 @@ isaac_python isaacpjt/nuclear_poc/poc2_facility_2lane_scene.py
 - 확인 포인트:
   1. `KUKA #1·#2`, `Forklift B`, `Nova Carter` 4대가 동시에 떴을 때 **20~30 FPS 이상** 유지되는지 확인
   2. `scene/env_facility_2lane_poc.usd` 파일이 정상 생성되는지 확인
+
+## 3. PoC 3 — KUKA KR210 #2 상단 림 클램프 + 320L 오버팩 무충격 안착(`0.05 m/s`) + 뚜껑 밀봉
+```bash
+cd ~/rokey_project_b1_pjt3
+isaac_python isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py
+# 최대 하중 180kg 검증 시:
+isaac_python isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py --mass 180
+```
+- 확인 포인트:
+  1. `KUKA KR210` 관절/링크명 및 플랜지 축이 자동 감지되어 `logs/system_debug.log`에 기록되는지 확인
+  2. `150~180kg` 200L 드럼을 상단 림 클램프(`FixedJoint`)로 들어 올려 `320L` 오버팩(좌우 여유 `40mm`) 바닥에 **`0.05 m/s` 저속 안착(낙하 `0 mm`) → `5 kg` 뚜껑 밀봉**까지 완료되는지 확인
+  3. 최종 `drum_Z`, `drum_radial_err`, `lid_Z` 출력 및 `logs/collision_error.jsonl` 충돌 건수(목표: 0건) 확인
