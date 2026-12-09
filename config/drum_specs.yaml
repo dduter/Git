@@ -3,16 +3,19 @@
 
 containers:
   drum_200l:
+    standard_code: "DOT-17H"      # KORAD standard 200L steel drum
+    waste_stream: "dry_active_waste_compressed"  # 잡고체·압축 드럼(105~180kg); 고화 드럼(350~500kg)은 고하중 KR500/크레인 구역
     outer_diameter_m: 0.600       # KORAD standard 567~615mm
     height_m: 0.884               # KORAD standard 884mm
-    empty_mass_kg: 23.0
-    nominal_mass_kg: 180.0        # Real-world 150~200kg loaded waste drum
-    valid_mass_range_kg: [120.0, 250.0]
-    overload_stop_kg: 250.0       # Triggers SAFETY_STOP interlock
+    empty_mass_kg: 22.0           # KHNP standard empty 200L drum mass
+    nominal_mass_kg: 150.0        # Typical DAW 200L drum (105~180kg)
+    valid_mass_range_kg: [105.0, 180.0] # KUKA KR210 (210kg) - rim clamp (~30kg) = 180kg net payload
+    overload_stop_kg: 180.0       # >180kg triggers SAFETY_STOP & reroute to heavy-lift (KR500/crane)
     friction_static: 0.85
     friction_dynamic: 0.75
 
   overpack_320l:
+    standard_code: "UN 1A2 / UN 1A2T (IP-2)" # KORAD 320L overpack standard
     outer_diameter_m: 0.713       # KORAD standard 713mm
     inner_diameter_m: 0.680       # 40mm radial clearance per side vs 600mm drum
     height_m: 0.955               # KORAD standard 955mm
@@ -45,31 +48,48 @@ containers:
     height_m: 0.950
     slots_per_pack: 4
 
+radiation_policy:
+  legal_reference: "NSSC Notice No. 2025-11 (2025.12.31)" # 원안위 고시 제2025-11호 (핵종별 농도 분류)
+  reference_nuclide: "Cs-137"           # Single representative gamma marker nuclide (Bq/g <-> mSv/h 1:1)
+  korad_surface_dose_limit_msvh: 2.0    # KORAD acceptance limit; >2.0 mSv/h requires 320L overpack shielding
+  worker_expected_dose_msv_yr: 3.39     # Waste inspection worker predicted dose (~7x plant avg 0.5 mSv/yr)
+  korad_mgmt_limit_msv_yr: 20.0         # KORAD internal limit (legal max 50 mSv/yr)
+
 radiation_grades:
-  # Surface dose rate thresholds (mSv/h) & visual band color (OpenCV HSV / AprilTag)
+  # Surface dose rate proxy ranges (mSv/h) under Cs-137 single-nuclide assumption within KORAD <= 2.0 mSv/h limit
+  # Note: Legal classification is by nuclide activity concentration (Bq/g), never by drum mass.
   A:
     name: "intermediate_level"    # 중준위 (ILW) -> Bay A
     band_color: "red"
     apriltag_id_range: [10, 19]
-    dose_msvh_min: 5.0
-    dose_msvh_max: 20.0
+    dose_msvh_min: 0.5
+    dose_msvh_max: 2.0
   B:
     name: "low_level"             # 저준위 (LLW) -> Bay B
     band_color: "yellow"
     apriltag_id_range: [20, 29]
-    dose_msvh_min: 0.5
-    dose_msvh_max: 5.0
+    dose_msvh_min: 0.1
+    dose_msvh_max: 0.5
   C:
     name: "very_low_level"        # 극저준위 (VLLW) -> Bay C
     band_color: "green"
     apriltag_id_range: [30, 39]
     dose_msvh_min: 0.01
-    dose_msvh_max: 0.5
+    dose_msvh_max: 0.1
 
 virtual_sensors:
   scale_noise_sigma_ratio: 0.02   # ±2% Gaussian noise on conveyor scale
   dose_noise_sigma_ratio: 0.02    # ±2% Gaussian noise on virtual dosimeter
   dose_min_distance_m: 0.30       # Clamped r_min for 1/r^2 calculation
+
+radiation_field:
+  background_dose_msvh: 0.0002          # Natural background (~0.2 uSv/h)
+  overpack_attenuation_factor: 0.10     # 90% attenuation inside 320L overpack
+  concrete_wall_attenuation_factor: 0.05 # Attenuation per concrete shield wall crossing
+  floor_leak_source_msvh: 8.0           # Virtual point-source strength for floor_leak hotspot
+  zone_dose_alert_msvh: 2.0             # Patrol / storage cumulative dose alert threshold
+  grid_resolution_m: 0.25               # /sim/radiation_field_grid OccupancyGrid cell size
+  grid_publish_hz: 2.0                  # Lightweight heatmap publish frequency
 
 safety_rules:
   forklift_empty_max_mps: 1.0     # Unloaded travel speed limit

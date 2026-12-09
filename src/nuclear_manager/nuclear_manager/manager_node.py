@@ -30,7 +30,7 @@ class NuclearManagerNode(Node):
 
         default_root = _find_workspace_root()
         self.declare_parameter("config_dir", str(default_root / "config"))
-        self.declare_parameter("audit_dir", str(default_root / "audit_logs"))
+        self.declare_parameter("audit_dir", str(default_root / "logs"))
 
         cfg_dir = Path(self.get_parameter("config_dir").get_parameter_value().string_value)
         audit_dir = Path(self.get_parameter("audit_dir").get_parameter_value().string_value)
@@ -77,10 +77,14 @@ class NuclearManagerNode(Node):
         dec.decision_note = f"{out.decision_note} | ALARA_saved={saved:.4f}mSv"
         res.decision = dec
 
-        self.get_logger().info(
+        log_msg = (
             f"[Evaluate] {out.drum_id} -> {out.result} ({out.target_lane}/{out.target_zone} "
             f"pallet_slot={out.pallet_slot_index} dispatch={out.dispatch_forklift_now})"
         )
+        if out.result == "RECLASSIFIED_PASS":
+            self.get_logger().warn(f"{log_msg} | {out.fail_reasons}")
+        else:
+            self.get_logger().info(log_msg)
         return res
 
     def _on_query_slot(self, req: QuerySlot.Request, res: QuerySlot.Response):

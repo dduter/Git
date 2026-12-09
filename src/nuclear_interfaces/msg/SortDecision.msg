@@ -1,7 +1,7 @@
 std_msgs/Header header
 string drum_id
-string result               # "PASS", "FAIL", or "SAFETY_STOP"
-string[] fail_reasons       # e.g., ["DEFECT", "WEIGHT_OOR", "DOSE_MISMATCH", "LABEL_ERR", "OVERLOAD"]
+string result               # "PASS", "RECLASSIFIED_PASS", "FAIL", or "SAFETY_STOP"
+string[] fail_reasons       # e.g., ["DEFECT:*", "WEIGHT_OOR", "DOSE_EXCEEDS_2MSVH_LIMIT", "LABEL_MISMATCH_RECLASSIFIED:B->A", "OVERLOAD"]
 string target_lane          # "CLEAN", "QUARANTINE", or "HOLD"
 string target_zone          # "A", "B", "C", "Q1", "Q2", or "NONE"
 int32 pallet_slot_index     # 0..3 on 2x2 grade pallet (0 for single overpack pallet)

@@ -86,7 +86,7 @@ class SafetyGuard:
                 return GuardCheckResult(False, f"INVALID_QUARANTINE_ZONE: {target_zone}")
             return GuardCheckResult(True, "QUARANTINE_ROUTE_APPROVED")
 
-        if result == "PASS":
+        if result in ("PASS", "RECLASSIFIED_PASS"):
             if target_lane == "CLEAN" and target_zone not in CLEAN_ZONES:
                 return GuardCheckResult(False, f"INVALID_CLEAN_ZONE: {target_zone}")
             if target_lane == "QUARANTINE":

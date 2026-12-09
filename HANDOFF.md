@@ -1,15 +1,15 @@
 # PC 간 작업 인수인계 (`개인 PC ↔ GPU PC`)
 
-> **마지막 갱신**: 2026-12-09 14:58 (개인 PC → GPU PC)
+> **마지막 갱신**: 2026-12-09 15:16 (개인 PC → GPU PC)
 > **브랜치**: `yongsoo`
 
 ## 1. 직전 수정 내역 (개인 PC)
-- `nuclear_waste_architecture_blueprint.md`:
-  - 프로젝트명을 **`방사능 폐기물 처리 로봇`**으로 확정
-  - **1.4절**: 오류·충돌·디버깅 통합 로그 파일 규격(`logs/system_debug.log`, `logs/collision_error.jsonl`, `logs/drum_audit_log.jsonl/.csv`) 및 `nuclear_sim_bridge` PhysX 충돌 퍼블리셔 / `nuclear_manager` 통합 로거 역할 추가
-  - **1.5절**: 개인 PC(디버깅) ↔ GPU PC(테스트) GitHub 인수인계 규칙 추가
-- `.gitignore`: 런타임 로그 폴더(`logs/`) 제외 추가
-- (직전 커밋 포함) `config/drum_specs.yaml`, `config/facility_zones.yaml`, `isaacpjt/nuclear_poc/poc1_kuka_overpack.py`, `poc2_facility_2lane_scene.py`, `src/nuclear_interfaces`, `src/nuclear_manager` 준비 완료 (`pytest 6/6 통과`)
+- **가상 방사능 필드 모델 추가**: `nuclear_waste_architecture_blueprint.md`(1.6절) 및 `config/drum_specs.yaml`(`radiation_field`: 다중 선원 역제곱 + 오버팩 `0.10x`/콘크리트벽 `0.05x` 차폐 + `2Hz` 히트맵)
+- **팀원 도메인 조사 기반 법령·규격·가반하중 보정**:
+  - `DOT-17H` / `UN 1A2 (IP-2)` 코드, 200L 잡고체 드럼 범위(`105~180kg`, 빈 드럼 `22kg`, `KUKA KR210` 210kg − 클램프 30kg = `180kg` 과적 인터록 & `KR500` 비교)
+  - 원안위 고시 제2025-11호 + **`Cs-137` 단일 지표 핵종** + KORAD 표면선량률 인수 상한 **`2.0 mSv/h`** (초과 시 `FAIL` → `320L` 오버팩 격리)
+- **라벨-실측 불일치 실측 우선 자동 재분류 (`RECLASSIFIED_PASS`)**:
+  - `rule_validator.py`, `safety_guard.py`, `manager_node.py`, `SortDecision.msg`, `test_safety_and_rules.py` 반영 (`B→A`, `A→B` 양방향 모두 실측 선량 준위 `Bay A/B/C`로 재분류 + 경보 로그 기록, `audit_dir` 기본 경로를 `logs/`로 통일, `pytest 7/7 통과`)
 
 ## 2. GPU PC에서 바로 테스트할 항목
 ```bash

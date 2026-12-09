@@ -2,8 +2,9 @@
 
 Handles normal & deterministic exception rules with zero LLM latency or hallucination:
 - Exterior defect check (YOLO class != drum_normal)
-- Weight range check (120~250kg valid, >250kg SAFETY_STOP)
-- Surface dose grade classification & label-vs-dose cross-check
+- Weight range check (105~180kg valid for KUKA KR210 + ~30kg clamp, >180kg SAFETY_STOP -> KR500/crane reroute)
+- Surface dose check (KORAD acceptance limit <= 2.0 mSv/h under Cs-137 single-nuclide proxy; >2.0 mSv/h -> FAIL overpack)
+- Label-vs-dose mismatch (bidirectional, when physically normal & <= 2.0 mSv/h): reclassify by measured dose grade (RECLASSIFIED_PASS -> Bay A/B/C) + audit warning instead of wasting 320L overpack
 - Clean drums (PASS): staged on grade-dedicated 2x2 pallets (A/B/C); Forklift dispatches on 4th drum (75% fewer trips)
 - Quarantine drums (FAIL): NEVER delayed for batching; immediately dispatched 1-by-1 to Q1 (or Q2 spillover)
 - Facility-wide full-capacity Safety Interlock
@@ -29,7 +30,7 @@ class InspectionInput:
 @dataclass
 class EvaluationOutput:
     drum_id: str
-    result: str               # "PASS", "FAIL", "SAFETY_STOP"
+    result: str               # "PASS", "RECLASSIFIED_PASS", "FAIL", "SAFETY_STOP"
     fail_reasons: List[str] = field(default_factory=list)
     dose_grade: str = "OUT_OF_RANGE"
     target_lane: str = "HOLD"
@@ -54,6 +55,9 @@ class RuleValidator:
         self.weight_min_kg, self.weight_max_kg = map(float, d200["valid_mass_range_kg"])
         self.overload_stop_kg = float(d200["overload_stop_kg"])
         self.grades = drum_specs["radiation_grades"]
+        self.korad_dose_limit_msvh: float = float(
+            drum_specs.get("radiation_policy", {}).get("korad_surface_dose_limit_msvh", 2.0)
+        )
         self.clean_batch_size: int = int(drum_specs["safety_rules"].get("clean_batch_size", 4))
 
         # Grade-dedicated 2x2 Clean pallet staging buffers (no grade mixing)
@@ -126,27 +130,33 @@ class RuleValidator:
                 decision_note=f"Overload {inp.measured_weight_kg:.1f}kg > {self.overload_stop_kg:.1f}kg",
             )
 
-        # 2. Collect all non-conformance reasons
+        # 2. Collect hard non-conformance reasons (requiring 320L overpack Quarantine)
         reasons: List[str] = []
+        warnings: List[str] = []
         if inp.defect_class != "drum_normal":
             reasons.append(f"DEFECT:{inp.defect_class}")
         if inp.measured_weight_kg < self.weight_min_kg or inp.measured_weight_kg > self.weight_max_kg:
             reasons.append("WEIGHT_OOR")
         if inp.label_grade not in ("A", "B", "C"):
             reasons.append("LABEL_ERR")
-        if dose_grade == "OUT_OF_RANGE":
+        if inp.measured_dose_msvh > self.korad_dose_limit_msvh:
+            reasons.append("DOSE_EXCEEDS_2MSVH_LIMIT")
+        elif dose_grade == "OUT_OF_RANGE":
             reasons.append("DOSE_OOR")
         elif inp.label_grade in ("A", "B", "C") and inp.label_grade != dose_grade:
-            reasons.append("DOSE_MISMATCH")
+            # Measured-dose-first bidirectional reclassification (Cs-137 single-nuclide assumption)
+            warnings.append(f"LABEL_MISMATCH_RECLASSIFIED:{inp.label_grade}->{dose_grade}")
 
-        # 3. PASS -> stage onto grade-dedicated 2x2 pallet (dispatch on 4th drum)
+        # 3. PASS / RECLASSIFIED_PASS -> stage onto measured dose_grade 2x2 Clean pallet
         if len(reasons) == 0:
+            pass_result = "RECLASSIFIED_PASS" if warnings else "PASS"
             lane = "CLEAN"
             zone, bay_slot_idx = self.find_available_slot("CLEAN", dose_grade)
             if zone is None:
                 return EvaluationOutput(
                     drum_id=inp.drum_id,
-                    result="PASS",
+                    result=pass_result,
+                    fail_reasons=warnings,
                     dose_grade=dose_grade,
                     target_lane="HOLD",
                     target_zone="NONE",
@@ -155,12 +165,12 @@ class RuleValidator:
                 )
 
             purity = self.guard.validate_pallet_grade_purity(zone, dose_grade)
-            check = self.guard.validate_sort_decision("PASS", lane, zone, inp.measured_weight_kg)
+            check = self.guard.validate_sort_decision(pass_result, lane, zone, inp.measured_weight_kg)
             if not (purity.approved and check.approved):
                 return EvaluationOutput(
                     drum_id=inp.drum_id,
                     result="SAFETY_STOP",
-                    fail_reasons=["SAFETY_GUARD_REJECTED"],
+                    fail_reasons=warnings + ["SAFETY_GUARD_REJECTED"],
                     dose_grade=dose_grade,
                     target_lane="HOLD",
                     target_zone="NONE",
@@ -173,6 +183,7 @@ class RuleValidator:
             if reserve:
                 buf.append(inp.drum_id)
 
+            reclass_prefix = f"[Reclassified {inp.label_grade}->{dose_grade}] " if warnings else ""
             if len(buf) >= self.clean_batch_size:
                 batch_ids = list(buf)
                 if reserve:
@@ -180,7 +191,8 @@ class RuleValidator:
                     self.clean_pallet_buffers[zone] = []
                 return EvaluationOutput(
                     drum_id=inp.drum_id,
-                    result="PASS",
+                    result=pass_result,
+                    fail_reasons=warnings,
                     dose_grade=dose_grade,
                     target_lane=lane,
                     target_zone=zone,
@@ -189,12 +201,16 @@ class RuleValidator:
                     dispatch_forklift_now=True,
                     batch_drum_ids=batch_ids,
                     safety_guard_approved=True,
-                    decision_note=f"2x2 pallet {zone} full ({len(batch_ids)} drums) -> dispatch Forklift to {zone}[{bay_slot_idx}]",
+                    decision_note=(
+                        f"{reclass_prefix}2x2 pallet {zone} full ({len(batch_ids)} drums) "
+                        f"-> dispatch Forklift to {zone}[{bay_slot_idx}]"
+                    ),
                 )
 
             return EvaluationOutput(
                 drum_id=inp.drum_id,
-                result="PASS",
+                result=pass_result,
+                fail_reasons=warnings,
                 dose_grade=dose_grade,
                 target_lane=lane,
                 target_zone=zone,
@@ -203,7 +219,10 @@ class RuleValidator:
                 dispatch_forklift_now=False,
                 batch_drum_ids=list(buf),
                 safety_guard_approved=True,
-                decision_note=f"Staged on Clean pallet {zone} slot {pallet_slot} ({len(buf)}/{self.clean_batch_size})",
+                decision_note=(
+                    f"{reclass_prefix}Staged on Clean pallet {zone} slot {pallet_slot} "
+                    f"({len(buf)}/{self.clean_batch_size})"
+                ),
             )
 
         # 4. FAIL -> immediate 1-drum overpack & Quarantine dispatch (Q1 primary, Q2 backup)
