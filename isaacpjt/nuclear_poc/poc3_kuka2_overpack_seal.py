@@ -38,7 +38,7 @@ import numpy as np
 import omni.kit.commands
 from isaacsim.core.api import World
 from isaacsim.core.api.objects import DynamicCylinder, FixedCuboid
-from isaacsim.core.prims import SingleArticulation
+from isaacsim.core.prims import SingleArticulation, SingleXFormPrim
 from isaacsim.core.utils.stage import add_reference_to_stage
 from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.storage.native import get_assets_root_path
@@ -270,12 +270,17 @@ def main() -> None:
     ee_body_idx = len(body_names) - 1
     wrist_body_idx = max(0, ee_body_idx - 1)
     ee_body_name = body_names[ee_body_idx]
+    wrist_body_name = body_names[wrist_body_idx]
     flange_prim_path = find_body_prim_path(world.stage, robot_root, ee_body_name)
+    wrist_prim_path = find_body_prim_path(world.stage, robot_root, wrist_body_name)
+    flange_xform = SingleXFormPrim(prim_path=flange_prim_path, name="kuka_flange_xform")
+    wrist_xform = SingleXFormPrim(prim_path=wrist_prim_path, name="kuka_wrist_xform")
 
-    body_pos, body_quat = view.get_body_poses()
-    ee_pos_init = np.array(body_pos[0, ee_body_idx], dtype=np.float64)
-    wrist_pos_init = np.array(body_pos[0, wrist_body_idx], dtype=np.float64)
-    ee_rot_init = quat_wxyz_to_rotmat(body_quat[0, ee_body_idx])
+    ee_pos_raw, ee_quat_raw = flange_xform.get_world_pose()
+    wrist_pos_raw, _ = wrist_xform.get_world_pose()
+    ee_pos_init = np.array(ee_pos_raw, dtype=np.float64)
+    wrist_pos_init = np.array(wrist_pos_raw, dtype=np.float64)
+    ee_rot_init = quat_wxyz_to_rotmat(ee_quat_raw)
     local_approach_axis = detect_local_approach_axis(wrist_pos_init, ee_pos_init, ee_rot_init)
     target_down_rot = compute_downward_target_rot(local_approach_axis)
 
@@ -310,9 +315,9 @@ def main() -> None:
             continue
 
         cur_step = sequence[step_idx]
-        body_pos, body_quat = view.get_body_poses()
-        ee_pos = np.array(body_pos[0, ee_body_idx], dtype=np.float64)
-        ee_rot = quat_wxyz_to_rotmat(body_quat[0, ee_body_idx])
+        ee_pos_raw, ee_quat_raw = flange_xform.get_world_pose()
+        ee_pos = np.array(ee_pos_raw, dtype=np.float64)
+        ee_rot = quat_wxyz_to_rotmat(ee_quat_raw)
         q_curr = np.array(kuka.get_joint_positions(), dtype=np.float64)
 
         # Advance Cartesian reference at <= cur_step.max_speed_mps (0.05 m/s during slow descent!)

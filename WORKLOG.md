@@ -93,3 +93,5 @@
   - 기존 프로젝트 코드·문서 내 `M0609/basic` 깨진 참조 없음(`grep` 0건) 확인.
 - **Follow-ups / Caveats**:
   - 공용 GPU 노트북에서 작업 이어받을 때 `cd ~/rokey_project_b1_pjt3 && git pull origin yongsoo` 실행.
+
+- **2026-12-09 16:33** (`fix(poc3)[pc]`): Isaac Sim 5.1 GPU 테스트에서 `Articulation.get_body_poses()` AttributeError 발생 → `isaacpjt/nuclear_poc/poc3_kuka2_overpack_seal.py`의 플랜지/손목 포즈 조회를 `SingleXFormPrim.get_world_pose()`로 교체 (`py_compile` 통과).
