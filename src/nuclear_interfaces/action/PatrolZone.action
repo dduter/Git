@@ -1,0 +1,14 @@
+# Goal: Nova Carter routine patrol of shielded storage & quarantine aisles
+string[] target_zones      # e.g., ["A", "B", "C", "Q1", "Q2"]
+bool stop_on_alert
+---
+# Result
+bool success
+int32 alerts_detected
+string error_code          # "OK", "PATH_BLOCKED", "ABORTED"
+float32 elapsed_sec
+---
+# Feedback
+string current_zone
+int32 waypoint_index
+float32 ambient_dose_msvh

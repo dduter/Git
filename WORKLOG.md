@@ -1,0 +1,46 @@
+# Project Worklog
+
+## 2026-12-09 14:10 — Day 1 기초 아키텍처 동결 · `nuclear_interfaces` 빌드 · Isaac Sim PoC 2종 작성
+
+- **Goal / Background**: 확정된 청사진(`AI 기반 중·저준위 방폐물 무인 인수검사 · 차폐 재포장 · 저장고 자율 순찰 시스템`, 2-라인 물리 분리, `KUKA KR210` 2대 + `Forklift B` + `Nova Carter`, 실물 중량 `150~200kg`, Sim-to-Real 산업 안전 규율, 적정 기술 분리)을 팀 저장소(`yongsoo` 브랜치)에 Day 1 기초 산출물로 구축.
+- **Responsible Agent(s)**: Antigravity (Gemini) 직접 설계 · 구현 · ROS 2 빌드 검증.
+- **Detailed Changes**:
+  - `config/drum_specs.yaml`: KORAD 200L(`Ø600×884mm`, `150~200kg`) / 320L 오버팩(`Ø713×955mm`, 12면 벽체, `0.1x` 차폐 감쇠) / 팔레트 / `2×2` Pack 규격, 등급 임계치(`A/B/C`), 안전 규율(`Forklift` 적재 감속 `0.5m/s`, 과적 정지 `250kg`, `Zone Lock`, 핸드오프 인터록) 정의.
+  - `config/facility_zones.yaml`: `18m×13m` 2-라인(Clean Lane / Quarantine Lane / 동측 횡단 통로) 차폐 저장동 좌표, 게이트, `KUKA #1·#2`, `Bay A/B/C`, `Quarantine Q1/Q2`, `Forklift B`, `Nova Carter` 순찰 웨이포인트 정의.
+  - `src/nuclear_interfaces/`: 5개 `.msg`(`DoseReading`, `DrumInspection`, `SortDecision`, `PatrolAlert`, `FacilityState`), 2개 `.srv`(`EvaluateDrum`, `QuerySlot`), 4개 `.action`(`ScanAndSort`, `ExecuteOverpack`, `ForkliftTransport`, `PatrolZone`) 작성.
+  - `isaacpjt/nuclear_poc/poc1_kuka_overpack.py`: 공식 내장 `KUKA KR210 L150` DOF 확인 + `180kg` 200L 드럼 → 속 빈 12면 벽체 `320L` 오버팩 수직 안착 물리 검증 스크립트.
+  - `isaacpjt/nuclear_poc/poc2_facility_2lane_scene.py`: YAML 기반 2-라인 차폐 저장동 자동 생성 + 4대 로봇 동시 구동 FPS 측정 + `scene/env_facility_2lane_poc.usd` 저장 스크립트.
+  - `isaacpjt/nuclear_poc/README.md`: GPU PC 실행 가이드.
+- **Trial-and-Error / Troubleshooting (시행착오)**:
+  - 현재 노트북(`yongsoo`)은 GPU/Isaac Sim 미설치 환경이므로 ROS 2 인터페이스 빌드 검증 및 Python 구문 검증까지 로컬에서 완료하고, Isaac Sim 물리/FPS 실행은 공용 GPU 노트북(또는 데스크탑)에서 수행하도록 PoC 스크립트를 분리 구성.
+  - 속 빈 320L 오버팩의 Convex Hull 입구 막힘 문제를 예방하기 위해 12면 벽체 + 바닥 분할 Collider 빌더(`build_hollow_overpack`)를 PoC 1에 선반영.
+- **Verification & Review**:
+  - `colcon build --packages-select nuclear_interfaces` 성공 (`16.3s`), `ros2 interface package nuclear_interfaces`로 11개 인터페이스 등록 확인.
+  - `python3 -m py_compile`로 PoC 스크립트 2종 구문 오류 없음 확인.
+- **Follow-ups / Caveats**:
+  - 공용 GPU PC / 데스크탑에서 `poc1_kuka_overpack.py`, `poc2_facility_2lane_scene.py` 실행 후 출력된 `KUKA KR210` DOF 이름·오버팩 안착 결과·FPS를 공유받으면 바로 `nuclear_manager`(결정론 규칙·안전 인터록·가상 계측) 및 `nuclear_arm_control`(Lula IK + 상단 클램프) 구현 착수.
+
+## 2026-12-09 14:16 — `nuclear_manager` 핵심 안전 · 전수검사 판정 · ALARA 이력 패키지 구현 및 단위 테스트 검증
+
+- **Goal / Background**: GPU 없이 로컬 ROS 2 환경에서 바로 검증 가능한 중앙 관제 핵심 패키지(`nuclear_manager`)를 구현해, 청사진의 산업 안전 규율 6종과 결정론적 전수검사 분기 로직을 선행 완성.
+- **Responsible Agent(s)**: Antigravity (Gemini) 직접 구현 및 빌드·단위 테스트 검증.
+- **Detailed Changes**:
+  - `src/nuclear_manager/nuclear_manager/safety_guard.py`: Clean/Quarantine 교차 오염 차단, 차폐 게이트 단일 통행 Zone Lock, ISO 10218 핸드오프 인터록(지게차 도크 진입 시 KUKA 정지), 적재 감속(`1.0 -> 0.5 m/s`), LMM 명령 Allowlist 검증 구현.
+  - `src/nuclear_manager/nuclear_manager/rule_validator.py`: 외관 불량 · 중량(`120~250kg`, `>250kg SAFETY_STOP`) · 표면 선량 등급(`A/B/C`) · 라벨-선량 불일치 판정, `Q1 -> Q2` 만석 전환 및 전 구역 만석 인터록 구현.
+  - `src/nuclear_manager/nuclear_manager/audit_logger.py`: 드럼 전 생애 이력(JSONL/CSV) 및 ALARA 예상 피폭 절감량(`mSv`) 자동 기록.
+  - `src/nuclear_manager/nuclear_manager/manager_node.py`: `/manager/evaluate_drum`, `/manager/query_slot`, `/manager/facility_state`, `/vision/patrol_alert`(바닥 누설 1차 경고 알람) ROS 2 노드.
+  - `src/nuclear_manager/test/test_safety_and_rules.py`: 정상 등급 분기, 라벨-선량 불일치, 과적 `SAFETY_STOP`, `Q1 -> Q2` 전환 및 만석 인터록, `SafetyGuard` 인터록 5종, `AuditLogger` 검증 테스트 6건.
+- **Trial-and-Error / Troubleshooting (시행착오)**: 특이 오류 없이 1회 빌드 및 전 테스트 통과.
+- **Verification & Review**:
+  - `colcon build --packages-select nuclear_manager` 성공 (`1.93s`).
+  - `python3 -m pytest src/nuclear_manager/test/test_safety_and_rules.py -v` 결과 `6 passed in 0.16s`.
+- **Follow-ups / Caveats**:
+  - 공용 GPU PC / 데스크탑에서 PoC 1·2 실행 결과를 확인한 뒤, `nuclear_sim_bridge`(가상 저울·선량계) 및 `nuclear_arm_control`(Lula IK) 연동을 이어서 진행.
+
+- **2026-12-09 14:16 (정리)**: 적정 기술 원칙에 따라 과설계였던 외부 LLM/VLM 계층을 `drum_specs.yaml`, `safety_guard.py`, `test_safety_and_rules.py` 및 청사진에서 완전 제거(100% 결정론적 관제 + YOLO 비전 AI 구조로 통일, `pytest 6 passed`).
+
+- **2026-12-09 14:23 (4드럼 일괄 적재 반영)**: 적합 드럼 `2×2(4드럼)` 일괄 적재·운반(`1.3m` 팔레트, 등급별 A/B/C 3개 도크 분리, 혼적 금지 `SafetyGuard`, 스트랩 고정, 지게차 왕복 75% 절감) 및 부적합·누설 드럼 즉시 1개 최우선 격리 정책을 `drum_specs.yaml`, `facility_zones.yaml`, `nuclear_interfaces`, `nuclear_manager` 및 청사진에 일괄 반영 후 재빌드·`pytest` 검증 완료.
+
+- **2026-12-09 14:25 (청사진 이동)**: 최종 청사진을 프로젝트 루트 `nuclear_waste_architecture_blueprint.md`로 배치.
+
+- **2026-12-09 14:29 (입고 터널 스폰 반영)**: 차폐 반입 터널(`X=-7.2m`) 내부 1개씩 이벤트 기반 순차 스폰(시드 고정, 정상 70%/이상 30%) 설정과 터널·A/B/C 팔레트 도크 시각화를 `nuclear_waste_architecture_blueprint.md`, `facility_zones.yaml`, `drum_specs.yaml`, `poc2_facility_2lane_scene.py`에 반영 및 구문·단위 테스트 통과.

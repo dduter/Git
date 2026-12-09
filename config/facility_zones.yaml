@@ -1,0 +1,132 @@
+# Day 1 Frozen Layout: 2-Lane Concrete-Shielded Nuclear Waste Reception & Storage Hall
+# Coordinate frame: /map (units: meters, Z-up)
+# Hall footprint: X in [-8.0, +10.0] (18m), Y in [-6.5, +6.5] (13m)
+# Central shielding dividing wall at X = 0.0 separating Left (Reception/Overpack) & Right (Storage)
+
+facility:
+  name: "korad_reception_storage_hall"
+  bounds_m:
+    x_min: -8.0
+    x_max: 10.0
+    y_min: -6.5
+    y_max: 6.5
+  shielding_wall_height_m: 2.5
+  shielding_wall_thickness_m: 0.40
+
+gates:
+  clean_gate:
+    center_xy: [0.0, 2.2]
+    width_m: 2.6
+    allowed_lanes: ["CLEAN"]
+  quarantine_gate:
+    center_xy: [0.0, -2.5]
+    width_m: 2.6
+    allowed_lanes: ["QUARANTINE"]
+
+cells:
+  intake_conveyor:
+    tunnel_center_xy: [-7.2, 4.2]
+    tunnel_size_xyz: [1.4, 1.5, 1.8]   # Opaque shielding entry tunnel hiding drum spawn
+    spawn_xy: [-7.3, 4.2]              # Inside tunnel (out of overview camera view)
+    start_xy: [-7.2, 4.2]
+    inspect_stop_xy: [-4.5, 4.2]
+    surface_z_m: 0.60
+    conveyor_speed_mps: 0.35
+    spawn_mode: "event_driven_when_inspect_clear"
+
+  kuka_1_sorter:
+    base_xyz: [-4.5, 2.2, 0.0]
+    yaw_deg: 90.0
+    role: "eye_in_hand_scan_and_sort"
+    # 3 grade-dedicated 2x2 pallet docks within KUKA KR210 2.7m reach (no grade mixing)
+    clean_pallet_docks_xy:
+      A: [-2.4, 3.6]
+      B: [-2.2, 2.2]
+      C: [-2.4, 0.8]
+    repack_transfer_xy: [-4.5, -0.3]
+
+  kuka_2_overpack:
+    base_xyz: [-4.5, -2.5, 0.0]
+    yaw_deg: 0.0
+    role: "overpack_encapsulation_only"
+    overpack_pallet_dock_xy: [-2.2, -2.5]
+
+lanes:
+  clean_lane:
+    y_center_m: 2.2
+    x_range_m: [-2.2, 8.8]
+    width_m: 2.6
+  quarantine_lane:
+    y_center_m: -2.5
+    x_range_m: [-2.2, 8.8]
+    width_m: 2.6
+  cross_aisle_east:
+    x_center_m: 8.8
+    y_range_m: [-2.5, 2.2]
+    width_m: 2.4
+    purpose: "maintenance_and_blocked_lane_detour"
+
+storage_zones:
+  # Clean Shielded Bays (North side of Clean Lane)
+  A:
+    grade: "intermediate_level"
+    lane: "CLEAN"
+    entry_xy: [2.2, 3.3]
+    slots_xy:
+      - [1.6, 4.6]
+      - [2.8, 4.6]
+      - [1.6, 5.6]
+      - [2.8, 5.6]
+  B:
+    grade: "low_level"
+    lane: "CLEAN"
+    entry_xy: [5.0, 3.3]
+    slots_xy:
+      - [4.4, 4.6]
+      - [5.6, 4.6]
+      - [4.4, 5.6]
+      - [5.6, 5.6]
+  C:
+    grade: "very_low_level"
+    lane: "CLEAN"
+    entry_xy: [7.8, 3.3]
+    slots_xy:
+      - [7.2, 4.6]
+      - [8.4, 4.6]
+      - [7.2, 5.6]
+      - [8.4, 5.6]
+
+  # Quarantine Shielded Bays (South side of Quarantine Lane)
+  Q1:
+    grade: "quarantine_primary"
+    lane: "QUARANTINE"
+    entry_xy: [3.0, -3.5]
+    slots_xy:
+      - [2.4, -4.8]
+      - [3.6, -4.8]
+      - [2.4, -5.8]
+      - [3.6, -5.8]
+  Q2:
+    grade: "quarantine_backup"
+    lane: "QUARANTINE"
+    entry_xy: [6.4, -3.5]
+    slots_xy:
+      - [5.8, -4.8]
+      - [7.0, -4.8]
+      - [5.8, -5.8]
+      - [7.0, -5.8]
+
+robots:
+  forklift_b:
+    spawn_xyz: [-1.8, 0.0, 0.0]
+    home_xy: [1.2, 2.2]
+  patrol_carter:
+    spawn_xyz: [1.2, -2.5, 0.0]
+    patrol_waypoints_xy:
+      - [2.2, 2.2]
+      - [5.0, 2.2]
+      - [7.8, 2.2]
+      - [8.8, 0.0]
+      - [6.4, -2.5]
+      - [3.0, -2.5]
+      - [8.8, -2.5]

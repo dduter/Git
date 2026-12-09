@@ -1,0 +1,165 @@
+# 중·저준위 방폐물 무인 인수검사 · 차폐 재포장 · 자율 순찰 시스템 전체 구조 · 파이프라인 · 라이브러리 청사진
+
+> [!NOTE]
+> 확정된 범위(**반입 → 전수검사(중량·선량·Eye-in-Hand 다각도 스캔) → 적합/재포장 분기 → 적합 `2×2`(4드럼) 일괄 운반 & 부적합 즉시 1개 격리 → Clean/Quarantine 2-통로 분리 이송 → 임시보관 → 저장고 순찰 및 돌발(누적·장애물·만석) 대응, 바닥 누설은 1차 경고 알람**)만 포함하며, 외부 LLM API·영구 처분(동굴 사일로)·X선 투시·HIC·곡면 OCR·바닥 흡착패드 물리 투입은 범위에서 제외합니다.
+
+### 최종 시연 플로우
+`차폐 반입 터널 내부 200L 드럼 1개씩 순차 스폰(시드 고정 랜덤) → 컨베이어 진입` → `전수검사 (저울 중량 + 선량 게이트 + 팔 #1 손목 D455 다각도 스캔)` → `결정론적 적합/부적합 판정` → **[적합]** `팔 #1이 등급별 팔레트(A/B/C)에 2×2(4드럼) 일괄 적재 → 4개 만재 시 스트랩 고정 후 Forklift B Clean 통로 일괄 이송 → 차폐 저장고 A/B/C 보관` / **[부적합]** `팔 #1이 재포장 라인 즉시 분기 → 팔 #2 320L 오버팩 밀봉 → 대기 없이 즉시 Forklift B Quarantine 통로 → 격리 구역 Q1/Q2 보관` → `Nova Carter 저장고 상시 순찰 (전도·누설 경고 알람 + 누적/장애물/만석 돌발 대응)`
+
+---
+
+## 1. 취급 용기 규격 · 실물 중량 · 산업 안전 규율 (Sim-to-Real 대비)
+
+### 1.1 취급 대상 3종 규격 및 물리 설정 기준
+
+| 대상 | 실제 규격 (mm) | 시뮬레이션 실물 질량 | 충돌체(Collider) & 파지 기준 | 피해야 할 설정 |
+|---|---|---|---|---|
+| **200L 표준 드럼** | 외경 `Ø600 × H 884` | **150 ~ 200 kg** *(정상 허용: `120~250 kg`, 초과 시 `SAFETY_STOP`)* | `Rigid Body` + `Convex Hull`, 상단 클램프 / `Surface Gripper` 파지 | 소형 협동로봇(`M0609`, 6kg)이나 2지 집게(`RG2`, 2kg) 파지 |
+| **320L 차폐 오버팩** | 외경 `Ø713` (내경 `Ø680`) × `H 955` | 빈 용기 **35 kg** *(200L 투입 후 총 `185~235 kg`)* | **속 빈 원통 → 12면 벽체 + 바닥 분할 Collider 필수** *(여유 공차 `40 mm`)* | 기본 `Convex Hull` (입구 막힘) |
+| **운반 팔레트 (`2×2` 4드럼) & 처분용기** | 팔레트 `1300 × 1300 × 150`<br>Pack `1500 × 1500 × 950` | 팔레트 **25 kg**<br>4드럼 만재 총 **~745 kg** | 포크 삽입구 2개 개방 + **4구 고정 테두리(턱)** + 주행 중 **스트랩 고정(`FixedJoint`)** 모사, 마찰 `0.85` | 단일 `Box Collider`, 2단 적재 상태로 주행(전복 위험) |
+
+### 1.2 외관 불량 · 등급 표식 · 적정 도메인 랜덤화 기준
+
+| 항목 | 적용 기준 | 비고 |
+|---|---|---|
+| **외관 불량 4종 (YOLO 학습)** | `drum_normal`, `drum_dented_corroded`, `drum_leaking`, `drum_label_damaged` (+ 저장고 `fallen_drum`, `floor_leak`) | 명확한 PBR 텍스처 + 형태 변형 적용 |
+| **등급 표식 3종 (OpenCV/AprilTag)** | 드럼 중앙 색상 띠 + AprilTag ID: **빨강=중준위(`A`)**, **노랑=저준위(`B`)**, **초록=극저준위(`C`)** | 정형 마커이므로 YOLO 대신 **OpenCV HSV + `apriltag_ros`** 사용 |
+| **입고 스폰 방식 (이전 공정 은닉)** | 컨베이어 시작 끝단(`X=-7.2m`) **불투명 차폐 반입 터널 내부**에서 1개씩 스폰 후 컨베이어 진출 | 검사대 공석 + `SAFETY_STOP` 해제 시에만 투입(충돌·적체 방지), 시드 고정으로 100회 비교 재현 |
+| **적정 도메인 랜덤화** | 조명 `±20%`, 드럼 위치 `±40 mm`, 회전각 `0°~360°`, 카메라 각도 `±3°` | 과도한 왜곡 배제, 실제 실내 공장 변동 폭만 반영 |
+| **가상 센서 현실화** | 가상 선량계(역제곱 + 오버팩 차폐 `0.1x`) & 컨베이어 저울에 **`±2%` 경량 노이즈** | 카메라·LiDAR 인위적 노이즈 주입 불필요 |
+
+### 1.3 Sim-to-Real 대비 산업 안전 규율 & 인터록 6종 (Safety-by-Design)
+
+| 안전 규율 항목 | 실제 산업 표준 / 근거 | 시뮬레이션 적용 상세 |
+|---|---|---|
+| **① Clean/Quarantine & 등급 혼적 차단** | 방사선 구역 교차 오염 · 혼적 금지 | `SafetyGuard`가 부적합 드럼의 `Clean` 배정 및 **서로 다른 등급(`A/B/C`)의 동일 팔레트 혼적을 원천 차단** |
+| **② 셀 안전 펜스 & 핸드오프 인터록** | ISO 10218 (산업용 로봇 방호) | `KUKA #1·#2` 셀 안전 펜스 + **`Forklift B`가 팔레트 도크 진입 중에는 해당 KUKA 동작 일시 정지** |
+| **③ 1단 4드럼 일괄 운반 · 스트랩 · 감속** | 지게차 전복 방지 수칙 | 적합 드럼 **1단 `2×2`(4드럼, ~745kg) 스트랩 고정** 일괄 운반(왕복 75% 절감), 2단 주행 금지, 빈 차 `1.0 m/s` → **적재 시 `0.5 m/s` 감속** *(부적합은 대기 없이 1개 즉시 격리)* |
+| **④ 차폐 게이트 단일 통행 락** | 차폐 구역 출입 통제 | `Clean Gate` / `Quarantine Gate` 동시 1대 통행(`Zone Lock`) |
+| **⑤ 과적 · 파지 실패 · 만석 비상정지** | Fail-Safe 인터록 | 중량 `250kg` 초과, 파지 실패, `Q1+Q2`·전 구역 만석 시 입고 즉시 정지(`SAFETY_STOP`) |
+| **⑥ 인수검사 이력 추적 & ALARA** | KORAD 기록 · ICRP ALARA | 드럼별 전 생애 이력(JSONL/CSV) + 수작업 대비 절감 피폭량(`mSv`) 자동 집계 |
+
+---
+
+## 2. 계층별 적정 기술 스택 맵 (과설계 X · 부족 X)
+
+| 작업 | 선택 기술 (적정 수준) | 배제한 과설계 / 부족한 기술 | 실행 위치 |
+|---|---|---|---|
+| **시뮬레이션 & 물리** | `Isaac Sim 5.1` (`isaacsim.core.api`, `ros2_bridge`) | 실물 중량 무시한 축소 모형 (부족 X) | 공용 GPU PC A |
+| **로봇팔 제어 (`KUKA #1·#2`)** | Isaac Sim 내장 **`Lula IK / RMPflow`** + 상단 클램프 | `MoveIt 2` 풀 셋업(과설계 X) · 고정 각도 하드코딩(부족 X) | 공용 GPU PC A ↔ 개인 PC |
+| **지게차 자율주행 (`Forklift B`)** | **`ROS 2 Nav2`** (`SmacPlannerHybrid` Ackermann + 적재 감속) + `LiDAR` | End-to-End RL 주행(과설계 X) | 개인 PC ↔ GPU PC A |
+| **저장고 순찰 (`Nova Carter`)** | **`ROS 2 Nav2`** (`Waypoint Follower` + `AMCL`) | 평지 저장고에 12관절 사족보행 RL(과설계 X) | 개인 PC ↔ GPU PC A |
+| **비정형 외관 · 누설 탐지** | **`YOLOv8n`** (`ultralytics`, Replicator 600~900장) | OpenCV 임계값 단독 사용(조명 변화 오탐 — 부족 X) | 공용 GPU PC B |
+| **등급 표식 & 3D 파지 좌표** | **`OpenCV HSV` + `apriltag_ros`** + Depth/`tf2_ros` + `minAreaRect` | 등급 YOLO 학습 / 6D Pose 딥러닝 / 수동 캘리브레이션(과설계 X) | 공용 GPU PC B / 개인 PC |
+| **가상 중량 · 선량 계측** | 순수 Python ROS 2 노드 (역제곱 + 차폐 + `±2%` 노이즈) | 카메라·LiDAR 인위적 노이즈 주입(과설계 X) | 개인 PC |
+| **판정 · 돌발 복구 · 안전 인터록** | **100% 결정론적 Python 관제 (`RuleValidator + Recovery FSM + SafetyGuard`)** | 외부 LLM/VLM API (지연·환각 위험, 원전 제어 부적합 — 과설계 X) | 개인 PC |
+| **관제 모니터링 · 누설 알람** | **`RViz2` + 경량 `Streamlit` (또는 터미널+CSV 로그)** | 커스텀 풀스택 웹 프론트엔드(과설계 X) | 개인 PC |
+
+---
+
+## 3. 유지보수성 · 효율성 기반 2-라인 물리 분리 월드 레이아웃
+
+```mermaid
+flowchart LR
+    subgraph Left["좌측 구역 (입고 · 전수검사 · 재포장)"]
+        Tunnel["차폐 반입 터널 (내부 1개씩 스폰)"] --> Conv["입고 컨베이어 (저울 + 선량 게이트)"] --> K1["KUKA KR210 #1 + 손목 D455 (다각도 스캔 · 분류)"]
+        K1 -- "적합 (PASS · 등급별 2×2 4드럼)" --> CleanDock["적합 팔레트 도크 A / B / C (혼적 금지)"]
+        K1 -- "부적합 (FAIL · 즉시 분기)" --> RepackRail["부적합 이송 레일"]
+        RepackRail --> K2["Zone 2: KUKA KR210 #2 (320L 오버팩 밀봉 전담)"]
+        K2 --> QuarDock["격리 팔레트 도크 (1개 즉시 출고)"]
+    end
+
+    subgraph Gate["중앙 콘크리트 차폐 격벽"]
+        CG["Clean Gate (적합 전용)"]
+        QG["Quarantine Gate (격리 전용)"]
+    end
+
+    subgraph Right["우측 구역 (차폐 임시저장고 — 중앙 분리벽 격리)"]
+        CL["Clean Lane (Forklift B 4드럼 일괄 운반)"] --> BayABC["차폐 저장고 A(중준위) / B(저준위) / C(극저준위)"]
+        QL["Quarantine Lane (Nova Carter 상시 순찰)"] --> BayQ["격리 보관고 Q1(주) / Q2(예비)"]
+        CL -. "우측 끝 횡단 통로 (통로 차단 우회 · 정비)" .- QL
+    end
+
+    CleanDock --> CG --> CL
+    QuarDock --> QG --> QL
+```
+
+---
+
+## 4. 전체 ROS 2 워크스페이스 & 모듈 구조
+
+### 4.1 디렉터리 트리
+```text
+rokey_project_b1_pjt3/
+├── config/
+│   ├── drum_specs.yaml
+│   ├── facility_zones.yaml
+│   ├── nav2_forklift.yaml
+│   ├── nav2_patrol.yaml
+│   └── weights/
+│       └── nuclear_drum_yolov8n.pt
+├── scene/
+│   ├── main_world.usd
+│   ├── env_facility_2lane.usd
+│   ├── cell_inspection_kuka1.usd
+│   ├── cell_overpack_kuka2.usd
+│   └── assets_drums_packs.usd
+└── src/
+    ├── nuclear_interfaces/
+    ├── nuclear_sim_bridge/
+    ├── nuclear_vision/
+    ├── nuclear_arm_control/
+    ├── nuclear_fleet_nav/
+    └── nuclear_manager/
+```
+
+### 4.2 폴더 · 패키지별 역할 및 담당
+
+| 위치 / 패키지 | 담당 | 주요 파일 및 역할 |
+|---|---|---|
+| **`config/`** | 공통 (Day 1 동결) | `drum_specs.yaml`(규격·중량·4드럼 배치·안전 규율), `facility_zones.yaml`(2-라인·A/B/C 팔레트 도크·슬롯 좌표), `nav2_*.yaml`, YOLO 가중치 |
+| **`scene/`** | 구역별 Reference 분리 | `main_world.usd`(최상위 조합), `env_facility_2lane.usd`, `cell_inspection_kuka1.usd`, `cell_overpack_kuka2.usd`, `assets_drums_packs.usd` |
+| **`nuclear_interfaces`** | 팀원 5 | `msg/`(5종: `DrumInspection`, `DoseReading`, `SortDecision`, `PatrolAlert`, `FacilityState`), `srv/`(2종), `action/`(4종: `ForkliftTransport` 4드럼 배치·스트랩 포함) |
+| **`nuclear_sim_bridge`** | 팀원 1 | `facility_spawner.py`, `virtual_scale_node.py`(`±2%`), `virtual_dosimeter_node.py`(역제곱 + 오버팩 `0.1x`) |
+| **`nuclear_vision`** | 팀원 4 | `eye_in_hand_scanner.py`, `yolo_defect_node.py`(6클래스), `grade_pose_estimator.py`(OpenCV/AprilTag + `tf2`), `replicator_sdg.py` |
+| **`nuclear_arm_control`** | 팀원 3 | `kuka_lula_controller.py`(Lula IK + 클램프 + 핸드오프 인터록), `sorter_arm_node.py`(팔 #1), `overpack_arm_node.py`(팔 #2) |
+| **`nuclear_fleet_nav`** | 팀원 2 | `forklift_controller.py`(Nav2 Ackermann + 4드럼 스트랩 + 적재 감속 `0.5m/s`), `patrol_controller.py`(Nova Carter), `traffic_zone_lock.py` |
+| **`nuclear_manager`** | 팀원 5 | `rule_validator.py`(2×2 배치 버퍼 + 즉시 격리), `recovery_fsm.py`(횡단 통로 우회·만석·누적 복구), `safety_guard.py`(혼적·교차 차단), `audit_logger.py`, `monitor_ui.py` |
+
+---
+
+## 5. 노드 간 통신 및 핵심 동작 흐름
+
+```mermaid
+sequenceDiagram
+    participant Sim as 컨베이어/가상계측
+    participant A1 as KUKA #1 (스캔·분류)
+    participant Vis as Vision (YOLO+OpenCV)
+    participant Mgr as RuleValidator + SafetyGuard
+    participant A2 as KUKA #2 (오버팩)
+    participant Fk as Forklift B
+
+    Sim->>Mgr: 차폐 반입 터널 1개 스폰 → 컨베이어 검사대 도착 + 중량(kg) + 선량률(mSv/h)
+    Mgr->>A1: 다각도 스캔 실행 (상면 1점 + 측면 3점)
+    A1->>Vis: 각 시점 RGB-D + /tf 전달
+    Vis-->>Mgr: 외관 불량(YOLO) + 표기 등급(OpenCV) + world 3D 좌표
+    Mgr->>Mgr: 결정론 검증 (외관 · 중량 · 표기등급==선량등급 · 혼적 금지)
+    alt 적합 (PASS — 등급별 2×2 4드럼 일괄 적재)
+        Mgr->>A1: 해당 등급(A/B/C) 전용 팔레트 빈 슬롯(0..3)에 적재
+        A1-->>Mgr: 적재 완료
+        opt 해당 등급 팔레트 4드럼(2×2) 만재 도달 시
+            Mgr->>Fk: 스트랩 고정 → Clean 통로(0.5m/s) → Bay A/B/C 4드럼 일괄 이송
+        end
+    else 부적합 (FAIL — 대기 없이 1개 즉시 격리)
+        Mgr->>A1: 부적합 레일로 즉시 분기 (Quarantine Line)
+        A1-->>Mgr: 분기 완료
+        Mgr->>A2: 320L 차폐 오버팩 수직 삽입 · 밀봉 및 격리 팔레트 적재
+        A2-->>Mgr: 오버팩 완료 (선량 0.1배 감쇠 확인)
+        Mgr->>Fk: Quarantine 통로(0.5m/s) → 격리 구역 Q1(만석 시 Q2) 즉시 이송
+    end
+```
+
+### 저장고 순찰 & 돌발 대응 (결정론 FSM)
+- **바닥 누설 (`floor_leak`)**: `Nova Carter` 안전 거리 정지 + 스냅샷 저장 → 관제 모니터에 위치·사진·선량 **경고 알람** 발행 + 해당 구역 진입 제한 표시
+- **통로 장애물**: 부분 장애물 → `Forklift B` Nav2 실시간 우회 / 완전 차단 → `Recovery FSM`이 동측 **횡단 통로(Cross-Aisle)** 우회 경유지 자동 할당
+- **구역 만석 & 누적**: `Q1` 만석 → `Q2` 자동 전환 / `Q1+Q2` 또는 전 구역 만석 → **입고 안전 인터록(`SAFETY_STOP`)**

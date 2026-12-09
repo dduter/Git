@@ -1,0 +1,114 @@
+# Day 1 Frozen Specification: KORAD 200L/320L Drum, Overpack, Pallet, Safety & Dose Specs
+# Reference: nuclear_waste_architecture_blueprint.md (Section 1.1 - 1.3)
+
+containers:
+  drum_200l:
+    outer_diameter_m: 0.600       # KORAD standard 567~615mm
+    height_m: 0.884               # KORAD standard 884mm
+    empty_mass_kg: 23.0
+    nominal_mass_kg: 180.0        # Real-world 150~200kg loaded waste drum
+    valid_mass_range_kg: [120.0, 250.0]
+    overload_stop_kg: 250.0       # Triggers SAFETY_STOP interlock
+    friction_static: 0.85
+    friction_dynamic: 0.75
+
+  overpack_320l:
+    outer_diameter_m: 0.713       # KORAD standard 713mm
+    inner_diameter_m: 0.680       # 40mm radial clearance per side vs 600mm drum
+    height_m: 0.955               # KORAD standard 955mm
+    wall_thickness_m: 0.0165
+    wall_segments: 12             # Hollow collider assembled from 12 wall segments + floor
+    empty_mass_kg: 35.0
+    shielding_attenuation_factor: 0.10  # 90% surface dose reduction after encapsulation
+
+  pallet:
+    length_m: 1.300               # Fits 2x2 (4x 600mm drums) with 40mm gap + rim
+    width_m: 1.300
+    height_m: 0.150
+    rim_height_m: 0.060           # 4-sided retention lip on pallet perimeter
+    mass_kg: 25.0
+    drums_per_clean_pallet: 4     # 2x2 batch transport (~745kg loaded)
+    drums_per_quarantine_pallet: 1 # Immediate 1-drum isolation for FAIL/leaking drums
+    slot_offsets_2x2_m:
+      - [-0.32,  0.32]
+      - [ 0.32,  0.32]
+      - [-0.32, -0.32]
+      - [ 0.32, -0.32]
+    fork_pocket_width_m: 0.240
+    fork_pocket_height_m: 0.100
+    friction_static: 0.85
+    strap_lock_during_transit: true
+
+  disposal_pack_2x2:
+    length_m: 1.500
+    width_m: 1.500
+    height_m: 0.950
+    slots_per_pack: 4
+
+radiation_grades:
+  # Surface dose rate thresholds (mSv/h) & visual band color (OpenCV HSV / AprilTag)
+  A:
+    name: "intermediate_level"    # 중준위 (ILW) -> Bay A
+    band_color: "red"
+    apriltag_id_range: [10, 19]
+    dose_msvh_min: 5.0
+    dose_msvh_max: 20.0
+  B:
+    name: "low_level"             # 저준위 (LLW) -> Bay B
+    band_color: "yellow"
+    apriltag_id_range: [20, 29]
+    dose_msvh_min: 0.5
+    dose_msvh_max: 5.0
+  C:
+    name: "very_low_level"        # 극저준위 (VLLW) -> Bay C
+    band_color: "green"
+    apriltag_id_range: [30, 39]
+    dose_msvh_min: 0.01
+    dose_msvh_max: 0.5
+
+virtual_sensors:
+  scale_noise_sigma_ratio: 0.02   # ±2% Gaussian noise on conveyor scale
+  dose_noise_sigma_ratio: 0.02    # ±2% Gaussian noise on virtual dosimeter
+  dose_min_distance_m: 0.30       # Clamped r_min for 1/r^2 calculation
+
+safety_rules:
+  forklift_empty_max_mps: 1.0     # Unloaded travel speed limit
+  forklift_loaded_max_mps: 0.5    # Loaded (150~200kg) travel speed limit (anti-tipping)
+  forklift_corner_max_radps: 0.35
+  alara_annual_limit_msv: 20.0    # ICRP / Korean Nuclear Safety Act 5-yr avg
+  max_robots_per_gate: 1          # Shielded gate Zone Lock
+  handoff_interlock_enabled: true # Pause KUKA when Forklift enters dock ROI
+  no_grade_mixing_on_pallet: true # Prohibit mixing A/B/C grades on same pallet
+  no_double_stack_in_transit: true # Single-layer 2x2 transport only (anti-tipping)
+  clean_batch_size: 4             # Dispatch Clean forklift when 2x2 pallet is full
+  quarantine_immediate_dispatch: true # Never delay FAIL/leaking overpack dispatch
+
+vision_classes:
+  yolo_defect_classes:
+    - "drum_normal"
+    - "drum_dented_corroded"
+    - "drum_leaking"
+    - "drum_label_damaged"
+    - "fallen_drum"
+    - "floor_leak"
+  domain_randomization:
+    lighting_intensity_delta_ratio: 0.20  # ±20%
+    drum_xy_jitter_m: 0.04                # ±40mm
+    drum_yaw_deg_range: [0.0, 360.0]
+    camera_tilt_jitter_deg: 3.0           # ±3 deg
+
+intake_spawner:
+  default_seed: 42
+  spawn_only_when_inspect_clear: true
+  spawn_only_when_interlock_clear: true
+  normal_ratio: 0.70                      # 70% PASS, 30% FAIL/anomaly
+  grade_weights:
+    A: 0.25
+    B: 0.45
+    C: 0.30
+  fail_type_weights:
+    drum_dented_corroded: 0.35
+    drum_leaking: 0.20
+    drum_label_damaged: 0.15
+    dose_mismatch: 0.20
+    weight_out_of_range: 0.10
