@@ -157,3 +157,10 @@
       - Test A (Latching E-Stop): 주행 중 `--estop` → `4.37s` 즉시 `ABORTED (ESTOP:TOPIC_/nova_carter/estop)` → 후속 Goal `Rejected` → `--reset-estop` 후 `IDLE` 복귀.
       - Test B (3.0s Decon + 고선량 비상 후퇴): `CROSS_AISLE_MID`에서 `DECON_COMPLETE (dwell=3.0s)` 확인 → 청정 통로 진입 중 `2.60 mSv/h` 인가 → `HIGH_DOSE_RETREAT` 발동 → `HOME_SAFE (1.45, -2.54)` 무충돌 귀환(`SAFE_RETREAT_END ok=True`, `cumulative_msv=0.005422 mSv`).
       - Test C (저배터리 RTB): `Q2` 주행 중 `--battery 15.0` 인가 → `LOW_BATTERY` 발동 → `HOME_SAFE (1.48, -2.44)` 자동 복귀(`SAFE_RETREAT_END ok=True`, `35.1s`).
+  - **중앙 관제 오케스트레이터·전사 안전 엔진·실시간 SCADA 웹 대시보드 (`nuclear_manager`) 구현 및 통합 E2E PASS**:
+    - 신규 모듈: `facility_safety.py` (전사 안전 상태머신 `NORMAL/WARNING/INTERLOCK_HOLD/EMERGENCY_STOP`, 자동 차폐 게이트 Zone Lock 추적, 구역별 누적 선량 적분, 심각 경보·충돌 `>=50N`·과적 `>180kg` 자동 E-Stop 격상), `dashboard_server.py` (외부 CDN 없는 오프라인 산업용 SCADA 웹 UI, `http://localhost:8090`, 실시간 2D 시설 맵 + Nova Carter/Forklift 텔레메트리 + 원클릭 E-Stop/리셋/순찰 출동/데모 드럼 투입), `mock_facility_servers.py` (KUKA #1/#2·Forklift B 계약 규격 Mock Action 서버), `launch/manager.launch.py`.
+    - `manager_node.py` 확장: 기존 `/manager/evaluate_drum`, `/manager/query_slot`, `/manager/facility_state` 100% 유지 + `/vision/drum_inspection` 수신 시 KUKA #1 → (FAIL 시) KUKA #2 → Forklift B 자동 오케스트레이션 + `/manager/emergency_stop`, `/manager/reset_all`, `/manager/dispatch_patrol`, `/manager/status_json` 추가.
+    - **유닛 테스트 (`pytest`)**: `nuclear_manager` + `nuclear_fleet_nav` 통합 **25 / 25 PASS** (`1.30s`).
+    - **실시간 E2E 검증 (`ROS_DOMAIN_ID=59`) 전체 PASS**:
+      - Suite 1 (4로봇 파이프라인 + SCADA HTTP API): 정상 A 4드럼 2×2 배치 이송(`Bay A[0]`) + 누출 FAIL 드럼 오버팩·격리 이송(`Bay Q1[0]`, `ALARA_saved=0.72mSv`) + 195kg 과적 자동 `EMERGENCY_STOP` → `/api/reset` `NORMAL` 복구 PASS.
+      - Suite 2 (Isaac Sim 5.1 + Nav2 Nova Carter + `nuclear_manager` 실시간 통합): 웹 대시보드(`/api/patrol`) 출동 → 주행 중 속도제한 자동 전환(`0.45→1.10 m/s`) → 대시보드 `/api/estop` 클릭 시 관제·순찰로봇 동시 정지(`ESTOP`) → `/api/reset` 동시 해제(`IDLE`) → 재출동 `Q1` 완주(`5.8s`, `PATROL_SUCCEEDED`) PASS.
