@@ -2,9 +2,9 @@
 
 실행 (GPU PC A / 데스크탑 — 다른 팀원 씬 없이 완전 독립 실행):
     cd ~/rokey_project_b1_pjt3
-    isaac_python nuclear_poc/poc3_kuka2_overpack_seal.py
+    isaac_python src/nuclear_arm_control/scripts/poc3_kuka2_overpack_seal.py
     # 최대 하중 180kg 스트레스 테스트 시:
-    isaac_python nuclear_poc/poc3_kuka2_overpack_seal.py --mass 180
+    isaac_python src/nuclear_arm_control/scripts/poc3_kuka2_overpack_seal.py --mass 180
 
 검증 항목:
 1. 공식 내장 KUKA KR210 L150 로드, 관절/링크명 자동 탐지 및 플랜지 축 자동 보정
@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src" / "nuclear_arm_control"))
 sys.path.insert(0, str(ROOT / "src" / "nuclear_manager"))
 

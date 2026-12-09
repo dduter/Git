@@ -8,7 +8,7 @@
   - `dls_ik.py`: PhysX 실시간 Jacobian 기반 DLS(Damped Least Squares) 카테시안 속도 IK + 플랜지 접근 축 자동 감지(`+X`/`+Z`)
   - `overpack_planner.py`: `config/drum_specs.yaml` 기반 19-웨이포인트 무충격 안착(`0.05 m/s`, 낙하 `0 mm`) + `5 kg` 뚜껑 밀봉 궤적 플래너, `>180 kg` 과적 및 ISO 10218 도크 인터록 사전 검증, `40 mm` 반경 여유 감시
 - **GPU PC 독립 셀 검증 스크립트 신규 작성**:
-  - `nuclear_poc/poc3_kuka2_overpack_seal.py`: 다른 팀원 씬 없이 `KUKA KR210 #2` + `150~180kg` 200L 드럼 + 속 빈 12면 `320L` 오버팩 + `5kg` 뚜껑을 띄워 상단 림 클램프(`FixedJoint`) 파지 → 무충격 삽입 → 뚜껑 밀봉 전 과정을 실행하고 `logs/system_debug.log` 및 `logs/collision_error.jsonl` 자동 저장
+  - `src/nuclear_arm_control/scripts/poc3_kuka2_overpack_seal.py`: 다른 팀원 씬 없이 `KUKA KR210 #2` + `150~180kg` 200L 드럼 + 속 빈 12면 `320L` 오버팩 + `5kg` 뚜껑을 띄워 상단 림 클램프(`FixedJoint`) 파지 → 무충격 삽입 → 뚜껑 밀봉 전 과정을 실행하고 `logs/system_debug.log` 및 `logs/collision_error.jsonl` 자동 저장
 
 ## 2. GPU PC에서 바로 테스트할 항목
 ```bash
@@ -19,10 +19,10 @@ git pull origin yongsoo
 ### 최우선 테스트: PoC 3 — `KUKA KR210 #2` 320L 오버팩 무충격 안착 + 뚜껑 밀봉
 ```bash
 # 1차 기본 하중 (150kg) 테스트
-isaac_python nuclear_poc/poc3_kuka2_overpack_seal.py
+isaac_python src/nuclear_arm_control/scripts/poc3_kuka2_overpack_seal.py
 
 # 2차 최대 하중 (180kg) 스트레스 테스트
-isaac_python nuclear_poc/poc3_kuka2_overpack_seal.py --mass 180
+isaac_python src/nuclear_arm_control/scripts/poc3_kuka2_overpack_seal.py --mass 180
 ```
 - **정상 판정 기준**:
   1. 시작 시 터미널과 `logs/system_debug.log`에 `KUKA KR210`의 `DOFs`, `bodies`, `detected_axis`가 정상 출력됨
