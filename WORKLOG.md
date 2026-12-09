@@ -137,3 +137,4 @@
 - **Verification & Review**:
   - `colcon build --packages-select nuclear_fleet_nav` 성공, `pytest src/nuclear_fleet_nav/test/test_patrol_and_map.py` `4 passed`.
   - GPU PC 실주행(`poc4_patrol_nav2_sim.py` + `patrol_nav2.launch.py use_rviz:=true` + `mock_patrol_events.py`): `Q1 → Q2` 장애물 회피 주행 중 `YIELD_SAME_LANE:QUARANTINE`(대기 후 자동 재출발) → `FALLEN_DRUM` 수신 → `1.5s` 베이 관측 → `DOSE_SPIKE (1.80 mSv/h)` 발동 → **`Patrol SUCCEEDED in 47.4s (alerts=2)`** 확인 (GPU 부하 17%, VRAM 3.55 GB).
+  - **2026-12-09 22:33 (`--block-clean-lane` 완전 차단 우회 E2E PASS)**: `poc4_patrol_nav2_sim.py --headless --block-clean-lane --no-obstacles` (`ROS_DOMAIN_ID=59`, 23.2 FPS)에서 `C → B → A(바리케이드 차단) → Q2` 실행 → `CROSS_AISLE → C → B` 도달 후 `A` 차단 감지(`[LANE_BLOCKED] zone=A` 발행 + `logs/collision_error.jsonl` `PATH_BLOCKED` 기록) → `Detour recovery`로 동측 횡단통로 우회 후 `Q2` 도달 → **`Patrol SUCCEEDED in 308.4s (alerts=1)`** 통과.
