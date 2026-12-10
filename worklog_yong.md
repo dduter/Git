@@ -299,3 +299,51 @@
   5. **Nav2 실연동 시 RViz2 `global costmap: no map received` 발생 (`16:36`~`16:59`, `570b454`)**:
      - 원인: `map_server`(`/nova_carter/map`), `amcl`, `planner_server`, `global_costmap`은 모두 `active`였고 `/nova_carter/tf`·`/nova_carter/scan`도 발행 중이었으나, `Nova_Carter_ROS.usd` 자체에 `/clock` 퍼블리셔가 없어 `/clock`이 `Publisher count: 0` 상태였음. 이로 인해 `use_sim_time:=true` 환경에서 `global_costmap`의 `update_frequency`/`publish_frequency` 타이머가 실행되지 않아 `/nova_carter/global_costmap/costmap`이 발행되지 않음.
      - 해결: `src/nuclear_fleet_nav/scripts/poc4_patrol_nav2_sim.py`에 `setup_sim_clock_graph("/World/ROS2_SimClock")` (`isaacsim.ros2.bridge.ROS2PublishClock` → `/clock`)를 명시 추가하여 해결 (`570b454` 푸시). *(팀원 1 최종 통합 씬에서도 `/clock` 퍼블리셔 포함 여부 필수 확인)*
+
+---
+
+## 2026-12-10 18:20 ~ 22:35 — 제염실 모듈화·ROS 2 브리지 · 2-PC 폐쇄망 순찰 안정화 · 미채택 실험 정리
+
+### 1. 타임라인별 작업 이력
+| 시각 / 단계 | 커밋 해시 | 핵심 산출물 및 변경 요약 |
+|---|---|---|
+| **18:25 (규칙 정립)** | `20abef6` | 프로젝트 전용 Isaac Sim 에셋(`*.usd`, 씬 빌더)을 루트 내 `isaacpjt/`로 일괄 관리하는 3-PC 규칙 수립 (`handoff_yong.md`) |
+| **18:57 (제염 1~4단계)** | `115ddf6` | `config/facility_zones.yaml` `cells.decon_booth` 좌표 확정(`[-6.6,-5.4,-3.6,-1.8]`, 중심 `[-5.1,-3.6,0.0]`) + `facility_safety.py` HMI 단일소스 동기화; `isaacpjt/decon_booth/decon_booth_builder.py` · `export_decon_booth_usd.py`(렌더링 안전 `cone` 기본, `PhysicsScene` 미포함 익스포터); `decon_ros_bridge.py` · `decon_node.py` · `poc6_decon_arm_sim.py --ros2 --facility-pose` 실시간 브리지 및 전 활성 단계 E-Stop 보강 (`pytest 42 passed`, `ROS_DOMAIN_ID=59` 제염 E2E PASS) |
+| **19:17 ~ 20:03 (V2X·RPP 실험 → 원복)** | `a3effa3` → `a77dd72` | V2V/V2I 가상 장애물(`PointCloud2`) 주입 + `RegulatedPurePursuitController (RPP)` 교체 실험 후 2-PC 실주행에서 장애물 앞 정지·FPS 저하(`40~50대`) 확인 → `git revert a3effa3`로 검증된 `RotationShim + DWB` 원복 |
+| **20:22 (순찰 정밀 안정화)** | `830267e` | `nav2_patrol.yaml` · `patrol_planner.py` · `patrol_nav2.launch.py` 최소 정밀 튜닝: `0.46 m` LiDAR 자기 차체 필터, `0.45 m/s` 탐지 최적 순찰 속도, 베이 헛회전 제거, `SmacPlanner2D tolerance: 0.85 m`, `collision_monitor` 범퍼 기준 정밀화 (`pytest 42 passed`, FPS 영향 `0%`) |
+
+### 2. 주요 시행착오 & 트러블슈팅
+1. **순찰로봇 자기 차체 장애물 인식 & 지나온 경로 긴 하늘색/빨간색 잔상**
+   - **근본 원인**: 실시간 `/nova_carter/scan` 프로빙 결과, 전방 2D LiDAR(`-180°~+179.9°`)의 후방 `±167.4°` · 거리 `0.400~0.408 m`에 매 프레임 20개 포인트가 `Nova Carter` 후방 차체/기둥에 맞아 반사됨. 기존 `obstacle_min_range: 0.25 m`가 이를 장애물로 통과시켜 주행 궤적 뒤편에 잔상이 누적됨.
+   - **해결**: `local_costmap` · `global_costmap`의 `obstacle_min_range` / `raytrace_min_range`를 `0.46 m`로 상향하고 `footprint_clearing_enabled: True` 활성화 (`830267e`).
+   - **검증**: `local_costmap` 로봇 중심 `9×9` 셀 `min=0, max=0, lethal=0` 확인.
+2. **베이 앞 불필요한 제자리 회전("앞으로 조금 가다가 갑자기 돌다가 전진")**
+   - **근본 원인**: `patrol_planner.py`가 각 저장고 베이(`A/B/C/Q1/Q2`) 도착 목표 각도를 벽 쪽(`±90°`)으로 고정 + `bay_dwell_sec: 1.5s` + `yaw_goal_tolerance: 0.45` · `RotateToGoal`이 결합돼 베이마다 90° 회전 → 1.5초 정지 → 90° 복귀를 반복함.
+   - **해결**: `patrol_planner.py` 베이 목표 `yaw_rad`를 통로 진행 방향(`CLEAN: π`, `QUARANTINE: 0.0`)으로 정렬, `bay_dwell_sec` 기본값 `0.0`, `yaw_goal_tolerance: 3.14`, `rotate_to_goal_heading: False`, `angular_dist_threshold: 1.40`(80° 이상 급코너에서만 제자리 회전), `RotateToGoal` 제거 (`830267e`).
+3. **장애물 멀리서 멈춤 & 급가속(`1.10 m/s`)**
+   - **근본 원인**: `collision_monitor`의 `FootprintApproach`(`0.6s`)가 장애물 우회 전 과민 정지를 유발했고, `max_vel_x: 1.10 m/s` · `acc_lim_x: 1.8 m/s²`가 실내 순찰·비전 탐지 대비 과속이었음.
+   - **해결**: `FootprintApproach` 비활성화, `PolygonStop`(`0.38~0.52 m`) · `PolygonSlowdown`(`0.52~0.90 m, 65%`) 범퍼 기준 정밀화, `SmacPlanner2D tolerance: 0.25 → 0.85 m`(체크포인트 장애물 옆 자동 통과), 순찰 속도 `0.45 m/s` · 가속 `0.55 m/s²`로 조정 (`830267e`).
+4. **제염 노드(`decon_node.py`) E-Stop 누락 단계 보완**
+   - **근본 원인**: 기존 `_on_estop`이 `CHEM_SPRAY`/`RINSE_SPRAY`/`AIR_DRY` 3단계만 중단하고 `LOADING`/`VERIFY`/`SPOT_RESPRAY`/`UNLOADING` 중 비상정지를 누락함.
+   - **해결**: 공용 `DeconRosBridge`(`decon_ros_bridge.py`)에서 7개 전 활성 단계(`ACTIVE_DECON_STAGES`) 즉시 중단 + 밸브/셔터 차단 + 중복 시작 방지 구현 (`115ddf6`, `ROS_DOMAIN_ID=59` E2E PASS).
+
+### 3. 기술 전환 및 최적화 사례
+| 영역 | Before | After | 정량 효과 |
+|---|---|---|---|
+| **제염 부스 렌더링 기본값** | `poc6` 단독 스크립트, `--spray-mode fluid` 기본(GPU 유체 상시 연산) | `isaacpjt/decon_booth/` 모듈화 + `--spray-mode cone` 기본(`fluid`/`particles` 선택·자동 폴백) | 팀 씬 통합 시 GPU 유체 부하 `0%`, `PhysicsScene` 중복 원천 차단 |
+| **제염 ↔ 관제 연동** | `poc6`(ROS 없음) / `decon_node`(Isaac Sim 없음) 이원화 | `DeconRosBridge` 단일 통합 (`poc6 --ros2 --facility-pose`) | HMI·관제 `/decon_arm/start_decon`으로 실제 3D `UR10` 실시간 제어 |
+| **순찰 속도 · 탐지 해상도** | `1.10 m/s`, `acc 1.8 m/s²`, 베이마다 ±90° 회전·1.5s 정지 | `0.45 m/s`, `acc 0.55 m/s²`, 통로 방향 연속 순찰 (`0.46 m` 자기 차체 필터) | LiDAR `15 Hz` 기준 `3 cm`/스캔, YOLO `5 Hz` 기준 `9 cm`/프레임, 헛회전·잔상 `0건`, FPS 추가 부하 `0%` |
+| **2-PC 폐쇄망 분산 시뮬레이션** | GPU PC 단독 전부 실행 + 매 수정마다 `git push/pull/build` | GPU PC = Isaac Sim 전담 / 노트북 = Nav2·관제·RViz2 분산 (`10.10.0.5 ↔ 10.10.0.2`) | `/clock` `88.8 Hz` · `/odom` `89.1 Hz` · `/scan` `15.0 Hz`, 통합 `30 FPS+` 목표 기반 확보 |
+
+### 4. 시도했으나 미채택 · 롤백한 접근 (Tried & Discarded)
+| 시도 내용 | 미채택 / 롤백 사유 | 대안 / 현재 상태 |
+|---|---|---|
+| **`RegulatedPurePursuitController (RPP)` 교체** | `rotate_to_heading`의 `odom` 폐루프 계산(`1.6 × 0.05s = 0.08 rad/s`)이 바퀴 정지 마찰력 미만이라 `(0.0, -0.08)` 데드락 발생, `use_collision_detection`이 장애물 앞에서 `CollisionAhead` → BT `Spin` 복구 유발 | 검증된 `RotationShim + DWB` 원복 후 최소 튜닝 (`a77dd72` → `830267e`) |
+| **V2V/V2I 가상 장애물(`PointCloud2`) 상시 주입 + Costmap 발행 2배 상향 (`a3effa3`)** | `map`-frame `PointCloud2` `clearing: True`로 `Sensor origin out of map bounds` 경고 발생 + Costmap `10/2 Hz` 발행으로 FPS가 `40~50`대로 하락 | `git revert a3effa3` (`a77dd72`) — 기존 `2D LiDAR 15 Hz` + `patrol_planner` 지게차 양보(`YIELD_AISLE_LOCK`) 유지 |
+| **풀 Visual SLAM 도입 검토** | 단색 콘크리트 차폐벽 특징점 부족(드리프트) + 1 Gbps LAN 비압축 영상 포화 우려 | `정적 2D 지도 + AMCL + 2D LiDAR 15 Hz` 유지 |
+| **컨베이어 벨트 다중 물리 롤러(`RevoluteJoint`) 검토** | 180 kg 드럼 다점 접촉 연산으로 FPS 저하 및 떨림·전도 위험 | Isaac Sim `Surface Velocity` 또는 키네마틱 + 텍스처 UV 스크롤 방식 확정 |
+
+### 5. 핵심 성과 지표 요약 (발표 · 포트폴리오용)
+- **자동화 테스트**: `nuclear_manager` + `nuclear_fleet_nav` + `nuclear_decon_arm` 전체 **`42 / 42 PASS`** (`1 skipped` — PIL 폴백) + `ROS_DOMAIN_ID=59` 제염·순찰 E2E PASS.
+- **성능 및 통합 30 FPS+ 전략**: 2-PC 폐쇄망 분산 + 10종 센서 프루닝(`/clock` `88.8 Hz`, `2D LiDAR` `15.0 Hz`) + 제염 `cone` 경량 기본값(`fluid`/`particles` GPU 실검증 `34.2~57.7 FPS`).
+- **설계 의사결정 완성도**: 단순 기능 구현을 넘어 실측 기반 트러블슈팅(`0.408 m` LiDAR 자기 차체 반사 규명, `RPP` `0.08 rad/s` 마찰 데드락 규명 후 `DWB` 회귀)과 팀 씬 통합 모듈화(`isaacpjt/decon_booth/`, `carter_usd_setup.py`) 완료.
