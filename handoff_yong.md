@@ -1,16 +1,18 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
 - **마지막 작업 PC**: 개인 PC (노트북 / Ubuntu 24.04 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-10 10:59
+- **마지막 갱신**: 2026-12-10 13:38
 - **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`)
-- **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 로봇팔 (`nuclear_decon_arm`)
+- **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 `UR10` (`nuclear_decon_arm`)
   - *(타 파트 아카이빙 완료: `Forklift B`·`nuclear_arm_control` → 개인 레포 `dduter/Git` 백업 후 팀 브랜치 제거)*
 
 ## 1. 완료 및 검증된 상태 (100% PASS)
-- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **38 / 38 PASS** (`colcon build` 전 패키지 통과)
-- **격리 제염실 2탱크 습식 제염 (`nuclear_decon_arm`)**:
-  - `decon_engine.py`: 200L 드럼 32셀 3D 노즐 Ray/Cone 커버리지 물리 엔진(4단 스텝 래스터, `≤ 4.0 Bq/cm²` 판정, 고착성 오염 시 `DECON_FAIL_OVERPACK` 분기), `decon_node.py` ROS 2 노드(E-Stop 즉시 밸브 차단)
-  - `scripts/poc6_decon_arm_sim.py`: GPU PC에서 퀄리티·FPS 비교용 3모드 스위치(`--spray-mode fluid | particles | cone`) + 32개 오염 패치 실시간 제거 시각화 완비 (GPU PC에서 실행·FPS 비교 예정)
+- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **41 / 41 PASS** (`colcon build` 3개 패키지 통과)
+- **격리 제염실 `UR10` 6축 2탱크 습식 제염 (`nuclear_decon_arm`)**:
+  - `decon_engine.py`: 36셀(측면 32 + 상단 뚜껑 4셀 45° 분사) 3D 커버리지 엔진, 롤러 턴테이블 `LOADING`→분사→`VERIFY`→지능형 `SPOT_RESPRAY`→90° `UNLOADING`, LRS 배수 인터록(`80%/90%`)·에어락 셔터
+  - `scripts/poc6_decon_arm_sim.py`: Isaac Sim 5.1 공식 내장 `UR10` 6축 IK + 유리 셔터 + 3모드 스위치(`--spray-mode fluid|particles|cone`, `--scenario loose|spot|fixed`) + 36개 오염 패치 실시간 제거 시각화
+- **5로봇 통합 관제·자동 후속배차·역압 인터록 (`nuclear_manager`)**:
+  - 3갈래 입고 분기(`PASS`/`DECON_REQUIRED`/`FAIL`), 제염 완료 자동 후속배차(`DECON_PASS`→청정 / `DECON_FAIL_OVERPACK`→320L, 중복 차단), 역압 반입 대기(`backpressure_hold`), 자동 차폐문 명령(`/facility/gate/cmd`), 드럼 기울기(`>10°`) 인터록, YAML 동적 레이아웃 기반 신규 구도 HMI 평면도 완료 *(※ `facility_zones.yaml` 좌표만 최종 22m×16m USD 확정 시 교체하면 2D 지도·HMI·순찰 일괄 전환)*
 - **방사성폐기물 인수·저장시설 제어시스템 HMI 고도화 (`nuclear_manager`)**:
   - NUREG-0700 2×3(50:50) 고정 레이아웃, 4단계 RBAC(팀원 5인 `총괄 제어자`, `20001 김안전` 안전관리자, `30001 박운전` 운전원, `40001 최감시` 열람전용), `비상정지 해제` 2인 교차 승인(`approver_id` 감사 기록), `시연·시험 도구` 실운전 분리
   - `다크 모드`/`라이트 모드`/`고대비 모드`(Okabe-Ito 색각보조), 이모지 0건, 내장 `기능 안내` 모달, 시설 평면도 내비게이션형 로봇 시야각(FOV) 콘(`robots.yaws_rad` 실연동), 카메라 3단계 화질 선택(`low`/`medium`/`high`)

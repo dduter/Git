@@ -168,8 +168,10 @@ class FacilitySafetyEngine:
         self._last_zone_dose_t: Dict[str, float] = {}
         self.blocked_lanes: Set[str] = set()
 
-        # Duplicate drum ID idempotency guard
+        # Duplicate drum ID idempotency guard & decon post-dispatch tracking
         self.processed_drum_ids: Set[str] = set()
+        self._decon_active_drums: Dict[str, Dict] = {}
+        self._decon_dispatched_ids: Set[str] = set()
 
         # Live robot telemetry & heartbeat tracking
         self.robot_positions_xy: Dict[str, Tuple[float, float]] = {}
@@ -193,10 +195,30 @@ class FacilitySafetyEngine:
         }
         self.conveyor_weight_kg: float = 0.0
         self.conveyor_dose_msvh: float = 0.0
+        self.conveyor_surface_bq_cm2: float = 0.0
+        self.conveyor_drum_tilt_deg: float = 0.0
+        self.drum_tilt_limit_deg: float = float(
+            drum_specs.get("safety_rules", {}).get("conveyor_drum_tilt_interlock_deg", 10.0)
+        )
+        self.decon_status: Dict = {
+            "stage": "IDLE",
+            "drum_id": "",
+            "max_bq_cm2": 0.0,
+            "coverage_pct": 0.0,
+            "sump_level_pct": 0.0,
+            "lrs_pump_active": False,
+            "sump_interlock_active": False,
+            "tank1_chem_valve_open": False,
+            "tank2_rinse_valve_open": False,
+            "north_shutter_open": False,
+            "east_shutter_open": False,
+            "verdict": "IDLE",
+        }
 
-        # Active multi-robot pipeline status
+        # Active 5-robot pipeline status
         self.pipeline_jobs: Dict[str, Dict] = {
             "kuka_sorter": {"state": "IDLE", "drum_id": "", "detail": "인수검사 대기"},
+            "decon_arm": {"state": "IDLE", "drum_id": "", "detail": "제염 대기"},
             "kuka_overpack": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
             "forklift_b": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
             "nova_carter": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
@@ -510,6 +532,151 @@ class FacilitySafetyEngine:
     def update_conveyor_dose(self, dose_msvh: float) -> None:
         self.conveyor_dose_msvh = max(0.0, float(dose_msvh))
 
+    def update_conveyor_surface_bq(self, surface_bq_cm2: float) -> None:
+        self.conveyor_surface_bq_cm2 = max(0.0, float(surface_bq_cm2))
+
+    def update_conveyor_drum_tilt(self, tilt_deg: float, now_sec: Optional[float] = None) -> bool:
+        """Monitor /sim/conveyor/drum_tilt_deg; >10 deg triggers conveyor halt + intake interlock."""
+        self.conveyor_drum_tilt_deg = abs(float(tilt_deg))
+        if self.conveyor_drum_tilt_deg > self.drum_tilt_limit_deg:
+            self.validator.intake_interlock_active = True
+            self.record_alert(
+                "CONVEYOR_TILT",
+                "DRUM_TIPPED",
+                "HIGH",
+                "FACILITY",
+                f"Conveyor drum tilt {self.conveyor_drum_tilt_deg:.1f} deg (> {self.drum_tilt_limit_deg:.1f} deg) -> intake halted",
+                now_sec=now_sec,
+            )
+            self._recompute_safety_state()
+            return True
+        return False
+
+    def register_decon_drum(self, drum_id: str, meta: dict) -> None:
+        if drum_id:
+            self._decon_active_drums[drum_id] = dict(meta)
+
+    def update_decon_status(self, payload: dict, now_sec: Optional[float] = None) -> Optional[Tuple[str, Dict]]:
+        """Update decon telemetry & return (verdict, drum_meta) ONCE when a cycle completes."""
+        self.decon_status.update(payload)
+        stage = str(payload.get("stage", "IDLE"))
+        did = str(payload.get("drum_id", ""))
+        max_bq = float(payload.get("max_bq_cm2", 0.0))
+        cov = float(payload.get("coverage_pct", 0.0))
+        sump_pct = float(payload.get("sump_level_pct", 0.0))
+        if stage in ("LOADING", "CHEM_SPRAY", "RINSE_SPRAY", "AIR_DRY", "VERIFY", "SPOT_RESPRAY", "UNLOADING"):
+            pstate = "RUNNING"
+        elif stage == "DECON_PASS":
+            pstate = "DONE"
+        elif stage == "DECON_FAIL_OVERPACK":
+            pstate = "INTERLOCK_WAIT"
+        elif stage == "ABORTED":
+            pstate = "ESTOP_CANCELED"
+        else:
+            pstate = "IDLE"
+        self.pipeline_jobs["decon_arm"] = {
+            "state": pstate,
+            "drum_id": did,
+            "detail": f"{stage} · 최대 {max_bq:.1f} Bq/cm² · 커버 {cov:.0f}% · 배수 {sump_pct:.0f}%",
+        }
+        if payload.get("sump_interlock_active"):
+            self.record_alert(
+                "DECON_BOOTH",
+                "SUMP_HIGH_LEVEL",
+                "HIGH",
+                "DECON_BOOTH",
+                f"Decon sump level {sump_pct:.1f}% >= 90% -> new decon cycles blocked until LRS drain",
+                now_sec=now_sec,
+            )
+
+        # Idempotent post-decon downstream auto-dispatch trigger
+        verdict = str(payload.get("verdict", stage))
+        if did and verdict in ("DECON_PASS", "DECON_FAIL_OVERPACK") and did not in self._decon_dispatched_ids:
+            self._decon_dispatched_ids.add(did)
+            meta = self._decon_active_drums.pop(did, None) or {
+                "drum_id": did,
+                "label_grade": "B",
+                "measured_weight_kg": 150.0,
+                "measured_dose_msvh": 0.35,
+                "apriltag_id": 20,
+            }
+            meta["post_decon_max_bq_cm2"] = max_bq
+            if verdict == "DECON_PASS":
+                self.record_alert(
+                    "DECON_BOOTH",
+                    "DECON_COMPLETED_PASS",
+                    "INFO",
+                    "DECON_BOOTH",
+                    f"{did} 제염 합격 ({max_bq:.2f} Bq/cm²) — 출하 도크에서 청정 저장고 자동 배차",
+                    now_sec=now_sec,
+                )
+            else:
+                self.record_alert(
+                    "DECON_BOOTH",
+                    "DECON_FAILED_OVERPACK",
+                    "MEDIUM",
+                    "DECON_BOOTH",
+                    f"{did} 제염 불합격 ({max_bq:.2f} Bq/cm²) — 로봇팔 #2 320L 오버팩 자동 인계",
+                    now_sec=now_sec,
+                )
+            return verdict, meta
+        return None
+
+    def compute_backpressure_hold(self) -> Tuple[bool, str]:
+        """Pause upstream intake spawner while decon booth or overpack cell is occupied (anti-bottleneck safety)."""
+        decon_state = self.pipeline_jobs.get("decon_arm", {}).get("state", "IDLE")
+        overpack_state = self.pipeline_jobs.get("kuka_overpack", {}).get("state", "IDLE")
+        reasons: List[str] = []
+        if decon_state in ("DISPATCHED", "RUNNING"):
+            reasons.append("밀폐 제염부스 가동 중")
+        if self.decon_status.get("sump_interlock_active"):
+            reasons.append("제염 배수조 수위 상한(≥90%)")
+        if overpack_state in ("DISPATCHED", "RUNNING"):
+            reasons.append("320L 재포장 셀 작업 중")
+        if reasons:
+            return True, " · ".join(reasons)
+        return False, ""
+
+    def build_facility_layout_spec(self) -> Dict:
+        """Export YAML-driven facility geometry so future 22m x 16m scene updates sync the HMI automatically."""
+        bounds = self.facility_zones.get("building", {})
+        x_min = float(bounds.get("x_min_m", -7.5))
+        x_max = float(bounds.get("x_max_m", 11.0))
+        y_min = float(bounds.get("y_min_m", -6.5))
+        y_max = float(bounds.get("y_max_m", 6.5))
+        custom = self.facility_zones.get("layout_v2", {})
+        return {
+            "x_min": float(custom.get("x_min", x_min)),
+            "x_max": float(custom.get("x_max", x_max)),
+            "y_min": float(custom.get("y_min", y_min)),
+            "y_max": float(custom.get("y_max", y_max)),
+            "central_wall_x": float(custom.get("central_wall_x", 0.0)),
+            "shielding_wall_y": float(custom.get("shielding_wall_y", -0.3)),
+            "keepout_x": float(custom.get("keepout_x", 0.35)),
+            "central_gate_y": float(custom.get("central_gate_y", 2.2)),
+            "isolation_gate_x": float(custom.get("isolation_gate_x", 5.8)),
+            "decon_booth_rect": list(custom.get("decon_booth_rect", [-6.6, -5.4, -3.6, -1.8])),
+            "overpack_cell_rect": list(custom.get("overpack_cell_rect", [-3.0, -5.4, -0.5, -1.8])),
+        }
+
+    def compute_automated_gate_commands(self) -> Dict[str, str]:
+        """Compute deterministic automated sliding shielding gate states (CLOSED on E-Stop)."""
+        if self.estop_latched:
+            return {
+                "central_rpm_gate": "CLOSED",
+                "isolation_gate": "CLOSED",
+                "decon_north_shutter": "CLOSED",
+                "decon_east_shutter": "CLOSED",
+            }
+        clean_held = bool(self.guard._gate_locks.get("clean_gate"))
+        iso_held = bool(self.guard._gate_locks.get("quarantine_gate"))
+        return {
+            "central_rpm_gate": "OPEN" if clean_held else "CLOSED",
+            "isolation_gate": "OPEN" if iso_held else "CLOSED",
+            "decon_north_shutter": "OPEN" if self.decon_status.get("north_shutter_open") else "CLOSED",
+            "decon_east_shutter": "OPEN" if self.decon_status.get("east_shutter_open") else "CLOSED",
+        }
+
     def update_zone_dose(self, zone_id: str, dose_msvh: float, now_sec: float) -> None:
         """Integrate ambient dose rate into per-zone cumulative mSv."""
         z = zone_id.upper()
@@ -723,7 +890,14 @@ class FacilitySafetyEngine:
             "conveyor": {
                 "weight_kg": round(self.conveyor_weight_kg, 2),
                 "dose_msvh": round(self.conveyor_dose_msvh, 4),
+                "surface_bq_cm2": round(self.conveyor_surface_bq_cm2, 2),
+                "drum_tilt_deg": round(self.conveyor_drum_tilt_deg, 1),
             },
+            "decon_booth": dict(self.decon_status),
+            "automated_gates": self.compute_automated_gate_commands(),
+            "backpressure_hold": self.compute_backpressure_hold()[0],
+            "backpressure_reason": self.compute_backpressure_hold()[1],
+            "facility_layout": self.build_facility_layout_spec(),
             "stats": {
                 "processed": self.total_drums_processed,
                 "pass": self.total_pass,

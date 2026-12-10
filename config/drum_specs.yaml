@@ -129,10 +129,22 @@ safety_rules:
   overpack_descent_speed_mps: 0.05              # Zero-drop slow floor contact before release
   overpack_drop_height_mm: 0.0                  # Strict zero-drop rule
   overpack_lid_seal_required: true              # KUKA #2 seals 320L lid before Forklift pickup
+  overpack_auto_supply_mode: "1_for_1_tunnel"   # South-wall OverpackDispenserTunnel vertical auto-replenishment
+  conveyor_max_speed_mps: 0.25                  # Low-speed soft start/stop + carrier tray & side guide rails (anti-tipping)
+  conveyor_drum_tilt_interlock_deg: 10.0        # >10 deg drum tilt triggers conveyor halt + intake interlock
+
+decon_booth:
+  surface_limit_bq_cm2: 4.0                     # KORAD beta/gamma removable surface contamination acceptance limit
+  drain_sump_capacity_l: 40.0                   # Isolated drain sump tank volume (L)
+  lrs_pump_start_pct: 80.0                      # Auto-transfer effluent to Liquid Radwaste System (LRS)
+  lrs_pump_stop_pct: 30.0                       # Hysteresis pump stop level
+  sump_interlock_pct: 90.0                      # Block new decon cycles above 90% sump level
+  airlock_shutter_interlock: true               # Prohibit opening North & East shutters simultaneously or during spray
 
 vision_classes:
   yolo_defect_classes:
     - "drum_normal"
+    - "drum_contaminated"         # Intact shell + removable exterior surface contamination (>4.0 Bq/cm^2) -> Decon Booth
     - "drum_dented_corroded"
     - "drum_leaking"              # Exterior stain/leak on incoming drum at inspection station
     - "drum_label_damaged"

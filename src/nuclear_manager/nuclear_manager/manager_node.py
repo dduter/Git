@@ -162,6 +162,8 @@ class NuclearManagerNode(Node):
         self.state_pub = self.create_publisher(FacilityState, "/manager/facility_state", 10)
         self.status_json_pub = self.create_publisher(String, "/manager/status_json", 10)
         self.patrol_estop_pub = self.create_publisher(Bool, "/nova_carter/estop", 10)
+        self.gate_cmd_pub = self.create_publisher(String, "/facility/gate/cmd", 10)
+        self._last_gate_cmd_json: str = ""
 
         # --- Services ---
         self.eval_srv = self.create_service(
@@ -180,9 +182,12 @@ class NuclearManagerNode(Node):
             Trigger, "/manager/dispatch_patrol", self._on_dispatch_patrol_srv, callback_group=self.cb_group
         )
 
-        # --- Service Client to Patrol Reset ---
+        # --- Service Clients (Patrol Reset & Decon Booth Trigger) ---
         self.patrol_reset_client = self.create_client(
             Trigger, "/nova_carter/reset_estop", callback_group=self.cb_group
+        )
+        self.decon_start_client = self.create_client(
+            Trigger, "/decon_arm/start_decon", callback_group=self.cb_group
         )
 
         # --- Action Clients (Central Multi-Robot Orchestrator) ---
@@ -209,6 +214,15 @@ class NuclearManagerNode(Node):
         )
         self.create_subscription(
             DoseReading, "/sim/conveyor/dose_msvh", self._on_conveyor_dose, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            Float32, "/sim/conveyor/surface_bq_cm2", self._on_conveyor_surface_bq, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            Float32, "/sim/conveyor/drum_tilt_deg", self._on_conveyor_drum_tilt, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            String, "/decon_arm/status_json", self._on_decon_status, 10, callback_group=self.cb_group
         )
         self.create_subscription(
             DoseReading, "/sim/patrol/dose_msvh", self._on_patrol_dose, 10, callback_group=self.cb_group
@@ -587,13 +601,14 @@ class NuclearManagerNode(Node):
             seq = self._mock_drum_seq
 
         presets = {
-            "PASS_A": (f"DEMO_A_{seq:03d}", "drum_normal", "A", 160.0, 1.2, 10),
-            "PASS_B": (f"DEMO_B_{seq:03d}", "drum_normal", "B", 145.0, 0.25, 20),
-            "RECLASS": (f"DEMO_RC_{seq:03d}", "drum_normal", "B", 150.0, 1.35, 11),
-            "FAIL_LEAK": (f"DEMO_Q_{seq:03d}", "drum_leaking", "A", 155.0, 1.6, 12),
-            "OVERLOAD": (f"DEMO_OV_{seq:03d}", "drum_normal", "B", 195.0, 0.3, 21),
+            "PASS_A": (f"DEMO_A_{seq:03d}", "drum_normal", "A", 160.0, 1.2, 10, 0.2),
+            "PASS_B": (f"DEMO_B_{seq:03d}", "drum_normal", "B", 145.0, 0.25, 20, 0.1),
+            "RECLASS": (f"DEMO_RC_{seq:03d}", "drum_normal", "B", 150.0, 1.35, 11, 0.2),
+            "DECON_CONTAM": (f"DEMO_DC_{seq:03d}", "drum_contaminated", "B", 150.0, 0.35, 22, 18.5),
+            "FAIL_LEAK": (f"DEMO_Q_{seq:03d}", "drum_leaking", "A", 155.0, 1.6, 12, 22.0),
+            "OVERLOAD": (f"DEMO_OV_{seq:03d}", "drum_normal", "B", 195.0, 0.3, 21, 0.1),
         }
-        drum_id, defect, label, weight, dose, tag = presets.get(preset, presets["PASS_A"])
+        drum_id, defect, label, weight, dose, tag, surf_bq = presets.get(preset, presets["PASS_A"])
         inp = InspectionInput(
             drum_id=drum_id,
             defect_class=defect,
@@ -601,6 +616,7 @@ class NuclearManagerNode(Node):
             measured_weight_kg=weight,
             measured_dose_msvh=dose,
             apriltag_id=tag,
+            surface_bq_cm2=surf_bq,
         )
         out, saved = self._evaluate_and_record(inp)
         if self.auto_orchestrate and out.result != "SAFETY_STOP":
@@ -733,22 +749,56 @@ class NuclearManagerNode(Node):
                 f"zone={out.target_zone} dispatch_forklift={out.dispatch_forklift_now}"
             )
 
-            # Stage 1: KUKA #1 Scan & Sort (with ISO 10218-2 dock interlock check for CLEAN pallet docks)
-            if out.target_lane == "CLEAN" and out.target_zone in ("A", "B", "C"):
-                dock_k1 = f"clean_pallet_dock_{out.target_zone}"
-                if not self._wait_for_dock_interlock(dock_k1, "kuka_sorter", out.drum_id):
-                    self._rollback_reservation(out, f"DOCK_INTERLOCK_TIMEOUT:{dock_k1}")
-                    continue
-
-            g1 = ScanAndSort.Goal()
-            g1.drum_id = out.drum_id
-            g1.scan_only = False
-            g1.target_lane = out.target_lane
-            g1.drum_pose_world = drum_pose
-            ok1, err1 = self._run_action_sync(self.kuka1_client, g1, "kuka_sorter", out.drum_id, f"Sort -> {out.target_lane}")
-            if not ok1 and err1 != "SERVER_OFFLINE":
-                self._rollback_reservation(out, f"KUKA1_FAILED:{err1}")
+            # Stage 0: Surface-contaminated intact drum -> Pop-up Diverter #2 to Enclosed Glass Decon Booth
+            # (KUKA #1 Clean Sorter NEVER touches contaminated drums!)
+            if out.result == "DECON_REQUIRED":
+                with self._state_lock:
+                    self.safety_engine.register_decon_drum(
+                        out.drum_id,
+                        {
+                            "drum_id": out.drum_id,
+                            "label_grade": inp.label_grade,
+                            "measured_weight_kg": inp.measured_weight_kg,
+                            "measured_dose_msvh": inp.measured_dose_msvh,
+                            "apriltag_id": inp.apriltag_id,
+                            "activity_bq_per_g": inp.activity_bq_per_g,
+                        },
+                    )
+                    self.safety_engine.set_pipeline_job("decon_arm", "DISPATCHED", out.drum_id, "밀폐 제염부스 투입 지령")
+                if self.decon_start_client.wait_for_service(timeout_sec=1.5):
+                    fut = self.decon_start_client.call_async(Trigger.Request())
+                    t0 = time.monotonic()
+                    while not fut.done() and time.monotonic() - t0 < 2.5:
+                        time.sleep(0.05)
+                    if fut.done() and fut.result() is not None:
+                        dr = fut.result()
+                        with self._state_lock:
+                            self.safety_engine.set_pipeline_job(
+                                "decon_arm", "RUNNING" if dr.success else "INTERLOCK_WAIT", out.drum_id, dr.message
+                            )
+                else:
+                    with self._state_lock:
+                        self.safety_engine.set_pipeline_job("decon_arm", "OFFLINE", out.drum_id, "제염 노드 미연결")
                 continue
+
+            # Stage 1: KUKA #1 Scan & Sort (skip when drum already exited Decon Booth East Exit Dock!)
+            skip_kuka1 = inp.defect_class in ("drum_decon_passed", "drum_decon_failed")
+            if not skip_kuka1:
+                if out.target_lane == "CLEAN" and out.target_zone in ("A", "B", "C"):
+                    dock_k1 = f"clean_pallet_dock_{out.target_zone}"
+                    if not self._wait_for_dock_interlock(dock_k1, "kuka_sorter", out.drum_id):
+                        self._rollback_reservation(out, f"DOCK_INTERLOCK_TIMEOUT:{dock_k1}")
+                        continue
+
+                g1 = ScanAndSort.Goal()
+                g1.drum_id = out.drum_id
+                g1.scan_only = False
+                g1.target_lane = out.target_lane
+                g1.drum_pose_world = drum_pose
+                ok1, err1 = self._run_action_sync(self.kuka1_client, g1, "kuka_sorter", out.drum_id, f"Sort -> {out.target_lane}")
+                if not ok1 and err1 != "SERVER_OFFLINE":
+                    self._rollback_reservation(out, f"KUKA1_FAILED:{err1}")
+                    continue
 
             # Stage 2: KUKA #2 Overpack (only on FAIL, with ISO 10218-2 overpack_pallet_dock interlock check)
             if out.result == "FAIL":
@@ -965,6 +1015,52 @@ class NuclearManagerNode(Node):
         with self._state_lock:
             self.safety_engine.update_conveyor_dose(float(msg.dose_rate_msvh))
 
+    def _on_conveyor_surface_bq(self, msg: Float32) -> None:
+        with self._state_lock:
+            self.safety_engine.update_conveyor_surface_bq(float(msg.data))
+
+    def _on_conveyor_drum_tilt(self, msg: Float32) -> None:
+        with self._state_lock:
+            tipped = self.safety_engine.update_conveyor_drum_tilt(float(msg.data))
+        if tipped:
+            self.capture_incident_snapshot(
+                "DRUM_TIPPED", "HIGH", "FACILITY", f"Conveyor drum tilt {msg.data:.1f} deg detected", "CONVEYOR_TILT"
+            )
+            self.get_logger().error(f"[CONVEYOR TILT INTERLOCK] Drum tilt {msg.data:.1f} deg exceeded limit")
+
+    def _on_decon_status(self, msg: String) -> None:
+        try:
+            payload = json.loads(msg.data)
+        except Exception:
+            return
+        with self._state_lock:
+            completion = self.safety_engine.update_decon_status(payload)
+        if completion is None or not self.auto_orchestrate:
+            return
+
+        verdict, meta = completion
+        did = str(meta.get("drum_id", ""))
+        post_bq = float(meta.get("post_decon_max_bq_cm2", 0.0))
+        # Build post-decon authoritative inspection input for automatic downstream dispatch
+        post_inp = InspectionInput(
+            drum_id=did,
+            defect_class="drum_normal" if verdict == "DECON_PASS" else "drum_decon_failed",
+            label_grade=str(meta.get("label_grade", "B")),
+            measured_weight_kg=float(meta.get("measured_weight_kg", 150.0)),
+            measured_dose_msvh=float(meta.get("measured_dose_msvh", 0.35)),
+            apriltag_id=meta.get("apriltag_id"),
+            activity_bq_per_g=meta.get("activity_bq_per_g"),
+            surface_bq_cm2=post_bq,
+        )
+        out, _ = self._evaluate_and_record(post_inp)
+        # Mark defect_class tag so orchestrator skips KUKA #1 and dispatches straight from Decon East Exit Dock
+        post_inp.defect_class = "drum_decon_passed" if verdict == "DECON_PASS" else "drum_decon_failed"
+        if out.result != "SAFETY_STOP":
+            self._drum_queue.put((post_inp, out, _xyz_to_pose([-3.2, -3.5, 0.5])))
+        self.get_logger().info(
+            f"[Post-Decon Auto-Dispatch] {did} ({verdict}) -> {out.result} ({out.target_lane}/{out.target_zone})"
+        )
+
     def _on_patrol_dose(self, msg: DoseReading) -> None:
         with self._state_lock:
             self.safety_engine.update_zone_dose(msg.target_id, float(msg.dose_rate_msvh), time.monotonic())
@@ -1001,8 +1097,9 @@ class NuclearManagerNode(Node):
                     msg.zone_cumulative_msv.append(float(self.safety_engine.zone_cumulative_msv.get(zone_id, 0.0)))
                 msg.human_dose_saved_msv = float(self.audit.total_human_dose_saved_msv)
                 msg.blocked_lanes = sorted(self.safety_engine.blocked_lanes)
+                bp_hold, _ = self.safety_engine.compute_backpressure_hold()
                 msg.intake_interlock_active = bool(
-                    self.validator.intake_interlock_active or self.safety_engine.estop_latched
+                    self.validator.intake_interlock_active or self.safety_engine.estop_latched or bp_hold
                 )
                 msg.active_gate_holder = self.safety_engine.get_active_gate_holder()
                 snapshot = self.safety_engine.build_dashboard_snapshot(self.audit.total_human_dose_saved_msv)
@@ -1013,6 +1110,10 @@ class NuclearManagerNode(Node):
                 )
             self.state_pub.publish(msg)
             self.status_json_pub.publish(String(data=json.dumps(snapshot, ensure_ascii=False)))
+            gate_cmd_json = json.dumps(snapshot.get("automated_gates", {}), ensure_ascii=False)
+            if gate_cmd_json != self._last_gate_cmd_json:
+                self._last_gate_cmd_json = gate_cmd_json
+                self.gate_cmd_pub.publish(String(data=gate_cmd_json))
             time.sleep(1.0)
 
 

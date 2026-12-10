@@ -28,12 +28,13 @@ class InspectionInput:
     measured_dose_msvh: float
     apriltag_id: Optional[int] = None
     activity_bq_per_g: Optional[float] = None
+    surface_bq_cm2: float = 0.0
 
 
 @dataclass
 class EvaluationOutput:
     drum_id: str
-    result: str               # "PASS", "RECLASSIFIED_PASS", "FAIL", "SAFETY_STOP"
+    result: str               # "PASS", "RECLASSIFIED_PASS", "DECON_REQUIRED", "FAIL", "SAFETY_STOP"
     fail_reasons: List[str] = field(default_factory=list)
     dose_grade: str = "OUT_OF_RANGE"
     target_lane: str = "HOLD"
@@ -64,6 +65,9 @@ class RuleValidator:
         )
         self.korad_dose_limit_msvh: float = float(
             drum_specs.get("radiation_policy", {}).get("korad_surface_dose_limit_msvh", 2.0)
+        )
+        self.surface_limit_bq_cm2: float = float(
+            drum_specs.get("decon_booth", {}).get("surface_limit_bq_cm2", 4.0)
         )
         self.clean_batch_size: int = int(drum_specs["safety_rules"].get("clean_batch_size", 4))
 
@@ -185,10 +189,13 @@ class RuleValidator:
                 decision_note=f"Overload {inp.measured_weight_kg:.1f}kg > {self.overload_stop_kg:.1f}kg",
             )
 
-        # 2. Collect hard non-conformance reasons (requiring 320L overpack Quarantine)
+        # 2. Collect hard non-conformance reasons (requiring 320L overpack Quarantine — NEVER water-spray damaged/high-dose drums)
         reasons: List[str] = []
         warnings: List[str] = []
-        if inp.defect_class != "drum_normal":
+        needs_decon = (inp.defect_class == "drum_contaminated") or (
+            inp.defect_class == "drum_normal" and float(inp.surface_bq_cm2) > self.surface_limit_bq_cm2
+        )
+        if inp.defect_class not in ("drum_normal", "drum_contaminated"):
             reasons.append(f"DEFECT:{inp.defect_class}")
         if inp.measured_weight_kg < self.weight_min_kg or inp.measured_weight_kg > self.weight_max_kg:
             reasons.append("WEIGHT_OOR")
@@ -213,6 +220,26 @@ class RuleValidator:
         ):
             # Authoritative grade (NSSC 2025-11 Bq/g DB or fallback dose) bidirectional reclassification
             warnings.append(f"LABEL_MISMATCH_RECLASSIFIED:{inp.label_grade}->{dose_grade}")
+
+        # 2b. Surface contamination only (intact shell & <= 2.0 mSv/h) -> route via Diverter #2 to Enclosed Glass Decon Booth
+        if len(reasons) == 0 and needs_decon:
+            return EvaluationOutput(
+                drum_id=inp.drum_id,
+                result="DECON_REQUIRED",
+                fail_reasons=["SURFACE_CONTAMINATED"] + warnings,
+                dose_grade=dose_grade,
+                target_lane="DECON_BOOTH",
+                target_zone="DECON_BOOTH",
+                pallet_slot_index=-1,
+                target_slot_index=-1,
+                dispatch_forklift_now=False,
+                safety_guard_approved=True,
+                decision_note=(
+                    f"Intact shell & <= {self.korad_dose_limit_msvh:.1f} mSv/h with exterior surface contamination "
+                    f"({inp.surface_bq_cm2:.1f} Bq/cm^2) -> route to Enclosed Glass Decon Booth "
+                    f"(PASS <= {self.surface_limit_bq_cm2:.1f} -> Bay {dose_grade}, FAIL -> 320L Overpack)"
+                ),
+            )
 
         # 3. PASS / RECLASSIFIED_PASS -> stage onto measured dose_grade 2x2 Clean pallet
         if len(reasons) == 0:

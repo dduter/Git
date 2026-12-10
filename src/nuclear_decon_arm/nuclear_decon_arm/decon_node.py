@@ -62,6 +62,11 @@ class DeconArmNode(Node):
                 res.success = False
                 res.message = "비상정지 작동 중 — 제염 시작 불가"
                 return res
+            ok_sump, msg_sump = self.fsm.can_start()
+            if not ok_sump:
+                res.success = False
+                res.message = msg_sump
+                return res
             self._drum_seq += 1
             did = f"DRUM_DECON_{self._drum_seq:03d}"
             self.fsm.start(drum_id=did, scenario=self.scenario, seed=40 + self._drum_seq)

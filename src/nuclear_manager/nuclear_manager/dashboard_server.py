@@ -607,7 +607,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <select id="mockDrumPreset">
         <option value="PASS_A">정상 중준위 드럼 (A구역)</option>
         <option value="RECLASS">라벨 불일치 정정 (실측 기준 재분류)</option>
-        <option value="FAIL_LEAK">외관 누설 불량 (320L 오버팩 격리)</option>
+        <option value="DECON_CONTAM">외관 정상 · 표면오염 (밀폐 제염부스 투입)</option>
+        <option value="FAIL_LEAK">외관 누설 불량 (우회 · 320L 격리)</option>
         <option value="OVERLOAD">과적 드럼 195kg (전사 비상정지 시험)</option>
       </select>
     </div>
@@ -970,6 +971,10 @@ const ALERT_TYPE_KO = {
   LOCALIZATION_LOST: '위치추정 신호 상실',
   LOW_BATTERY: '배터리 저전압 복귀',
   FALLEN_DRUM: '적재 드럼 전도 감지',
+  DRUM_TIPPED: '컨베이어 드럼 기울기 이상 감지',
+  SUMP_HIGH_LEVEL: '제염 배수조 수위 상한 인터록',
+  DECON_COMPLETED_PASS: '제염 합격 · 청정 저장고 배차',
+  DECON_FAILED_OVERPACK: '제염 불합격 · 320L 오버팩 인계',
   ESTOP_TRIGGERED: '순찰로봇 비상정지 작동',
 };
 const SOURCE_KO = {
@@ -982,6 +987,8 @@ const SOURCE_KO = {
   EVALUATOR: '인수검사',
   SIM_COLLISION: '충돌감시',
   CONVEYOR_SCALE: '반입계량',
+  CONVEYOR_TILT: '전도감시',
+  DECON_BOOTH: '밀폐제염실',
 };
 const ZONE_KO = {
   A: 'A 저장고(중준위)', B: 'B 저장고(저준위)', C: 'C 저장고(극저준위)',
@@ -1233,38 +1240,89 @@ function drawMap(st) {
   const colAlert = isCB ? '#D55E00' : '#dc2626';
   const colRobotNormal = isCB ? '#56B4E9' : (isLight ? '#1f2937' : '#e2e8f0');
 
-  const tx = x => ((x + 7.5) / 18.5) * (W - 40) + 20;
-  const ty = y => H - (((y + 6.5) / 13.0) * (H - 30) + 15);
-  const pxPerMeter = (W - 40) / 18.5;
+  const lay = st.facility_layout || {};
+  const xMin = Number(lay.x_min != null ? lay.x_min : -7.5);
+  const xMax = Number(lay.x_max != null ? lay.x_max : 11.0);
+  const yMin = Number(lay.y_min != null ? lay.y_min : -6.5);
+  const yMax = Number(lay.y_max != null ? lay.y_max : 6.5);
+  const spanX = Math.max(1.0, xMax - xMin);
+  const spanY = Math.max(1.0, yMax - yMin);
+  const tx = x => ((x - xMin) / spanX) * (W - 40) + 20;
+  const ty = y => H - (((y - yMin) / spanY) * (H - 30) + 15);
+  const pxPerMeter = (W - 40) / spanX;
 
-  /* KUKA Keepout Workcell */
+  const cwX = Number(lay.central_wall_x != null ? lay.central_wall_x : 0.0);
+  const swY = Number(lay.shielding_wall_y != null ? lay.shielding_wall_y : -0.3);
+  const kpX = Number(lay.keepout_x != null ? lay.keepout_x : 0.35);
+  const cgY = Number(lay.central_gate_y != null ? lay.central_gate_y : 2.2);
+  const igX = Number(lay.isolation_gate_x != null ? lay.isolation_gate_x : 5.8);
+  const gates = st.automated_gates || {};
+  const colGateOpen = isCB ? '#56B4E9' : '#22c55e';
+  const colGateClosed = isCB ? '#E69F00' : '#d97706';
+
+  /* KUKA / Pre-processing Keepout Workcell */
   ctx.fillStyle = colKeepoutFill;
-  ctx.fillRect(tx(-7.5), ty(6.5), tx(0.35) - tx(-7.5), ty(-6.5) - ty(6.5));
+  ctx.fillRect(tx(xMin), ty(yMax), tx(kpX) - tx(xMin), ty(yMin) - ty(yMax));
   ctx.strokeStyle = colKeepoutLine;
   ctx.setLineDash([6, 4]);
-  ctx.beginPath(); ctx.moveTo(tx(0.35), ty(6.5)); ctx.lineTo(tx(0.35), ty(-6.5)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(tx(kpX), ty(yMax)); ctx.lineTo(tx(kpX), ty(yMin)); ctx.stroke();
   ctx.setLineDash([]);
-  ctx.fillStyle = colKeepoutLine; ctx.font = 'bold 11px sans-serif';
-  ctx.fillText('인수·재포장 셀 (방호구역 X<0.35m)', tx(-7.2), ty(5.7));
+  ctx.fillStyle = colKeepoutLine; ctx.font = 'bold 10.5px sans-serif';
+  ctx.fillText('전처리·인수동 (방호구역)', tx(xMin + 0.3), ty(yMax - 0.7));
 
-  /* Neutral Lanes */
+  /* Enclosed Glass Decon Booth & 320L Overpack Cell (YAML-driven layout) */
+  const db = lay.decon_booth_rect || [-6.6, -5.4, -3.6, -1.8];
+  const deconActive = st.decon_booth && ['CHEM_SPRAY','RINSE_SPRAY','SPOT_RESPRAY'].includes(st.decon_booth.stage);
+  ctx.fillStyle = deconActive ? 'rgba(56,189,248,0.18)' : (isLight ? 'rgba(14,165,233,0.08)' : 'rgba(56,189,248,0.08)');
+  ctx.fillRect(tx(db[0]), ty(db[3]), tx(db[2]) - tx(db[0]), ty(db[1]) - ty(db[3]));
+  ctx.strokeStyle = isCB ? '#56B4E9' : '#38bdf8'; ctx.lineWidth = 1.6;
+  ctx.strokeRect(tx(db[0]), ty(db[3]), tx(db[2]) - tx(db[0]), ty(db[1]) - ty(db[3]));
+  ctx.fillStyle = colText; ctx.font = 'bold 9.5px sans-serif';
+  ctx.fillText('밀폐 제염부스', tx(db[0] + 0.15), ty(db[3] - 0.55));
+  ctx.fillStyle = colMuted; ctx.font = '9px sans-serif';
+  ctx.fillText('UR10·배수', tx(db[0] + 0.2), ty(db[1] + 0.45));
+
+  const oc = lay.overpack_cell_rect || [-3.0, -5.4, -0.5, -1.8];
+  ctx.fillStyle = isLight ? 'rgba(180,83,9,0.07)' : 'rgba(217,119,6,0.09)';
+  ctx.fillRect(tx(oc[0]), ty(oc[3]), tx(oc[2]) - tx(oc[0]), ty(oc[1]) - ty(oc[3]));
+  ctx.strokeStyle = colBayQStroke; ctx.lineWidth = 1.3;
+  ctx.setLineDash([4, 2]);
+  ctx.strokeRect(tx(oc[0]), ty(oc[3]), tx(oc[2]) - tx(oc[0]), ty(oc[1]) - ty(oc[3]));
+  ctx.setLineDash([]);
+  ctx.fillStyle = colText; ctx.font = 'bold 9.5px sans-serif';
+  ctx.fillText('320L 재포장', tx(oc[0] + 0.15), ty(oc[3] - 0.55));
+  ctx.fillStyle = colMuted; ctx.font = '9px sans-serif';
+  ctx.fillText('하단 공급터널', tx(oc[0] + 0.1), ty(oc[1] + 0.45));
+
+  /* Storage Aisles */
   ctx.fillStyle = colLane;
-  ctx.fillRect(tx(0.0), ty(3.1), tx(9.5) - tx(0.0), ty(1.3) - ty(3.1));
-  ctx.fillRect(tx(0.0), ty(-1.6), tx(9.5) - tx(0.0), ty(-3.4) - ty(-1.6));
-  ctx.fillRect(tx(8.0), ty(3.1), tx(9.6) - tx(8.0), ty(-3.4) - ty(3.1));
+  ctx.fillRect(tx(cwX), ty(3.1), tx(xMax - 1.2) - tx(cwX), ty(1.1) - ty(3.1));
+  ctx.fillRect(tx(cwX), ty(-1.4), tx(xMax - 1.2) - tx(cwX), ty(-3.4) - ty(-1.4));
 
   ctx.fillStyle = colMuted; ctx.font = 'bold 10px sans-serif';
-  ctx.fillText('청정 이송로 (Clean)', tx(4.2), ty(2.65));
-  ctx.fillText('격리 이송로 (Quarantine)', tx(4.2), ty(-1.85));
+  ctx.fillText('청정 저장고 (바닥 구획)', tx(4.2), ty(2.65));
+  ctx.fillText('밀폐 격리실 (320L 전용)', tx(4.2), ty(-1.85));
 
-  /* Shielding Walls */
+  /* Full-Width Concrete Shielding Walls (Central Vertical + Full Horizontal Separator) */
   ctx.strokeStyle = colWall; ctx.lineWidth = 5;
-  ctx.beginPath(); ctx.moveTo(tx(0.0), ty(-0.3)); ctx.lineTo(tx(7.6), ty(-0.3)); ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(tx(0.0), ty(6.0)); ctx.lineTo(tx(0.0), ty(3.1));
-  ctx.moveTo(tx(0.0), ty(1.3)); ctx.lineTo(tx(0.0), ty(-1.6));
-  ctx.moveTo(tx(0.0), ty(-3.4)); ctx.lineTo(tx(0.0), ty(-6.0));
-  ctx.stroke(); ctx.lineWidth = 1;
+  /* Central vertical dividing wall with single wide GATE + RPM opening around cgY */
+  ctx.moveTo(tx(cwX), ty(yMax - 0.2)); ctx.lineTo(tx(cwX), ty(cgY + 1.0));
+  ctx.moveTo(tx(cwX), ty(cgY - 1.0)); ctx.lineTo(tx(cwX), ty(yMin + 0.2));
+  /* Full-width horizontal concrete shielding wall with embedded ISOLATION GATE around igX */
+  ctx.moveTo(tx(cwX), ty(swY)); ctx.lineTo(tx(igX - 1.0), ty(swY));
+  ctx.moveTo(tx(igX + 1.0), ty(swY)); ctx.lineTo(tx(xMax - 0.3), ty(swY));
+  ctx.stroke();
+
+  /* Live Automated Sliding Shielding Doors */
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = gates.central_rpm_gate === 'OPEN' ? colGateOpen : colGateClosed;
+  ctx.beginPath(); ctx.moveTo(tx(cwX), ty(cgY + 0.9)); ctx.lineTo(tx(cwX), ty(cgY - 0.9)); ctx.stroke();
+  ctx.strokeStyle = gates.isolation_gate === 'OPEN' ? colGateOpen : colGateClosed;
+  ctx.beginPath(); ctx.moveTo(tx(igX - 0.95), ty(swY)); ctx.lineTo(tx(igX + 0.95), ty(swY)); ctx.stroke();
+  ctx.lineWidth = 1;
+  ctx.fillStyle = colText; ctx.font = 'bold 9px sans-serif';
+  ctx.fillText(`격리문(${gates.isolation_gate === 'OPEN' ? '개방' : '폐쇄'})`, tx(igX - 0.9), ty(swY + 0.45));
 
   /* Storage Bays */
   const bays = [
@@ -1390,7 +1448,8 @@ async function pollStatus() {
     pill.textContent = stText + (st.estop_reason ? ` · ${st.estop_reason}` : '');
     pill.className = 'status-pill st-' + st.safety_state;
 
-    document.getElementById('gateHolder').textContent = '차폐문 인터록 ' + koGateHolder(st.active_gate_holder);
+    const bpSuffix = st.backpressure_hold ? ` · 역압 반입 대기(${st.backpressure_reason})` : '';
+    document.getElementById('gateHolder').textContent = '차폐문 인터록 ' + koGateHolder(st.active_gate_holder) + bpSuffix;
     document.getElementById('kpiAlara').textContent = st.human_dose_saved_msv.toFixed(4) + ' mSv';
     document.getElementById('kpiDrums').textContent = `${st.stats.processed}건 (${st.stats.pass + st.stats.reclassified} / ${st.stats.fail})`;
     document.getElementById('kpiConv').textContent = `${st.conveyor.weight_kg.toFixed(1)} kg / ${st.conveyor.dose_msvh.toFixed(2)} mSv/h`;
@@ -1436,6 +1495,7 @@ async function pollStatus() {
 
     const labels = {
       kuka_sorter: '인수분류 로봇팔 #1',
+      decon_arm: '밀폐 제염 로봇팔 #3',
       kuka_overpack: '오버팩 밀봉 로봇팔 #2',
       forklift_b: '자율 이송 지게차',
       nova_carter: '무인 순찰로봇',

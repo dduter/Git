@@ -499,3 +499,81 @@ def test_telemetry_snapshot_fallback_renders_valid_jpeg(safety_setup):
     assert jpeg_bytes is not None
     assert jpeg_bytes[:2] == b"\xff\xd8"
     assert len(jpeg_bytes) > 2000
+
+
+def test_decon_three_way_routing_tilt_interlock_and_automated_gates(safety_setup):
+    engine, val, _, _ = safety_setup
+
+    # 1. Intact shell + surface contamination (>4.0 Bq/cm^2) & <= 2.0 mSv/h -> DECON_REQUIRED (NOT KUKA #1 Clean)
+    out_decon = val.evaluate(
+        InspectionInput("DRUM_SURF_01", "drum_contaminated", "B", 150.0, 0.35, apriltag_id=20, surface_bq_cm2=18.5)
+    )
+    assert out_decon.result == "DECON_REQUIRED"
+    assert out_decon.target_lane == "DECON_BOOTH"
+    assert out_decon.dispatch_forklift_now is False
+
+    # 2. Damaged OR > 2.0 mSv/h drum MUST bypass decon booth directly to 320L Overpack FAIL
+    out_bypass = val.evaluate(
+        InspectionInput("DRUM_LEAK_01", "drum_leaking", "A", 155.0, 1.4, apriltag_id=10, surface_bq_cm2=25.0)
+    )
+    assert out_bypass.result == "FAIL"
+    assert out_bypass.target_lane == "QUARANTINE"
+
+    # 3. Conveyor drum tilt > 10 deg triggers DRUM_TIPPED intake interlock
+    assert engine.update_conveyor_drum_tilt(5.0) is False
+    assert engine.update_conveyor_drum_tilt(14.5) is True
+    assert val.intake_interlock_active is True
+    assert engine.alerts[0].alert_type == "DRUM_TIPPED"
+
+    # 4. Automated shielding gate commands follow Zone Lock and close on E-Stop
+    engine.update_robot_position("forklift_b", 0.1, 2.2)
+    gates_open = engine.compute_automated_gate_commands()
+    assert gates_open["central_rpm_gate"] == "OPEN"
+    engine.trigger_estop("GATE_LOCK_TEST")
+    gates_estop = engine.compute_automated_gate_commands()
+    assert gates_estop["central_rpm_gate"] == "CLOSED"
+    assert gates_estop["isolation_gate"] == "CLOSED"
+
+    # 5. Decon booth live telemetry updates 5th robot status & sump high-level alert
+    engine.update_decon_status({
+        "stage": "CHEM_SPRAY",
+        "drum_id": "DRUM_SURF_01",
+        "max_bq_cm2": 14.2,
+        "coverage_pct": 35.0,
+        "sump_level_pct": 92.0,
+        "sump_interlock_active": True,
+    })
+    assert engine.pipeline_jobs["decon_arm"]["state"] == "RUNNING"
+    assert any(a.alert_type == "SUMP_HIGH_LEVEL" for a in engine.alerts)
+
+
+def test_post_decon_auto_dispatch_idempotency_backpressure_and_layout(safety_setup):
+    engine, _, _, _ = safety_setup
+
+    # 1. Backpressure hold turns ON while decon_arm is running, OFF once done
+    assert engine.compute_backpressure_hold()[0] is False
+    engine.register_decon_drum("DECON_D1", {"drum_id": "DECON_D1", "label_grade": "B", "measured_weight_kg": 150.0, "measured_dose_msvh": 0.3})
+    assert engine.update_decon_status({"stage": "CHEM_SPRAY", "drum_id": "DECON_D1", "max_bq_cm2": 12.0}) is None
+    bp_on, bp_msg = engine.compute_backpressure_hold()
+    assert bp_on is True and "제염부스" in bp_msg
+
+    # 2. DECON_PASS fires completion callback ONCE (5Hz repeats are ignored by idempotency guard)
+    res1 = engine.update_decon_status({"stage": "DECON_PASS", "verdict": "DECON_PASS", "drum_id": "DECON_D1", "max_bq_cm2": 1.4})
+    res2 = engine.update_decon_status({"stage": "DECON_PASS", "verdict": "DECON_PASS", "drum_id": "DECON_D1", "max_bq_cm2": 1.4})
+    assert res1 is not None and res1[0] == "DECON_PASS" and res1[1]["drum_id"] == "DECON_D1"
+    assert res2 is None
+    assert engine.compute_backpressure_hold()[0] is False
+
+    # 3. DECON_FAIL_OVERPACK fires completion callback ONCE
+    engine.register_decon_drum("DECON_F1", {"drum_id": "DECON_F1", "label_grade": "A", "measured_weight_kg": 155.0, "measured_dose_msvh": 1.1})
+    f1 = engine.update_decon_status({"stage": "DECON_FAIL_OVERPACK", "verdict": "DECON_FAIL_OVERPACK", "drum_id": "DECON_F1", "max_bq_cm2": 7.2})
+    f2 = engine.update_decon_status({"stage": "DECON_FAIL_OVERPACK", "verdict": "DECON_FAIL_OVERPACK", "drum_id": "DECON_F1", "max_bq_cm2": 7.2})
+    assert f1 is not None and f1[0] == "DECON_FAIL_OVERPACK"
+    assert f2 is None
+
+    # 4. Dashboard snapshot exposes YAML-driven facility_layout and backpressure flags
+    snap = engine.build_dashboard_snapshot(0.5)
+    assert "facility_layout" in snap
+    assert "decon_booth_rect" in snap["facility_layout"]
+    assert "automated_gates" in snap
+    assert snap["backpressure_hold"] is False
