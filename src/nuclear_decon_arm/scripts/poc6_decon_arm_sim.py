@@ -23,6 +23,7 @@ import math
 from pathlib import Path
 import sys
 import time
+import traceback
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -137,6 +138,27 @@ def _create_material(stage, path: str, rgb: Tuple[float, float, float], roughnes
     return mat, shader
 
 
+def _set_prim_pose(stage, prim_path: str, xyz, yaw_deg: float = 0.0) -> None:
+    """Safe Xform setter matching poc4_patrol_nav2_sim.py (works even on referenced USDs with matrix ops)."""
+    from pxr import Gf, UsdGeom
+
+    prim = stage.GetPrimAtPath(prim_path)
+    xform = UsdGeom.Xformable(prim)
+    xform.ClearXformOpOrder()
+    xform.AddTranslateOp().Set(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2])))
+    if abs(yaw_deg) > 1e-6:
+        xform.AddRotateZOp().Set(float(yaw_deg))
+
+
+def _find_physics_scene_path(stage):
+    from pxr import Sdf, UsdPhysics
+
+    for prim in stage.Traverse():
+        if prim.IsA(UsdPhysics.Scene):
+            return prim.GetPath()
+    return Sdf.Path("/physicsScene")
+
+
 def _bind_material(prim, mat) -> None:
     from pxr import UsdShade
 
@@ -202,47 +224,52 @@ class PhysXSprayPool:
         ps_path = Sdf.Path(f"{self.root_path}/ParticleSystem")
         pmat_path = Sdf.Path(f"{self.root_path}/PBDMaterial")
         pset_path = Sdf.Path(f"{self.root_path}/SprayParticles")
+        phys_scene_path = _find_physics_scene_path(self.stage)
 
         p_off = 0.022 if self.mode == "fluid" else 0.020
         r_off = p_off * 0.99
         f_off = 0.6 * p_off
 
-        particleUtils.add_physx_particle_system(
-            stage=self.stage,
-            particle_system_path=ps_path,
-            contact_offset=p_off,
-            rest_offset=r_off,
-            particle_contact_offset=p_off,
-            solid_rest_offset=r_off,
-            fluid_rest_offset=f_off,
-            solver_position_iterations=4 if self.mode == "fluid" else 2,
-            simulation_owner=Sdf.Path("/physicsScene"),
-        )
-        particleUtils.add_pbd_particle_material(
-            self.stage,
-            pmat_path,
-            friction=0.05,
-            damping=0.02,
-            viscosity=0.008 if self.mode == "fluid" else 0.0,
-            cohesion=0.012 if self.mode == "fluid" else 0.0,
-            surface_tension=0.005 if self.mode == "fluid" else 0.0,
-        )
-        _bind_material(self.stage.GetPrimAtPath(ps_path), self.stage.GetPrimAtPath(pmat_path))
+        try:
+            particleUtils.add_physx_particle_system(
+                stage=self.stage,
+                particle_system_path=ps_path,
+                contact_offset=p_off,
+                rest_offset=r_off,
+                particle_contact_offset=p_off,
+                solid_rest_offset=r_off,
+                fluid_rest_offset=f_off,
+                solver_position_iterations=4 if self.mode == "fluid" else 2,
+                simulation_owner=phys_scene_path,
+            )
+            particleUtils.add_pbd_particle_material(
+                self.stage,
+                pmat_path,
+                friction=0.05,
+                damping=0.02,
+                viscosity=0.008 if self.mode == "fluid" else 0.0,
+                cohesion=0.012 if self.mode == "fluid" else 0.0,
+                surface_tension=0.005 if self.mode == "fluid" else 0.0,
+            )
+            _bind_material(self.stage.GetPrimAtPath(ps_path), self.stage.GetPrimAtPath(pmat_path))
 
-        park_pos = [Gf.Vec3f(0.0, 0.0, -2.0 - 0.01 * (i % 50)) for i in range(self.count)]
-        zero_vel = [Gf.Vec3f(0.0, 0.0, 0.0) for _ in range(self.count)]
-        particleUtils.add_physx_particleset_pointinstancer(
-            stage=self.stage,
-            path=pset_path,
-            positions=Vt.Vec3fArray(park_pos),
-            velocities=Vt.Vec3fArray(zero_vel),
-            particle_system_path=ps_path,
-            self_collision=(self.mode == "fluid"),
-            fluid=(self.mode == "fluid"),
-            particle_group=0,
-            particle_mass=0.004,
-            density=1000.0,
-        )
+            park_pos = [Gf.Vec3f(0.0, 0.0, -2.0 - 0.01 * (i % 50)) for i in range(self.count)]
+            zero_vel = [Gf.Vec3f(0.0, 0.0, 0.0) for _ in range(self.count)]
+            particleUtils.add_physx_particleset_pointinstancer(
+                stage=self.stage,
+                path=pset_path,
+                positions=Vt.Vec3fArray(park_pos),
+                velocities=Vt.Vec3fArray(zero_vel),
+                particle_system_path=ps_path,
+                self_collision=(self.mode == "fluid"),
+                fluid=(self.mode == "fluid"),
+                particle_group=0,
+                particle_mass=0.004,
+                density=1000.0,
+            )
+        except Exception as exc:
+            print(f"[WARN] PhysX GPU particle setup failed ({exc}); falling back to cone mode.")
+            return
 
         proto_prim = self.stage.GetPrimAtPath(f"{pset_path}/particlePrototype0")
         if proto_prim and proto_prim.IsValid():
@@ -408,19 +435,19 @@ def main() -> int:
         ur10_art: Optional[SingleArticulation] = None
         if args.robot == "ur10":
             try:
+                from isaacsim.core.utils.stage import add_reference_to_stage
                 from isaacsim.storage.native import get_assets_root_path
 
                 assets_root = get_assets_root_path()
                 if assets_root:
                     ur10_usd = f"{assets_root}/Isaac/Robots/UniversalRobots/ur10/ur10.usd"
-                    arm_prim = stage.DefinePrim("/World/DeconCell/UR10", "Xform")
-                    arm_prim.GetReferences().AddReference(ur10_usd)
-                    UsdGeom.XformCommonAPI(arm_prim).SetTranslate(Gf.Vec3d(*ur10_base))
-                    ur10_art = SingleArticulation(prim_path="/World/DeconCell/UR10", name="ur10_decon")
-                    world.scene.add(ur10_art)
+                    add_reference_to_stage(ur10_usd, "/World/DeconCell/UR10")
+                    _set_prim_pose(stage, "/World/DeconCell/UR10", ur10_base, 0.0)
+                    ur10_art = world.scene.add(SingleArticulation(prim_path="/World/DeconCell/UR10", name="ur10_decon"))
                     print(f"[UR10] Loaded official Isaac Sim UR10 from {ur10_usd}")
             except Exception as exc:
                 print(f"[WARN] Official UR10 USD load failed ({exc}); running nozzle TCP assembly only.")
+                ur10_art = None
 
         # Multi-function toolhead (spray nozzle + air-knife + probe) tracking FSM TCP
         nozzle_root = UsdGeom.Xform.Define(stage, "/World/DeconCell/NozzleTCP")
@@ -483,7 +510,27 @@ def main() -> int:
             except Exception:
                 pass
 
-        world.reset()
+        try:
+            world.reset()
+        except Exception as exc:
+            print(f"[WARN] world.reset() failed with UR10 articulation ({exc}); detaching UR10 articulation and retrying.")
+            if ur10_art is not None:
+                try:
+                    world.scene.remove_object("ur10_decon", registry_only=True)
+                except Exception:
+                    pass
+                ur10_art = None
+            world.reset()
+
+        if ur10_art is not None:
+            try:
+                n_dof = ur10_art.num_dof
+                if not n_dof or n_dof < 6:
+                    print(f"[WARN] UR10 articulation has {n_dof} DOFs (<6); disabling joint drive.")
+                    ur10_art = None
+            except Exception as exc:
+                print(f"[WARN] UR10 DOF query failed ({exc}); disabling joint drive.")
+                ur10_art = None
 
         print(f"[PoC 6 UR10 START] mode={args.spray_mode} | robot={args.robot} | scenario={args.scenario}")
         t_start = time.monotonic()
@@ -583,6 +630,9 @@ def main() -> int:
                 break
 
         return 0
+    except Exception:
+        traceback.print_exc()
+        return 1
     finally:
         sim_app.close()
 
