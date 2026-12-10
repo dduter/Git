@@ -74,36 +74,36 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.35
-      yaw_goal_tolerance: 0.45
+      xy_goal_tolerance: 0.45
+      yaw_goal_tolerance: 3.14
 
-    # RotationShimController aligns heading cleanly before entering narrow aisles,
-    # then hands off to DWB for smooth real-time LiDAR obstacle avoidance
+    # RotationShimController only aligns on true sharp turns (>=80 deg),
+    # then hands off to DWB for smooth non-stop LiDAR obstacle avoidance
     FollowPath:
       plugin: "nav2_rotation_shim_controller::RotationShimController"
       primary_controller: "dwb_core::DWBLocalPlanner"
-      angular_dist_threshold: 0.85
+      angular_dist_threshold: 1.40
       forward_sampling_distance: 0.55
-      rotate_to_heading_angular_vel: 1.35
-      max_angular_accel: 2.5
+      rotate_to_heading_angular_vel: 0.75
+      max_angular_accel: 1.1
       simulate_ahead_time: 1.0
-      rotate_to_goal_heading: True
+      rotate_to_goal_heading: False
 
       debug_trajectory_details: False
       min_vel_x: 0.0
       min_vel_y: 0.0
-      max_vel_x: 1.10
+      max_vel_x: 0.45
       max_vel_y: 0.0
-      max_vel_theta: 1.35
+      max_vel_theta: 0.75
       min_speed_xy: 0.0
-      max_speed_xy: 1.10
+      max_speed_xy: 0.45
       min_speed_theta: 0.0
-      acc_lim_x: 1.8
+      acc_lim_x: 0.55
       acc_lim_y: 0.0
-      acc_lim_theta: 2.5
-      decel_lim_x: -2.2
+      acc_lim_theta: 1.1
+      decel_lim_x: -0.90
       decel_lim_y: 0.0
-      decel_lim_theta: -2.8
+      decel_lim_theta: -1.4
       vx_samples: 20
       vy_samples: 1
       vtheta_samples: 24
@@ -111,21 +111,16 @@ controller_server:
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.3
-      xy_goal_tolerance: 0.35
+      xy_goal_tolerance: 0.45
       trans_stopped_velocity: 0.20
       short_circuit_trajectory_evaluation: True
       stateful: True
-      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
-      BaseObstacle.scale: 0.05
-      PathAlign.scale: 28.0
-      PathAlign.forward_point_distance: 0.25
-      GoalAlign.scale: 20.0
-      GoalAlign.forward_point_distance: 0.25
-      PathDist.scale: 28.0
-      GoalDist.scale: 20.0
-      RotateToGoal.scale: 32.0
-      RotateToGoal.slowing_factor: 5.0
-      RotateToGoal.lookahead_time: -1.0
+      critics: ["Oscillation", "BaseObstacle", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 0.04
+      PathAlign.scale: 32.0
+      PathAlign.forward_point_distance: 0.35
+      PathDist.scale: 32.0
+      GoalDist.scale: 24.0
 
 local_costmap:
   local_costmap:
@@ -144,6 +139,7 @@ local_costmap:
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
+        footprint_clearing_enabled: True
         observation_sources: "scan"
         scan:
           topic: "/nova_carter/scan"
@@ -152,13 +148,13 @@ local_costmap:
           marking: True
           data_type: "LaserScan"
           raytrace_max_range: 8.0
-          raytrace_min_range: 0.25
+          raytrace_min_range: 0.46
           obstacle_max_range: 6.5
-          obstacle_min_range: 0.25
+          obstacle_min_range: 0.46
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0
-        inflation_radius: 0.55
+        inflation_radius: 0.48
       always_send_full_costmap: True
 
 global_costmap:
@@ -179,6 +175,7 @@ global_costmap:
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
+        footprint_clearing_enabled: True
         observation_sources: "scan"
         scan:
           topic: "/nova_carter/scan"
@@ -187,13 +184,13 @@ global_costmap:
           marking: True
           data_type: "LaserScan"
           raytrace_max_range: 8.0
-          raytrace_min_range: 0.25
+          raytrace_min_range: 0.46
           obstacle_max_range: 6.5
-          obstacle_min_range: 0.25
+          obstacle_min_range: 0.46
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0
-        inflation_radius: 0.60
+        inflation_radius: 0.50
       always_send_full_costmap: True
 
 map_saver:
@@ -212,7 +209,7 @@ planner_server:
     costmap_update_timeout: 1.0
     GridBased:
       plugin: "nav2_smac_planner::SmacPlanner2D"
-      tolerance: 0.25
+      tolerance: 0.85
       downsample_costmap: False
       allow_unknown: False
       max_iterations: 1000000
@@ -303,10 +300,10 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [1.10, 0.0, 1.35]
-    min_velocity: [-0.35, 0.0, -1.35]
-    max_accel: [1.8, 0.0, 2.5]
-    max_decel: [-2.2, 0.0, -2.8]
+    max_velocity: [0.45, 0.0, 0.75]
+    min_velocity: [-0.20, 0.0, -0.75]
+    max_accel: [0.55, 0.0, 1.1]
+    max_decel: [-0.90, 0.0, -1.4]
     odom_topic: "/nova_carter/odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
@@ -324,10 +321,10 @@ collision_monitor:
     source_timeout: 1.0
     base_shift_correction: True
     stop_pub_timeout: 2.0
-    polygons: ["PolygonStop", "PolygonSlowdown", "FootprintApproach"]
+    polygons: ["PolygonStop", "PolygonSlowdown"]
     PolygonStop:
       type: "polygon"
-      points: "[[0.62, 0.36], [0.62, -0.36], [0.40, -0.36], [0.40, 0.36]]"
+      points: "[[0.52, 0.34], [0.52, -0.34], [0.38, -0.34], [0.38, 0.34]]"
       action_type: "stop"
       min_points: 6
       visualize: True
@@ -335,21 +332,12 @@ collision_monitor:
       enabled: True
     PolygonSlowdown:
       type: "polygon"
-      points: "[[1.25, 0.44], [1.25, -0.44], [0.62, -0.44], [0.62, 0.44]]"
+      points: "[[0.90, 0.40], [0.90, -0.40], [0.52, -0.40], [0.52, 0.40]]"
       action_type: "slowdown"
       min_points: 6
-      slowdown_ratio: 0.50
+      slowdown_ratio: 0.65
       visualize: True
       polygon_pub_topic: "polygon_slowdown"
-      enabled: True
-    FootprintApproach:
-      type: "polygon"
-      action_type: "approach"
-      footprint_topic: "local_costmap/published_footprint"
-      time_before_collision: 0.6
-      simulation_time_step: 0.1
-      min_points: 6
-      visualize: True
       enabled: True
     observation_sources: ["scan"]
     scan:

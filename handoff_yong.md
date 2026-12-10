@@ -1,14 +1,17 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
 - **마지막 작업 PC**: 개인 PC (노트북 / Ubuntu 24.04 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-10 18:57
+- **마지막 갱신**: 2026-12-10 20:22
 - **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`, 프로젝트 전용) / `yongsoo-practice` (`3a31b2e`, 실습 파일 아카이브)
 - **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 `UR10` (`nuclear_decon_arm`)
   - *(타 파트 아카이빙 완료: `Forklift B`·`nuclear_arm_control` → 개인 레포 `dduter/Git` 백업 후 팀 브랜치 제거)*
   - *(실습 파일 분리 완료: `L0~L11`·`pick_place_color.py`·캡처 사진 2장·비디오 8개 총 34개 → `yongsoo-practice` 브랜치 아카이빙, `yongsoo` 브랜치에서 `isaacpjt/`·`src/basic/` 제거)*
 
 ## 1. 완료 및 검증된 상태 (100% PASS)
-- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **42 / 42 PASS** (`1 skipped` — PIL 폴백 테스트; `colcon build --packages-select nuclear_decon_arm nuclear_manager` 통과 + `ROS_DOMAIN_ID=59` 제염 E2E PASS)
+- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **42 / 42 PASS** (`1 skipped` — PIL 폴백 테스트; 2-PC 폐쇄망 실주행 튜닝 검증 완료)
+- **순찰로봇 주행 안정화 튜닝 (`nuclear_fleet_nav`, FPS 영향 0%)**:
+  - `nav2_patrol.yaml`: `obstacle_min_range`/`raytrace_min_range` `0.46m` + `footprint_clearing_enabled: True`(후방 `0.408m` 자기 차체 반사·잔상 제거), `SmacPlanner2D tolerance: 0.85m`(체크포인트 장애물 우회), 탐지 최적 순찰 속도 **`0.45 m/s` · 가속 `0.55 m/s²`**, 헛회전 제거(`yaw_goal_tolerance: 3.14`, `rotate_to_goal_heading: False`, `angular_dist_threshold: 1.40`), `collision_monitor` 범퍼 기준 정밀화(`0.38~0.52m` 정지 / `0.52~0.90m` 감속)
+  - `patrol_planner.py` · `patrol_nav2.launch.py`: 베이 목표 방향을 통로 진행 방향(`0°`/`180°`)으로 정렬 및 `bay_dwell_sec:=0.0` 기본값으로 불필요한 제자리 회전·정지 제거
 - **격리 제염실 `UR10` 6축 2탱크 습식 제염 (`nuclear_decon_arm` + `isaacpjt/decon_booth/`) — 설계 1~4단계 & ROS 2 브리지 완료**:
   - `config/facility_zones.yaml` `cells.decon_booth` 좌표 확정(`[-6.6,-5.4,-3.6,-1.8]`, 중심 `[-5.1,-3.6,0.0]`) 및 `facility_safety.py` HMI 평면도 단일 소스 동기화
   - `isaacpjt/decon_booth/decon_booth_builder.py` · `export_decon_booth_usd.py`: CPU import-safe 재사용 USD 빌더(렌더링 안전 `cone` 기본 + GPU `particles`/`fluid` 옵션, `PhysicsScene` 중복 없는 익스포터)

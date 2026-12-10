@@ -93,7 +93,7 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("use_mock_nav", default_value="false"),
             DeclareLaunchArgument("use_rviz", default_value="false"),
             DeclareLaunchArgument("continuous_patrol", default_value="false"),
-            DeclareLaunchArgument("bay_dwell_sec", default_value="1.5"),
+            DeclareLaunchArgument("bay_dwell_sec", default_value="0.0"),
             DeclareLaunchArgument("nav_timeout_sec", default_value="120.0"),
             DeclareLaunchArgument("config_dir", default_value=default_config_dir),
             DeclareLaunchArgument("log_dir", default_value=default_log_dir),

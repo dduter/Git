@@ -75,17 +75,17 @@ class PatrolPlanner:
             map(float, facility_zones["gates"]["quarantine_gate"]["center_xy"])
         )
 
-        # Build canonical zone -> patrol inspection point along the aisle facing each bay
+        # Build canonical zone -> smooth pass-through patrol point along aisle travel direction
         self.zone_waypoints: Dict[str, PatrolWaypoint] = {}
         for z_id, zcfg in facility_zones["storage_zones"].items():
             ex, _ = map(float, zcfg["entry_xy"])
             lane = str(zcfg["lane"]).upper()
             if lane == "CLEAN":
-                # Face North (+pi/2) into Bay A/B/C from Clean Lane centerline
-                wp = PatrolWaypoint(z_id, ex, self.clean_lane_y, math.pi / 2.0, "CLEAN")
+                # Follow natural Westbound Clean Lane travel direction (no redundant 90-deg bay spin)
+                wp = PatrolWaypoint(z_id, ex, self.clean_lane_y, math.pi, "CLEAN")
             else:
-                # Face South (-pi/2) into Bay Q1/Q2 from Quarantine Lane centerline
-                wp = PatrolWaypoint(z_id, ex, self.quarantine_lane_y, -math.pi / 2.0, "QUARANTINE")
+                # Follow natural Eastbound Quarantine Lane travel direction (no redundant 90-deg bay spin)
+                wp = PatrolWaypoint(z_id, ex, self.quarantine_lane_y, 0.0, "QUARANTINE")
             self.zone_waypoints[z_id] = wp
 
         # Safe pull-off pockets along East Cross-Aisle & lane margins for yielding to Forklift B
