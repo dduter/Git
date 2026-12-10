@@ -213,7 +213,7 @@ class PhysXSprayPool:
         self._setup()
 
     def _setup(self) -> None:
-        from pxr import Gf, Sdf, UsdGeom, Vt
+        from pxr import Gf, Sdf, UsdGeom, UsdShade, Vt
 
         try:
             from omni.physx.scripts import particleUtils
@@ -251,7 +251,7 @@ class PhysXSprayPool:
                 cohesion=0.012 if self.mode == "fluid" else 0.0,
                 surface_tension=0.005 if self.mode == "fluid" else 0.0,
             )
-            _bind_material(self.stage.GetPrimAtPath(ps_path), self.stage.GetPrimAtPath(pmat_path))
+            _bind_material(self.stage.GetPrimAtPath(ps_path), UsdShade.Material(self.stage.GetPrimAtPath(pmat_path)))
 
             park_pos = [Gf.Vec3f(0.0, 0.0, -2.0 - 0.01 * (i % 50)) for i in range(self.count)]
             zero_vel = [Gf.Vec3f(0.0, 0.0, 0.0) for _ in range(self.count)]
@@ -366,6 +366,10 @@ def main() -> int:
         from pxr import Gf, UsdGeom, UsdLux
 
         world = World(stage_units_in_meters=1.0, physics_dt=1.0 / 60.0, rendering_dt=1.0 / 60.0)
+        if args.spray_mode in ("fluid", "particles"):
+            physx_ctx = world.get_physics_context()
+            physx_ctx.enable_gpu_dynamics(True)
+            physx_ctx.set_broadphase_type("GPU")
         stage = omni.usd.get_context().get_stage()
         UsdLux.DomeLight.Define(stage, "/World/DomeLight").CreateIntensityAttr(900.0)
         world.scene.add_default_ground_plane()

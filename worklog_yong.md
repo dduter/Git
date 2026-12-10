@@ -260,3 +260,39 @@
 - **2026-12-10 12:08** (`feat(arch/sync)[pc]`): 최종 확정 `22m×16m` 완전 격리형 설계 보완사항 코드 일괄 반영 — ① `config/drum_specs.yaml`·`config/ros_contract.yaml`: `drum_contaminated`·LRS 배수조 수위 인터록(`80%/90%`)·컨베이어 전도(`>10°`)·320L 1:1 자동 공급 터널·5로봇(`/decon_arm/*`, `/facility/gate/cmd`) 규격 동기화, ② `nuclear_decon_arm`: LRS 자동 배수/90% 차단 인터록 및 북·동 유리 셔터 에어락(분사 중 잠금·동시 개방 차단) 추가, ③ `nuclear_manager`: `rule_validator.py` 3갈래 분기(`DECON_REQUIRED` vs 파손·고선량 우회 `FAIL`), `facility_safety.py`/`manager_node.py` 자동 차폐문 명령(`/facility/gate/cmd`)·드럼 기울기 전도 인터록(`DRUM_TIPPED`)·5번째 로봇(`decon_arm`) 텔레메트리 및 HMI 연동 (`colcon build` 3개 패키지 + `pytest 40/40 PASS`; `facility_zones.yaml` 좌표는 최종 22m×16m USD 수령 시 전환 예정).
 - **2026-12-10 13:26** (`feat(decon-ur10)[pc]`): 제염 로봇팔 `UR10` 확정 고도화 — `decon_engine.py`를 36셀(측면 32셀 + 상단 뚜껑 4셀 45° 경사 분사), 롤러 턴테이블 `LOADING`(북쪽 셔터)→`CHEM_SPRAY`→`RINSE_SPRAY`→`AIR_DRY`→`VERIFY`(프로브 스캔)→지능형 1회 국소 집중 재분사(`SPOT_RESPRAY`)→90° `UNLOADING`(동쪽 출하 도크) 전체 8단계 FSM으로 확장; `poc6_decon_arm_sim.py`에 Isaac Sim 5.1 공식 내장 `UR10` 6축 해석적 IK·슬라이딩 유리 셔터 애니메이션·36개 오염 패치 연동 (`colcon build` + `pytest 40/40 PASS`).
 - **2026-12-10 13:38** (`feat(manager/hmi)[pc]`): 제염 완료 자동 후속배차(`DECON_PASS`→청정 저장고 / `DECON_FAIL_OVERPACK`→로봇팔 #2 320L 오버팩, 5Hz 중복 차단 Idempotency 포함), 병목 방지 상류 역압 인터록(`backpressure_hold` → `FacilityState.intake_interlock_active` 및 HMI 표시), YAML 기반 동적 평면도(`facility_layout`) + 신규 완전 격리 구도(밀폐 제염부스·320L 재포장·중앙 단일 차폐문·전면 가로 차폐벽+격리문 실시간 개폐) 대시보드 반영 (`colcon build` 3개 패키지 + `pytest 41/41 PASS`, `origin/yongsoo` 푸시).
+
+---
+
+## 2026-12-10 14:20 ~ 16:28 — 공동 GPU PC (`IsaacSim12`, RTX 5080 Laptop GPU) 실검증 · PhysX GPU 패치 · 브랜치 정리
+
+- **Goal / Background**: 공동 GPU PC(`IsaacSim12`)에서 `yongsoo` 브랜치 프로젝트 패키지(`nuclear_decon_arm`, `nuclear_manager`, `nuclear_fleet_nav`)의 실환경 GPU 시뮬레이션·빌드·통합 테스트를 수행하고, 팀 레포 `yongsoo` 브랜치에서 실습 파일을 분리하여 순수 프로젝트 코드만 유지.
+- **Detailed Changes**:
+  - **`src/nuclear_decon_arm/scripts/poc6_decon_arm_sim.py` PhysX GPU 파티클/유체 핵심 버그 2건 수정**:
+    1. `PhysXSprayPool._setup()`에서 `_bind_material(stage.GetPrimAtPath(ps_path), stage.GetPrimAtPath(pmat_path))`가 `UsdShade.Material` 대신 `Usd.Prim`을 전달해 `fluid`·`particles` 초기화가 실패하고 `cone` 모드로만 떨어지던 버그 → `UsdShade.Material(...)` 래핑으로 수정.
+    2. Isaac Sim 5.1 기본 CPU PhysX 환경에서 `Particles feature is only supported on GPU` 오류로 GPU 파티클/유체가 동작하지 않던 문제 → `args.spray_mode in ("fluid", "particles")` 시 `world.get_physics_context().enable_gpu_dynamics(True)` 및 `set_broadphase_type("GPU")` 명시 활성화 추가.
+  - **GPU PC (`RTX 5080 Laptop GPU`) `PoC 6` 실검증 결과 (전체 PASS, 폴백 0건)**:
+    - **구버전(32셀, `e7e702d` + 패치) `particles` 실검증**: `loose` → `DECON_PASS` (`32/32`, `max=3.49 Bq/cm²`, `effluent=2.89 L`, `39.4 FPS`) / `fixed` → `DECON_FAIL_OVERPACK` (`28/32`, `max=9.85 Bq/cm²`, `36.7 FPS`).
+    - **최신 `UR10` 36셀 버전(`6450175` + 패치) 3시나리오 실검증**:
+      - `--spray-mode fluid --scenario loose`: **`DECON_PASS` | `36/36` | `spot_resprays=0` | `max=2.80 Bq/cm²` | `57.7 FPS`**
+      - `--spray-mode particles --scenario spot`: **`DECON_PASS` | `36/36` | `spot_resprays=1` | `max=2.80 Bq/cm²` | `34.3 FPS`**
+      - `--spray-mode particles --scenario fixed`: **`DECON_FAIL_OVERPACK` | `32/36` | `spot_resprays=1` | `max=8.95 Bq/cm²` | `34.2 FPS`**
+  - **빌드 & 통합 테스트 (`IsaacSim12`, `ROS_DOMAIN_ID=59` 격리)**:
+    - `colcon build --packages-select nuclear_interfaces nuclear_decon_arm nuclear_fleet_nav nuclear_manager` 4개 패키지 빌드 통과 (`5.85s`).
+    - `pytest` 전체 **40 passed, 1 skipped** (`1.08s`, `PIL` 미설치로 폴백 JPEG 테스트 1건 skip).
+    - `nuclear_manager` (`manager.launch.py`, 포트 `18090`) + `mock_facility_servers` 기동 및 `/api/status` (`safety_state: NORMAL`, `patrol_comm_ok: True`, `nodes_active: 4`) 정상 확인.
+  - **브랜치 분리 및 실습 파일 정리 (로컬 `songhs-arm` 워크트리 무간섭)**:
+    - 실습 파일 총 34개(`L0~L11` 파이썬 코드 23개 + `pick_place_color.py` 1개 + 캡처 사진 2장 + 녹화 비디오 8개) → 팀 레포 `yongsoo-practice` 브랜치(`3a31b2e`)로 아카이빙 확인.
+    - `yongsoo` 브랜치(`4e51c01`)에서 실습 전용 폴더(`isaacpjt/`, `src/basic/`, 85개 파일) 제거 → 프로젝트 패키지·설정·문서만 유지 (`pytest 40 passed, 1 skipped` 검증 후 푸시).
+- **오늘의 주요 시행착오 & 트러블슈팅 (`IsaacSim12`)**:
+  1. **`poc6_decon_arm_sim.py`에서 `fluid`·`particles`만 실패하고 `cone`만 동작**:
+     - 원인: `PBDMaterial` 바인딩 시 `Usd.Prim` 직접 전달 타입 오류 + `enable_gpu_dynamics(True)`/`set_broadphase_type("GPU")` 미설정(`Particles feature is only supported on GPU`).
+     - 해결: `UsdShade.Material` 래핑 및 GPU Dynamics 활성화 패치 후 3모드 모두 정상 초기화·실행 확인.
+  2. **공유 PC 로컬 `songhs-arm` 브랜치 위에서 `src/`만 당겼을 때 `pytest` 1건 실패 (`3.0 != 0.0`)**:
+     - 원인: `src/`만 최신화하고 `config/drum_specs.yaml` 등 `config/` 5개 파일을 구버전(`quarantine_decon_checkpoint_sec: 3.0`)으로 남겨둠.
+     - 해결: `config/` 5개 파일 동기화 후 즉시 `pytest` 통과.
+  3. **`IsaacSim12`에서 `patrol_nav2.launch.py` / `patrol_node` 기동 실패**:
+     - 원인: 해당 GPU PC에 `ros-jazzy-navigation2`·`ros-jazzy-nav2-bringup`(`nav2_msgs`) 패키지 미설치 (`PackageNotFoundError: nav2_bringup`, `ModuleNotFoundError: nav2_msgs`).
+     - 해결: 순찰 실연동 전 `sudo apt update && sudo apt install -y ros-jazzy-navigation2 ros-jazzy-nav2-bringup` 설치 필요 사항을 인수인계 문서에 명시.
+  4. **공유 PC에서 개인 레포(`dduter/Git`) 푸시 `403` 거부**:
+     - 원인: `~/.git-credentials`에 팀원 계정(`SongHS-dev`) 자격증명이 저장되어 있음.
+     - 해결: 팀 레포의 별도 브랜치(`yongsoo-practice`)에 실습 파일 34개를 안전 보관하고 `yongsoo` 브랜치를 프로젝트 전용으로 정리.

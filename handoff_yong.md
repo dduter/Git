@@ -1,16 +1,21 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
-- **마지막 작업 PC**: 개인 PC (노트북 / Ubuntu 24.04 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-10 13:38
-- **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`)
+- **마지막 작업 PC**: 공동 GPU PC (`IsaacSim12`, RTX 5080 Laptop GPU / Ubuntu 24.04 / ROS 2 Jazzy / Isaac Sim 5.1.0)
+- **마지막 갱신**: 2026-12-10 16:28
+- **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`, 프로젝트 전용) / `yongsoo-practice` (`3a31b2e`, 실습 파일 아카이브)
 - **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 `UR10` (`nuclear_decon_arm`)
   - *(타 파트 아카이빙 완료: `Forklift B`·`nuclear_arm_control` → 개인 레포 `dduter/Git` 백업 후 팀 브랜치 제거)*
+  - *(실습 파일 분리 완료: `L0~L11`·`pick_place_color.py`·캡처 사진 2장·비디오 8개 총 34개 → `yongsoo-practice` 브랜치 아카이빙, `yongsoo` 브랜치에서 `isaacpjt/`·`src/basic/` 제거)*
 
 ## 1. 완료 및 검증된 상태 (100% PASS)
-- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **41 / 41 PASS** (`colcon build` 3개 패키지 통과)
-- **격리 제염실 `UR10` 6축 2탱크 습식 제염 (`nuclear_decon_arm`)**:
+- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **40 / 40 PASS** (`1 skipped` — PIL 미설치 환경 폴백 테스트, PIL 설치 PC 기준 41/41 PASS; `colcon build --packages-select nuclear_interfaces nuclear_decon_arm nuclear_fleet_nav nuclear_manager` 4개 패키지 통과)
+- **격리 제염실 `UR10` 6축 2탱크 습식 제염 (`nuclear_decon_arm`) — GPU PC 실검증 PASS**:
   - `decon_engine.py`: 36셀(측면 32 + 상단 뚜껑 4셀 45° 분사) 3D 커버리지 엔진, 롤러 턴테이블 `LOADING`→분사→`VERIFY`→지능형 `SPOT_RESPRAY`→90° `UNLOADING`, LRS 배수 인터록(`80%/90%`)·에어락 셔터
   - `scripts/poc6_decon_arm_sim.py`: Isaac Sim 5.1 공식 내장 `UR10` 6축 IK + 유리 셔터 + 3모드 스위치(`--spray-mode fluid|particles|cone`, `--scenario loose|spot|fixed`) + 36개 오염 패치 실시간 제거 시각화
+  - **GPU PC 패치 & 실검증 완료 (`RTX 5080 Laptop GPU`)**: `UsdShade.Material(...)` 래핑 + `enable_gpu_dynamics(True)`/`set_broadphase_type("GPU")` 적용으로 `fluid`/`particles` 모드 폴백 없이 정상 구동 확인:
+    - `fluid` + `loose`: `DECON_PASS` | `36/36` | `max=2.80 Bq/cm²` | `57.7 FPS`
+    - `particles` + `spot`: `DECON_PASS` | `36/36` | `spot_resprays=1` | `max=2.80 Bq/cm²` | `34.3 FPS`
+    - `particles` + `fixed`: `DECON_FAIL_OVERPACK` | `32/36` | `spot_resprays=1` | `max=8.95 Bq/cm²` | `34.2 FPS`
 - **5로봇 통합 관제·자동 후속배차·역압 인터록 (`nuclear_manager`)**:
   - 3갈래 입고 분기(`PASS`/`DECON_REQUIRED`/`FAIL`), 제염 완료 자동 후속배차(`DECON_PASS`→청정 / `DECON_FAIL_OVERPACK`→320L, 중복 차단), 역압 반입 대기(`backpressure_hold`), 자동 차폐문 명령(`/facility/gate/cmd`), 드럼 기울기(`>10°`) 인터록, YAML 동적 레이아웃 기반 신규 구도 HMI 평면도 완료 *(※ `facility_zones.yaml` 좌표만 최종 22m×16m USD 확정 시 교체하면 2D 지도·HMI·순찰 일괄 전환)*
 - **방사성폐기물 인수·저장시설 제어시스템 HMI 고도화 (`nuclear_manager`)**:
@@ -42,5 +47,9 @@
 
 ## 3. 환경 주의사항 (3-PC 공통)
 - 팀 공통: `ROS_DOMAIN_ID=129` *(노트북 `.bashrc` 기준 — 데스크탑/공동 GPU PC도 `129`로 통일 확인)*, `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`, Isaac Sim 연동 시 `use_sim_time:=true`
+- **공동 GPU PC (`IsaacSim12`) 주의사항**:
+  - `ros-jazzy-navigation2`, `ros-jazzy-nav2-bringup`(`nav2_msgs`)이 미설치 상태 → `patrol_nav2.launch.py` / `patrol_node` 실행 전 `sudo apt update && sudo apt install -y ros-jazzy-navigation2 ros-jazzy-nav2-bringup` 필요 (`nuclear_manager`·`mock_facility_servers`·`poc6_decon_arm_sim.py`는 바로 실행 가능)
+  - `colcon build` 시 타 워크스페이스 예제 패키지가 섞여 있으면 `--packages-select nuclear_interfaces nuclear_decon_arm nuclear_fleet_nav nuclear_manager`로 선택 빌드 권장
+  - 공유 PC GitHub 자격증명이 팀원 계정(`SongHS-dev`)으로 저장되어 있어 개인 레포(`dduter/Git`) 푸시 시 `403` 발생 → 팀 레포 `yongsoo-practice` 브랜치 활용 또는 `dduter` PAT 재인증 필요
 - 자동화 테스트 격리 시: 반드시 `ROS_DOMAIN_ID=59` 사용 및 명시적 PID 종료 (`pkill -f` 금지)
 - 통합 당일 체크: 팀원 1 최종 3D 씬의 벽/베이 좌표 변경 시 `config/facility_zones.yaml` 수정 후 2D 맵만 재생성하면 전체 자동 동기화됨
