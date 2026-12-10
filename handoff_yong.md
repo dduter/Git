@@ -53,4 +53,5 @@
   - `colcon build` 시 타 워크스페이스 예제 패키지가 섞여 있으면 `--packages-select nuclear_interfaces nuclear_decon_arm nuclear_fleet_nav nuclear_manager`로 선택 빌드 권장
   - 공유 PC GitHub 자격증명이 팀원 계정(`SongHS-dev`)으로 저장되어 있어 개인 레포(`dduter/Git`) 푸시 시 `403` 발생 → 팀 레포 `yongsoo-practice` 브랜치 활용 또는 `dduter` PAT 재인증 필요
 - 자동화 테스트 격리 시: 반드시 `ROS_DOMAIN_ID=59` 사용 및 명시적 PID 종료 (`pkill -f` 금지)
+- **Isaac Sim 프로젝트 에셋/파일 관리 규칙**: 프로젝트에서 직접 생성·저장하는 Isaac Sim 관련 파일(커스텀 `.usd`, 씬, 에셋 등)이 생기면 외부 워크스페이스가 아닌 프로젝트 루트 내 `isaacpjt/` 디렉토리를 생성해 일괄 관리
 - 통합 당일 체크: 팀원 1 최종 3D 씬의 벽/베이 좌표 변경 시 `config/facility_zones.yaml` 수정 후 2D 맵만 재생성하면 전체 자동 동기화됨
