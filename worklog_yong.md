@@ -296,3 +296,6 @@
   4. **공유 PC에서 개인 레포(`dduter/Git`) 푸시 `403` 거부**:
      - 원인: `~/.git-credentials`에 팀원 계정(`SongHS-dev`) 자격증명이 저장되어 있음.
      - 해결: 팀 레포의 별도 브랜치(`yongsoo-practice`)에 실습 파일 34개를 안전 보관하고 `yongsoo` 브랜치를 프로젝트 전용으로 정리.
+  5. **Nav2 실연동 시 RViz2 `global costmap: no map received` 발생 (`16:36`~`16:59`, `570b454`)**:
+     - 원인: `map_server`(`/nova_carter/map`), `amcl`, `planner_server`, `global_costmap`은 모두 `active`였고 `/nova_carter/tf`·`/nova_carter/scan`도 발행 중이었으나, `Nova_Carter_ROS.usd` 자체에 `/clock` 퍼블리셔가 없어 `/clock`이 `Publisher count: 0` 상태였음. 이로 인해 `use_sim_time:=true` 환경에서 `global_costmap`의 `update_frequency`/`publish_frequency` 타이머가 실행되지 않아 `/nova_carter/global_costmap/costmap`이 발행되지 않음.
+     - 해결: `src/nuclear_fleet_nav/scripts/poc4_patrol_nav2_sim.py`에 `setup_sim_clock_graph("/World/ROS2_SimClock")` (`isaacsim.ros2.bridge.ROS2PublishClock` → `/clock`)를 명시 추가하여 해결 (`570b454` 푸시). *(팀원 1 최종 통합 씬에서도 `/clock` 퍼블리셔 포함 여부 필수 확인)*

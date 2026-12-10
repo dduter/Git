@@ -1,7 +1,7 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
 - **마지막 작업 PC**: 공동 GPU PC (`IsaacSim12`, RTX 5080 Laptop GPU / Ubuntu 24.04 / ROS 2 Jazzy / Isaac Sim 5.1.0)
-- **마지막 갱신**: 2026-12-10 16:28
+- **마지막 갱신**: 2026-12-10 17:00
 - **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`, 프로젝트 전용) / `yongsoo-practice` (`3a31b2e`, 실습 파일 아카이브)
 - **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 `UR10` (`nuclear_decon_arm`)
   - *(타 파트 아카이빙 완료: `Forklift B`·`nuclear_arm_control` → 개인 레포 `dduter/Git` 백업 후 팀 브랜치 제거)*
@@ -28,6 +28,7 @@
   - `facility_safety.py` 4드럼 배치 `rollback_slot` 보정, `config/ros_contract.yaml` GPU 검증 `/nova_carter/tf` 규격 동기화
 - **순찰로봇 (`Nova Carter` + `Nav2`) & 2-PC 폐쇄망 실주행 검증**:
   - 2D LiDAR 활성화·미사용 센서 10종 프루닝(GPU 17%, VRAM 3.55GB, 22.8 FPS), 2-PC 폐쇄망(`10.10.0.5 ↔ 10.10.0.2`, `ROS_DOMAIN_ID=129`, `fastdds_whitelist.xml`) 자율 순찰 실동작 확인 *(※ 1Gbps LAN에서 `--with-front-camera` 비압축 RGB는 LiDAR 드롭 유발 → 텔레메트리 전용 기본 권장)*
+  - `poc4_patrol_nav2_sim.py` `/clock` 발행 보강(`570b454`): `Nova_Carter_ROS.usd` 단독 실행 시 `/clock` 퍼블리셔가 없어 `use_sim_time:=true`에서 `global_costmap: no map received`가 발생하던 문제를 `setup_sim_clock_graph("/World/ROS2_SimClock")` (`ROS2PublishClock`) 추가로 해결 *(※ 팀원 1 최종 씬 USD 통합 시에도 씬 쪽 `/clock` 퍼블리셔 1개 필수 확인)*
   - 산업안전 기능: ISO 3691-4 2단계 방호구역, Latching E-Stop, Watchdog, ALARA(`>=1.0`/`>=2.0 mSv/h`·`patrol_audit.jsonl`), Keepout(`X<0.35m`), 동적 속도제한, 저배터리 RTB *(※ 횡단통로 3초 바퀴 제염은 씬 담당자 로봇암 배수 제염 구역 확정 시까지 `0.0s`로 임시 제외)*
 - **중앙 관제 · 전사 안전 · SCADA (`nuclear_manager`)**:
   - `ros_contract.yaml` **14 / 14 인터페이스** 전체 연결, 4로봇 오케스트레이터, 오프라인 SCADA 웹 UI(`http://127.0.0.1:8090`), `mock_facility_servers`
@@ -48,7 +49,7 @@
 ## 3. 환경 주의사항 (3-PC 공통)
 - 팀 공통: `ROS_DOMAIN_ID=129` *(노트북 `.bashrc` 기준 — 데스크탑/공동 GPU PC도 `129`로 통일 확인)*, `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`, Isaac Sim 연동 시 `use_sim_time:=true`
 - **공동 GPU PC (`IsaacSim12`) 주의사항**:
-  - `ros-jazzy-navigation2`, `ros-jazzy-nav2-bringup`(`nav2_msgs`)이 미설치 상태 → `patrol_nav2.launch.py` / `patrol_node` 실행 전 `sudo apt update && sudo apt install -y ros-jazzy-navigation2 ros-jazzy-nav2-bringup` 필요 (`nuclear_manager`·`mock_facility_servers`·`poc6_decon_arm_sim.py`는 바로 실행 가능)
+  - `ros-jazzy-navigation2`, `ros-jazzy-nav2-bringup`(`nav2_msgs`) 설치 완료 확인 (신규 PC 세팅 시 미설치 상태라면 `sudo apt update && sudo apt install -y ros-jazzy-navigation2 ros-jazzy-nav2-bringup` 필요)
   - `colcon build` 시 타 워크스페이스 예제 패키지가 섞여 있으면 `--packages-select nuclear_interfaces nuclear_decon_arm nuclear_fleet_nav nuclear_manager`로 선택 빌드 권장
   - 공유 PC GitHub 자격증명이 팀원 계정(`SongHS-dev`)으로 저장되어 있어 개인 레포(`dduter/Git`) 푸시 시 `403` 발생 → 팀 레포 `yongsoo-practice` 브랜치 활용 또는 `dduter` PAT 재인증 필요
 - 자동화 테스트 격리 시: 반드시 `ROS_DOMAIN_ID=59` 사용 및 명시적 PID 종료 (`pkill -f` 금지)
