@@ -353,20 +353,52 @@
 
 ## 세션 추가 기록 — 2026-12-11 (데스크탑 PC · v6.1 시설 씬·안전 자동문·3분기 컨베이어·순찰·관제 풀 통합)
 
-### 1. 구현 완료 항목
-- **에셋 통합 정리**: `origin/wonjun`의 재사용 에셋을 `isaacpjt/assets/`로 이관(`nvidia_*` 대용량 캐시는 `.gitignore` 처리), `isaac_sim_ours/` 제거.
-- **v6.1 3D 시설 씬 (`isaacpjt/facility_v6/`)**: `config/facility_v6_zones.yaml` · `config/maps/facility_v6.pgm` · `layout_spec.py` · `facility_v6_builder.py` · `sim_v6_runner.py` 구축 (`27.5m × 17.8m`, 42개 차폐벽, 음압 제염부스 ↔ 밀폐 오버팩 핫셀 직접 연결, `5.05m` 지게차 통로, `ARM #1` 리치 `1.6~1.9m`, 로봇 5대 고정).
-- **산업안전 자동문·에어락 (`auto_door_controller.py`)**: 4대 자동문(`CLEAN+RPM`, `QUARANTINE+3초 바퀴제염`, `PATROL AIRLOCK 2.2m 이중 롤업문+3초 제염`, `HOTCELL 320L 밀봉 출구`) + 4개 셔터 인터락 구현.
-- **3분기 컨베이어·목업 팔레트 (`conveyor_router.py`, `mockup_pallet_factory.py`)**: 고준위→저준위 3분기(`[1]` 밀폐 차폐 바이패스 / `[2]` 제염 PASS 청정 리턴·FAIL 공유벽 직행 / `[3]` Clean 픽업), 북측 `Load A` 단축 + 3초 인터락 동쪽 크로스 트랜스퍼 / `Load B` 남쪽 배출, 남측 320L 오버팩+1×1 팔레트 및 내부 `320L Lid Magazine` 구현.
-- **순찰로봇 & SCADA 관제 통합**: `HOME_SAFE`/`Q_SAFE` ALARA 비상 대피 분리, `/facility/gate/state` 폐루프 에어락 핸드셰이크, `front_hawk` 상시 비활성화(`0%` 유휴 GPU) + On-Demand 1프레임 PNG 스냅샷, `nuclear_manager` SCADA API(`/api/v6/gate`, `/api/v6/snapshot`, `/api/v6/conveyor_drum`, `/api/v6/snapshot_file/<name>`) 연동.
+### 1. 타임라인별 작업 이력
+| 단계 (Phase) | 커밋 해시 | 핵심 산출물 및 변경 내용 |
+|---|---|---|
+| **1. 공용 에셋 정리 & 아키텍처 도안 확정 (v2→v6.1)** | `e34717b` | `origin/wonjun` 재사용 에셋을 `isaacpjt/assets/`로 통합(`nvidia_*` 대용량 캐시는 `.gitignore` 처리), `isaac_sim_ours/` 삭제. 방사선 차폐·로봇 리치·교차 동선을 반영해 v6.1 도안 확정 (`Load A` 단축 + `ARM #1` 중앙 `<2.0m`, 음압 제염부스↔핫셀 공유벽 직결, 5.05m 지게차 통로, 로봇 5대 고정) |
+| **2. v6.1 3D 시설 씬 & 2D 맵 구축** | `e34717b` | `config/facility_v6_zones.yaml`, `config/maps/facility_v6.pgm` (`550×356 @ 0.05m/px`), `config/nav2_patrol_v6.yaml`, `isaacpjt/facility_v6/{layout_spec,facility_v6_builder,sim_v6_runner}.py` 구축 |
+| **3. 산업안전 자동문·3분기 컨베이어·목업 팔레트** | `e34717b` | `auto_door_controller.py`(4대 자동문+4개 음압 셔터 상호 배타 인터락), `conveyor_router.py`(고→저 선량순 3분기 + 북측 `Load A` 3초 교차 인터락 + 남측 320L), `mockup_pallet_factory.py`(2×2 목업 팔레트·320L+1×1 팔레트·내부 `320L Lid Magazine`) |
+| **4. 순찰로봇 ALARA·에어락·스냅샷 & SCADA 통합** | `e34717b` | `patrol_planner.py`·`patrol_safety.py`·`patrol_node.py`·`carter_usd_setup.py` (`HOME_SAFE`/`Q_SAFE` 분리 대피, `/facility/gate/state` 폐루프 에어락 핸드셰이크, On-Demand 1프레임 PNG 스냅샷), `manager_node.py`·`dashboard_server.py` (`/api/v6/gate`, `/api/v6/snapshot`, `/api/v6/conveyor_drum`, `/api/v6/snapshot_file/<name>`) |
+| **5. 단위·실실행 E2E 검증 & 문서화** | `e34717b` + 본 커밋 | `test_facility_v6.py` 포함 `48/48 PASS`, Isaac Sim 5.1.0 + Nav2 + Patrol Airlock + SCADA 풀 E2E `SUCCEEDED`, `isaacpjt/facility_v6/README.md` · `ros_contract.yaml` · `worklog_yong.md` · `handoff_yong.md` 갱신 |
 
-### 2. 주요 트러블슈팅 & 해결 (실측 검증)
-1. **외부 USD 에셋 `xformOp:translate already exists` 오류**: 참조 에셋을 직접 변환하지 않고 래퍼 Xform(`prim_path`) 아래 자식(`prim_path/Asset`)으로 참조해 해결.
-2. **스냅샷 `RenderProduct` 누수로 FPS `14.9` 저하**: `omni.replicator` `rgb_annot.detach([rp])` 예외(`'HydraTexture' has no attribute 'split'`)로 `rp.destroy()`가 건너뛰어지며 3개 RTX 뷰포트가 상시 잔존 → `try/finally` + `rgb_annot.detach()` 무인자 호출 및 `front_hawk` 상시 ActionGraph 비활성화로 해결.
-3. **중복 `PhysicsScene` 경고 및 ABI 충돌**: `World()` 생성 `/physicsScene`과 빌더 `/World/PhysicsScene` 중복 → 스테이지 내 `UsdPhysics.Scene` 존재 여부 확인 후 생성; 부모 쉘 `/opt/ros/jazzy` 환경변수 혼입 시 Isaac Sim Python 3.11 `_rclpy_pybind11` 크래시 → `env -u PYTHONPATH -u AMENT_PREFIX_PATH` + 내장 `jazzy/lib` 격리로 해결.
-4. **Nav2 180° 제자리 회전 정지마찰 데드락 (`cmd_vel = (0.0, 0.05)`)**: `RotationShimController`의 `max_angular_accel: 1.1 × dt 0.05s = 0.055 rad/s`가 Nova Carter 캐스터 휠 정지마찰력 미만이라 `odom=0` 피드백 루프에 갇힘 → `max_angular_accel: 6.0, closed_loop: False` 적용으로 180° 회전 정상화.
-5. **에어락 1.6초 고정 대기 중 인터락 정상 차단**: 20 FPS 실속도에서 북측 문 폐쇄 완료 전 남측 문 개방 요청이 하드웨어 인터락에 차단됨 → `/facility/gate/state` 구독 기반 **폐루프 리미트스위치 핸드셰이크**로 개선.
+### 2. 주요 시행착오 & 트러블슈팅
+1. **외부 USD 에셋 `xformOp:translate already exists` 오류**
+   - **근본 원인**: NVIDIA 캐시 에셋(`stainlesssteelibctank_a01.usd`) 루트 프림에 이미 `xformOp:translate`가 존재해 직접 `AddTranslateOp()` 호출 시 `pxr.Tf.ErrorException` 발생.
+   - **해결**: `facility_v6_builder.py` `_try_reference_asset()`에서 상위 래퍼 `Xform`(`prim_path`)에 위치/회전을 주고 하위 자식(`prim_path/Asset`)에 USD 참조를 부착, 참조 로봇의 `UsdPhysics.Joint`도 함께 비활성화.
+2. **스냅샷 `RenderProduct` 누수로 FPS `14.9` 급락**
+   - **근본 원인**: `omni.replicator` `rgb_annot.detach([rp])` 호출 시 `'HydraTexture' object has no attribute 'split'` 예외가 발생해 `rp.destroy()`가 건너뛰어지며 3개 RTX 뷰포트(`1440×960`×2 + `960×540`)가 상시 잔존.
+   - **해결**: `sim_v6_runner.py` `_capture_camera_png()`에 `try/finally` + 무인자 `rgb_annot.detach()` + `rp.destroy()` 적용, `carter_usd_setup.py` `configure_on_demand_snapshot_camera()`에서 `front_hawk` 상시 ActionGraph를 완전 비활성화(`0%` 유휴 GPU).
+   - **검증**: 3D 상단/투시/순찰카메라 캡처 3/3 성공 및 단독 FPS `14.9 → 23.3 FPS` 회복.
+3. **중복 `PhysicsScene` 경고 & Isaac Sim Python 3.11 ROS 2 ABI 충돌**
+   - **근본 원인**: `World()`의 `/physicsScene`과 빌더의 `/World/PhysicsScene`이 중복 생성됐고, 부모 쉘에 `source /opt/ros/jazzy/setup.bash`가 섞일 때 Python 3.11 `_rclpy_pybind11`이 시스템 Ubuntu 24.04 Jazzy C++ 라이브러리를 로드해 `Aborted (core dumped)` 발생.
+   - **해결**: 빌더에서 `any(p.IsA(UsdPhysics.Scene))` 체크로 단일 `PhysicsScene` 보장 + 실행 시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH` 및 Isaac Sim 내장 `jazzy/lib` 전용 `LD_LIBRARY_PATH` 격리.
+4. **Nav2 180° 제자리 회전 정지마찰 데드락 (`cmd_vel = (0.0, 0.05)`)**
+   - **근본 원인**: `Bay B` 도달 후 `AIRLOCK_NORTH_WAIT`로 180° 선회 시 `RotationShimController`가 `odom.twist.angular.z(0.0) + max_angular_accel(1.1) × dt(0.05s) = 0.055 rad/s`를 명령했으나 Nova Carter 캐스터 휠 정지마찰력 미만이라 `odom=0` 피드백 루프에 120초간 고착.
+   - **해결**: `config/nav2_patrol_v6.yaml` 및 `config/nav2_patrol.yaml`에서 `RotationShimController`를 `max_angular_accel: 6.0`, `closed_loop: False`로 변경.
+   - **검증**: 180° 회전 시 즉시 `0.75 rad/s` 도달, `Bay B → AIRLOCK_NORTH_WAIT` 정상 진입.
+5. **에어락 1.6초 고정 대기 중 하드웨어 인터락 정상 차단**
+   - **근본 원인**: 20 FPS 실속도에서 북측 문 폐쇄 완료(`~1.85s`) 직전 1.6초 고정 대기 후 남측 문 개방 명령이 발행돼 `AIRLOCK_INTERLOCK_BLOCKED_BY:patrol_airlock_north`로 차단됨.
+   - **해결**: `patrol_node.py`가 `/facility/gate/state`를 구독해 `CLOSED`/`OPEN` 리미트스위치 상태를 확인하는 **폐루프 에어락 핸드셰이크**(`_wait_for_door_status`)로 전환.
+   - **검증**: `HOME_SAFE → Bay B → Patrol Airlock(북 개방→진입→북 폐쇄→남 개방→퇴출→남 폐쇄) → Q2` 전 구간 `SUCCEEDED`, `airlock_invariant_ok=True`.
 
-### 3. 검증 수치
-- **단위 테스트**: **`48 / 48 PASS`** (`2.28s`, 0 skipped).
-- **Isaac Sim 5.1.0 실실행 E2E (`ROS_DOMAIN_ID=59`)**: 3D 상단/투시/순찰카메라 캡처 성공, 4가지 드럼 컨베이어 라우팅 PASS(`exposed_to_open_air_while_contam=false`), SCADA 자동문·이중 인터락·컨베이어·On-Demand PNG 스냅샷 다운로드 PASS, `Nav2 + Patrol Airlock` 자율주행(`HOME_SAFE → Bay B → Patrol Airlock → Q2`) **`SUCCEEDED` (`alerts=0`, `airlock_invariant_ok=True`)**.
+### 3. 기술 전환 및 최적화 사례
+| 영역 | Before | After | 정량 효과 |
+|---|---|---|---|
+| **Patrol Airlock 도어 기구** | `1.8m` 폭 수평 슬라이딩(`slide_x`, 개방 시 문짝이 통로 돌출) + 고정 1.6초 대기 | `2.2m` 폭 수직 클린룸 롤업문(`axis: z`) + `/facility/gate/state` 폐루프 핸드셰이크 | 통로 돌출 장애물 `0m`, FPS 변동과 무관하게 동시 개방 `0건` 보장 |
+| **순찰 카메라 운용** | 상시 스트리밍 또는 완전 삭제(로그 불가) | `front_hawk` ActionGraph 비활성화 + `omni.replicator` 1프레임 On-Demand PNG (`try/finally` 즉시 파괴) | 평시 GPU 부하 `0%`, 경보·요청 시 `497 KB` PNG 즉시 저장 및 SCADA 서빙 |
+| **격리실 비상 대피(ALARA)** | 전 구역 일괄 `HOME_SAFE` 복귀 (오염 상태 청정구역 역진입 위험) | 청정구역→`HOME_SAFE`, 격리실→`Q_SAFE` 분리 대피 (`select_safe_retreat_target`) | 고선량(`≥2.0 mSv/h`) 비상 시 청정 저장고 교차오염 `0%` |
+| **컨베이어·자동문 물리** | 다중 물리 롤러·고정 기구 | 키네마틱 경로 라우팅 + 1-DOF 슬라이딩/롤업(변경 시에만 USD 갱신) + 단일 `PhysicsScene` | 4가지 드럼 케이스 전 경로 결정적 검증 + `20.9~23.3 FPS` 안정 구동 |
+
+### 4. 시도했으나 미채택 · 보류한 접근 (Tried & Discarded)
+| 시도 내용 | 미채택 / 보류 사유 | 대안 / 현재 상태 |
+|---|---|---|
+| **`image-generator` 서브에이전트 도안 생성** | `HTTP 503 UNAVAILABLE` (모델 용량 부족) 및 텍스트/좌표 정밀도 한계 | Python `matplotlib` 160 DPI 정밀 CAD 도안 스크립트로 전환 (오타 `0`, cm 단위 정합) |
+| **제염 PASS/FAIL 공용 `Diverter #3` 롤러 & 개방형 `ARM #2`** | 표면오염 잔존 드럼(FAIL)과 청정 드럼(PASS)의 롤러 교차오염 및 작업홀 대기 노출 위험 | 음압 제염부스 ↔ 밀폐 오버팩 핫셀 공유벽 직결(`Sealed Direct FAIL Shutter`) + 전용 `Clean PASS Auto Shutter` 채택 |
+| **`Bay A/B Outfeed` 대안 A(1터널 4방향)·B(디스펜서)·C(7축 레일)** | 3안 비교 도안(`bay_ab_options_abc.png`) 검토 후 기존 v6.1 구조(단축 `Load A` + 동쪽 인터락 Outfeed + `Load B` 남쪽 Outfeed) 유지 결정 | 현행 v6.1 확정안 유지 (`facility_draft_v6.md`) |
+| **64 MB 단일 `facility_v6.usd` 바이너리 Git 커밋** | 외부 참조가 평탄화되어 64 MB로 비대화(Git 저장소 오염) | `isaacpjt/facility_v6/*.usd` `.gitignore` 처리 + 경량 Python USD 빌더(`368 KB`)로 코드 관리 |
+
+### 5. 핵심 성과 지표 요약 (발표 · 포트폴리오용)
+- **자동화 단위 테스트**: `isaacpjt/facility_v6/test_facility_v6.py` 포함 전 4개 패키지 **`48 / 48 PASS`** (`2.28s`, `0 skipped`), `colcon build --symlink-install` 전 패키지 통과.
+- **Isaac Sim 5.1.0 실실행 풀 E2E (`ROS_DOMAIN_ID=59`)**: 3D 상단/투시/1인칭 스냅샷 렌더 정상, 4가지 드럼 컨베이어 라우팅 PASS(`exposed_to_open_air_while_contam=false`), SCADA 자동문·이중 인터락·컨베이어·PNG 스냅샷 서빙 PASS, `Nav2 + Patrol Airlock` 자율주행 **`SUCCEEDED` (`alerts=0`, `airlock_invariant_ok=True`)**.
+- **실측 성능 및 후속 마감 항목**: 단일 PC 풀스택(Isaac Sim RayTraced + Nav2 + SCADA + 로봇 4종) 실측 **`20.9 FPS`**(단독 `23.3 FPS`); 후속 미세 보완 3건(`FloorBase` +2mm 바닥 그리드 정리, 2-PC 분산 `30 FPS+`, SCADA 중앙 2D 캔버스 v6.1 동기화)을 `handoff_yong.md`와 `isaacpjt/facility_v6/README.md`에 명시.
