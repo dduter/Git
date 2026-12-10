@@ -141,3 +141,75 @@ def test_lrs_drain_sump_interlock_and_ur10_poc6_compiles():
     poc6 = REPO_ROOT / "src" / "nuclear_decon_arm" / "scripts" / "poc6_decon_arm_sim.py"
     assert poc6.is_file()
     py_compile.compile(str(poc6), doraise=True)
+
+
+def test_isaacpjt_decon_booth_builder_is_cpu_import_safe_and_yaml_aligned():
+    import sys
+
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from isaacpjt.decon_booth.decon_booth_builder import (
+        load_decon_booth_config,
+        local_point_to_world,
+        solve_ur10_planar_6dof_ik,
+    )
+
+    cfg = load_decon_booth_config(REPO_ROOT / "config" / "facility_zones.yaml")
+    assert cfg["booth_prim_path"] == "/World/Facility/DeconGlassBooth"
+    assert cfg["booth_rect_xy"] == [-6.6, -5.4, -3.6, -1.8]
+    assert cfg["turntable_center_xyz"] == (-5.1, -3.6, 0.0)
+    assert cfg["default_spray_mode"] == "cone"
+
+    world_pt = local_point_to_world(cfg["turntable_center_xyz"], cfg["yaw_deg"], (0.0, 1.55, 0.16))
+    assert abs(world_pt[0] - (-5.1)) < 1e-6
+    assert abs(world_pt[1] - (-2.05)) < 1e-6
+
+    q = solve_ur10_planar_6dof_ik((-1.15, 0.0, 0.42), (-0.60, 0.0, 0.65), (1.0, 0.0, 0.0))
+    assert q.shape == (6,)
+    assert all(abs(float(v)) <= 3.2 for v in q)
+
+    exporter = REPO_ROOT / "isaacpjt" / "decon_booth" / "export_decon_booth_usd.py"
+    assert exporter.is_file()
+    py_compile.compile(str(exporter), doraise=True)
+
+
+def test_decon_ros_bridge_estop_aborts_loading_and_blocks_duplicate_start():
+    import rclpy
+    from std_msgs.msg import Bool
+    from nuclear_decon_arm.decon_ros_bridge import ACTIVE_DECON_STAGES, DeconRosBridge
+
+    assert "LOADING" in ACTIVE_DECON_STAGES
+    assert "SPOT_RESPRAY" in ACTIVE_DECON_STAGES
+    assert "UNLOADING" in ACTIVE_DECON_STAGES
+
+    inited_here = False
+    if not rclpy.ok():
+        rclpy.init()
+        inited_here = True
+    node = None
+    try:
+        fsm = DeconProcessFSM(load_duration_sec=2.0, chem_duration_sec=4.0, rinse_duration_sec=4.0, dry_duration_sec=1.0)
+        node = DeconRosBridge(fsm=fsm, default_scenario="loose", node_name="test_decon_bridge")
+
+        ok1, _ = node.start_cycle(drum_id="DRUM_BRIDGE_01", scenario="spot")
+        assert ok1 is True
+        assert fsm.stage == "LOADING"
+
+        # Duplicate start while active must be rejected
+        ok_dup, msg_dup = node.start_cycle(drum_id="DRUM_BRIDGE_02")
+        assert ok_dup is False and "진행 중" in msg_dup
+
+        # E-Stop during LOADING (previously missed!) must immediately abort
+        node._on_estop(Bool(data=True))
+        assert fsm.stage == "ABORTED"
+        assert fsm.north_shutter_open is False
+        assert fsm.east_shutter_open is False
+
+        # Start while E-Stop active must be blocked
+        ok_estop, _ = node.start_cycle(drum_id="DRUM_BRIDGE_03")
+        assert ok_estop is False
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if inited_here and rclpy.ok():
+            rclpy.shutdown()

@@ -60,6 +60,21 @@ cells:
     overpack_lid_stand_xy: [-3.2, -3.5]
     overpack_spawn_mode: "event_driven_when_dock_clear"
 
+  decon_booth:
+    # Enclosed Pass-Through Glass Decon Booth (aligned with HMI layout_v2 & poc6_decon_arm_sim.py)
+    # Flow: Conveyor Diverter #2 (North) -> Turntable (36-cell UR10 wet spray) -> East Exit Dock
+    #       DECON_PASS -> Clean transfer / DECON_FAIL_OVERPACK -> East 320L Overpack Cell
+    booth_prim_path: "/World/Facility/DeconGlassBooth"
+    booth_rect_xy: [-6.6, -5.4, -3.6, -1.8]     # [x_min, y_min, x_max, y_max]
+    turntable_center_xyz: [-5.1, -3.6, 0.0]     # Booth local origin in facility /map frame
+    yaw_deg: 0.0
+    ur10_local_base_xyz: [-1.15, 0.0, 0.42]     # World: [-6.25, -3.6, 0.42]
+    north_intake_xy: [-5.1, -2.05]              # North shutter intake from Conveyor Diverter #2
+    east_exit_dock_xy: [-3.55, -3.6]            # East shutter discharge (Clean PASS / Overpack FAIL)
+    overpack_handoff_xy: [-3.0, -3.6]           # Direct east handoff into 320L Overpack Cell
+    default_spray_mode: "cone"                  # Render-safe default; GPU PC supports fluid|particles|cone
+    robot_type: "ur10"
+
 lanes:
   clean_lane:
     y_center_m: 2.2

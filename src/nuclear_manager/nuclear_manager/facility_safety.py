@@ -645,6 +645,8 @@ class FacilitySafetyEngine:
         y_min = float(bounds.get("y_min_m", -6.5))
         y_max = float(bounds.get("y_max_m", 6.5))
         custom = self.facility_zones.get("layout_v2", {})
+        decon_cell = self.facility_zones.get("cells", {}).get("decon_booth", {})
+        default_decon_rect = decon_cell.get("booth_rect_xy", [-6.6, -5.4, -3.6, -1.8])
         return {
             "x_min": float(custom.get("x_min", x_min)),
             "x_max": float(custom.get("x_max", x_max)),
@@ -655,7 +657,7 @@ class FacilitySafetyEngine:
             "keepout_x": float(custom.get("keepout_x", 0.35)),
             "central_gate_y": float(custom.get("central_gate_y", 2.2)),
             "isolation_gate_x": float(custom.get("isolation_gate_x", 5.8)),
-            "decon_booth_rect": list(custom.get("decon_booth_rect", [-6.6, -5.4, -3.6, -1.8])),
+            "decon_booth_rect": list(custom.get("decon_booth_rect", default_decon_rect)),
             "overpack_cell_rect": list(custom.get("overpack_cell_rect", [-3.0, -5.4, -0.5, -1.8])),
         }
 

@@ -1,15 +1,18 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
-- **마지막 작업 PC**: 공동 GPU PC (`IsaacSim12`, RTX 5080 Laptop GPU / Ubuntu 24.04 / ROS 2 Jazzy / Isaac Sim 5.1.0)
-- **마지막 갱신**: 2026-12-10 17:00
+- **마지막 작업 PC**: 개인 PC (노트북 / Ubuntu 24.04 / ROS 2 Jazzy)
+- **마지막 갱신**: 2026-12-10 18:57
 - **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`, 프로젝트 전용) / `yongsoo-practice` (`3a31b2e`, 실습 파일 아카이브)
 - **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 `UR10` (`nuclear_decon_arm`)
   - *(타 파트 아카이빙 완료: `Forklift B`·`nuclear_arm_control` → 개인 레포 `dduter/Git` 백업 후 팀 브랜치 제거)*
   - *(실습 파일 분리 완료: `L0~L11`·`pick_place_color.py`·캡처 사진 2장·비디오 8개 총 34개 → `yongsoo-practice` 브랜치 아카이빙, `yongsoo` 브랜치에서 `isaacpjt/`·`src/basic/` 제거)*
 
 ## 1. 완료 및 검증된 상태 (100% PASS)
-- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **40 / 40 PASS** (`1 skipped` — PIL 미설치 환경 폴백 테스트, PIL 설치 PC 기준 41/41 PASS; `colcon build --packages-select nuclear_interfaces nuclear_decon_arm nuclear_fleet_nav nuclear_manager` 4개 패키지 통과)
-- **격리 제염실 `UR10` 6축 2탱크 습식 제염 (`nuclear_decon_arm`) — GPU PC 실검증 PASS**:
+- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **42 / 42 PASS** (`1 skipped` — PIL 폴백 테스트; `colcon build --packages-select nuclear_decon_arm nuclear_manager` 통과 + `ROS_DOMAIN_ID=59` 제염 E2E PASS)
+- **격리 제염실 `UR10` 6축 2탱크 습식 제염 (`nuclear_decon_arm` + `isaacpjt/decon_booth/`) — 설계 1~4단계 & ROS 2 브리지 완료**:
+  - `config/facility_zones.yaml` `cells.decon_booth` 좌표 확정(`[-6.6,-5.4,-3.6,-1.8]`, 중심 `[-5.1,-3.6,0.0]`) 및 `facility_safety.py` HMI 평면도 단일 소스 동기화
+  - `isaacpjt/decon_booth/decon_booth_builder.py` · `export_decon_booth_usd.py`: CPU import-safe 재사용 USD 빌더(렌더링 안전 `cone` 기본 + GPU `particles`/`fluid` 옵션, `PhysicsScene` 중복 없는 익스포터)
+  - `decon_ros_bridge.py` · `decon_node.py` · `poc6_decon_arm_sim.py --ros2 --facility-pose`: Isaac Sim ↔ ROS 2 실시간 브리지(`/decon_arm/start_decon`, `/abort_decon`, `/command_json`, `/status_json`, `/nova_carter/estop`), 전 활성 단계(`LOADING`/`VERIFY`/`SPOT_RESPRAY`/`UNLOADING` 포함) E-Stop 차단 보강
   - `decon_engine.py`: 36셀(측면 32 + 상단 뚜껑 4셀 45° 분사) 3D 커버리지 엔진, 롤러 턴테이블 `LOADING`→분사→`VERIFY`→지능형 `SPOT_RESPRAY`→90° `UNLOADING`, LRS 배수 인터록(`80%/90%`)·에어락 셔터
   - `scripts/poc6_decon_arm_sim.py`: Isaac Sim 5.1 공식 내장 `UR10` 6축 IK + 유리 셔터 + 3모드 스위치(`--spray-mode fluid|particles|cone`, `--scenario loose|spot|fixed`) + 36개 오염 패치 실시간 제거 시각화
   - **GPU PC 패치 & 실검증 완료 (`RTX 5080 Laptop GPU`)**: `UsdShade.Material(...)` 래핑 + `enable_gpu_dynamics(True)`/`set_broadphase_type("GPU")` 적용으로 `fluid`/`particles` 모드 폴백 없이 정상 구동 확인:
