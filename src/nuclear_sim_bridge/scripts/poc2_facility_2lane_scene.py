@@ -28,7 +28,7 @@ from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, UsdGeom
 
 ROOT = Path(__file__).resolve().parents[3]
-ZONES = yaml.safe_load((ROOT / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+ZONES = yaml.safe_load((ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
 
 
 def add_wall(name: str, x: float, y: float, sx: float, sy: float, sz: float, color=(0.58, 0.59, 0.60)):

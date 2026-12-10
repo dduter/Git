@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 @pytest.fixture
 def safety_setup(tmp_path):
     drum_specs = yaml.safe_load((REPO_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
-    facility_zones = yaml.safe_load((REPO_ROOT / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+    facility_zones = yaml.safe_load((REPO_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
     guard = SafetyGuard(drum_specs)
     validator = RuleValidator(drum_specs, facility_zones, guard)
     engine = FacilitySafetyEngine(drum_specs, facility_zones, guard, validator, log_dir=tmp_path)

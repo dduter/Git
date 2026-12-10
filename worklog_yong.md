@@ -402,3 +402,17 @@
 - **자동화 단위 테스트**: `isaacpjt/facility_v6/test_facility_v6.py` 포함 전 4개 패키지 **`48 / 48 PASS`** (`2.28s`, `0 skipped`), `colcon build --symlink-install` 전 패키지 통과.
 - **Isaac Sim 5.1.0 실실행 풀 E2E (`ROS_DOMAIN_ID=59`)**: 3D 상단/투시/1인칭 스냅샷 렌더 정상, 4가지 드럼 컨베이어 라우팅 PASS(`exposed_to_open_air_while_contam=false`), SCADA 자동문·이중 인터락·컨베이어·PNG 스냅샷 서빙 PASS, `Nav2 + Patrol Airlock` 자율주행 **`SUCCEEDED` (`alerts=0`, `airlock_invariant_ok=True`)**.
 - **실측 성능 및 후속 마감 항목**: 단일 PC 풀스택(Isaac Sim RayTraced + Nav2 + SCADA + 로봇 4종) 실측 **`20.9 FPS`**(단독 `23.3 FPS`); 후속 미세 보완 3건(`FloorBase` +2mm 바닥 그리드 정리, 2-PC 분산 `30 FPS+`, SCADA 중앙 2D 캔버스 v6.1 동기화)을 `handoff_yong.md`와 `isaacpjt/facility_v6/README.md`에 명시.
+
+
+---
+
+## 2026-12-11 (08:38 ~ 08:50) — `facility_v6` 버전 표기 전면 제거 및 정식 기본값 승격 (`yongsoo` 브랜치)
+
+### 1. 작업 개요 및 커밋 이력
+- 확정된 `27.5m × 17.8m` 시설 코드·설정·맵·USD 경로·SCADA API에서 임시 버전 표기(`v6`/`v6.1`)를 전면 제거하고 프로젝트 정식 기본값으로 승격.
+- 기존 `18m × 13m` 2-라인 PoC 설정(`facility_zones.yaml`, `nav2_patrol.yaml`)은 `facility_2lane_zones.yaml`, `nav2_patrol_2lane.yaml`로 분리 보존해 기존 PoC 스크립트·회귀 테스트 호환성 유지.
+- 주요 변경: `isaacpjt/facility/` (`facility_builder.py`, `sim_runner.py`, `test_facility.py`), `config/facility_zones.yaml`, `config/nav2_patrol.yaml`, `config/maps/facility.{pgm,yaml}`, `/World/Facility`, `/api/facility/*`, `patrol_nav2.launch.py` 기본값 승격, `build_facility_map()`·`FacilitySafetyEngine` 자동 호환.
+
+### 2. 검증 결과
+- 활성 코드/설정 대상 잔존 `v6` 참조 검색: **0건**.
+- `colcon build --symlink-install` 전 4개 패키지(`nuclear_interfaces`, `nuclear_decon_arm`, `nuclear_fleet_nav`, `nuclear_manager`) 통과 및 `pytest` **`48 / 48 PASS`** (`3.42s`, 0 skipped).

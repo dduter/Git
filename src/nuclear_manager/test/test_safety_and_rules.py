@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 @pytest.fixture
 def configs():
     drum_specs = yaml.safe_load((REPO_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
-    facility_zones = yaml.safe_load((REPO_ROOT / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+    facility_zones = yaml.safe_load((REPO_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
     return drum_specs, facility_zones
 
 

@@ -138,11 +138,13 @@ class FacilitySafetyEngine:
         self.critical_dose_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0)) * 2.0
 
         gates = facility_zones.get("gates", {})
+        clean_gate_cfg = gates.get("clean_auto_door") or gates.get("clean_gate") or {}
+        quarantine_gate_cfg = gates.get("quarantine_auto_door") or gates.get("quarantine_gate") or {}
         self.clean_gate_xy: Tuple[float, float] = tuple(
-            map(float, gates.get("clean_gate", {}).get("center_xy", [0.0, 2.2]))
+            map(float, clean_gate_cfg.get("center_xy", [0.0, 2.2]))
         )
         self.quarantine_gate_xy: Tuple[float, float] = tuple(
-            map(float, gates.get("quarantine_gate", {}).get("center_xy", [0.0, -2.5]))
+            map(float, quarantine_gate_cfg.get("center_xy", [0.0, -2.5]))
         )
 
         # Canonical ISO 10218-2 dock coordinates from facility_zones.yaml
@@ -638,27 +640,31 @@ class FacilitySafetyEngine:
         return False, ""
 
     def build_facility_layout_spec(self) -> Dict:
-        """Export YAML-driven facility geometry so future 22m x 16m scene updates sync the HMI automatically."""
+        """Export YAML-driven facility geometry so scene updates sync the HMI automatically."""
+        fac = self.facility_zones.get("facility", {})
+        fac_bounds = fac.get("bounds_m", {})
         bounds = self.facility_zones.get("building", {})
-        x_min = float(bounds.get("x_min_m", -7.5))
-        x_max = float(bounds.get("x_max_m", 11.0))
-        y_min = float(bounds.get("y_min_m", -6.5))
-        y_max = float(bounds.get("y_max_m", 6.5))
+        x_min = float(fac_bounds.get("x_min", bounds.get("x_min_m", -7.5)))
+        x_max = float(fac_bounds.get("x_max", bounds.get("x_max_m", 11.0)))
+        y_min = float(fac_bounds.get("y_min", bounds.get("y_min_m", -6.5)))
+        y_max = float(fac_bounds.get("y_max", bounds.get("y_max_m", 6.5)))
         custom = self.facility_zones.get("layout_v2", {})
         decon_cell = self.facility_zones.get("cells", {}).get("decon_booth", {})
+        enclosures = self.facility_zones.get("enclosures", {})
         default_decon_rect = decon_cell.get("booth_rect_xy", [-6.6, -5.4, -3.6, -1.8])
+        default_overpack_rect = enclosures.get("overpack_hot_cell", {}).get("rect_xy", [-3.0, -5.4, -0.5, -1.8])
         return {
             "x_min": float(custom.get("x_min", x_min)),
             "x_max": float(custom.get("x_max", x_max)),
             "y_min": float(custom.get("y_min", y_min)),
             "y_max": float(custom.get("y_max", y_max)),
-            "central_wall_x": float(custom.get("central_wall_x", 0.0)),
-            "shielding_wall_y": float(custom.get("shielding_wall_y", -0.3)),
-            "keepout_x": float(custom.get("keepout_x", 0.35)),
-            "central_gate_y": float(custom.get("central_gate_y", 2.2)),
+            "central_wall_x": float(custom.get("central_wall_x", fac.get("central_wall_x_m", 0.0))),
+            "shielding_wall_y": float(custom.get("shielding_wall_y", fac.get("storage_divider_y_m", -0.3))),
+            "keepout_x": float(custom.get("keepout_x", fac.get("central_wall_x_m", 0.35))),
+            "central_gate_y": float(custom.get("central_gate_y", self.clean_gate_xy[1])),
             "isolation_gate_x": float(custom.get("isolation_gate_x", 5.8)),
             "decon_booth_rect": list(custom.get("decon_booth_rect", default_decon_rect)),
-            "overpack_cell_rect": list(custom.get("overpack_cell_rect", [-3.0, -5.4, -0.5, -1.8])),
+            "overpack_cell_rect": list(custom.get("overpack_cell_rect", default_overpack_rect)),
         }
 
     def compute_automated_gate_commands(self) -> Dict[str, str]:

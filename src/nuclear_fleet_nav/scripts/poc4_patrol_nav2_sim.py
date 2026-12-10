@@ -75,7 +75,7 @@ from pxr import Gf, UsdGeom
 enable_extension("isaacsim.ros2.bridge")
 simulation_app.update()
 
-ZONES = yaml.safe_load((ROOT / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+ZONES = yaml.safe_load((ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
 SPECS = yaml.safe_load((ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
 
 

@@ -155,14 +155,14 @@ def test_isaacpjt_decon_booth_builder_is_cpu_import_safe_and_yaml_aligned():
     )
 
     cfg = load_decon_booth_config(REPO_ROOT / "config" / "facility_zones.yaml")
-    assert cfg["booth_prim_path"] == "/World/Facility/DeconGlassBooth"
-    assert cfg["booth_rect_xy"] == [-6.6, -5.4, -3.6, -1.8]
-    assert cfg["turntable_center_xyz"] == (-5.1, -3.6, 0.0)
+    assert cfg["booth_prim_path"] == "/World/Facility/Enclosures/DeconBooth"
+    assert cfg["booth_rect_xy"] == [3.90, 3.80, 7.20, 8.50]
+    assert cfg["turntable_center_xyz"] == (5.55, 5.80, 0.0)
     assert cfg["default_spray_mode"] == "cone"
 
     world_pt = local_point_to_world(cfg["turntable_center_xyz"], cfg["yaw_deg"], (0.0, 1.55, 0.16))
-    assert abs(world_pt[0] - (-5.1)) < 1e-6
-    assert abs(world_pt[1] - (-2.05)) < 1e-6
+    assert abs(world_pt[0] - 5.55) < 1e-6
+    assert abs(world_pt[1] - 7.35) < 1e-6
 
     q = solve_ur10_planar_6dof_ik((-1.15, 0.0, 0.42), (-0.60, 0.0, 0.65), (1.0, 0.0, 0.0))
     assert q.shape == (6,)

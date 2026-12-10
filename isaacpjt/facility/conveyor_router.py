@@ -1,4 +1,4 @@
-"""3-Branch Radiation-Ordered Conveyor Router & North/South Mockup Pallet Supply (v6.1).
+"""3-Branch Radiation-Ordered Conveyor Router & North/South Mockup Pallet Supply.
 
 CPU import-safe deterministic kinematic router coupled to `AutoDoorController`:
 - Intake ordering along +X (HIGHEST -> LOWEST):
@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 import math
 from typing import Dict, List, Optional, Tuple
 
-from isaacpjt.facility_v6.auto_door_controller import AutoDoorController
-from isaacpjt.facility_v6.layout_spec import load_v6_config
-from isaacpjt.facility_v6.mockup_pallet_factory import LidMagazineState, MockupPalletState
+from isaacpjt.facility.auto_door_controller import AutoDoorController
+from isaacpjt.facility.layout_spec import load_facility_config
+from isaacpjt.facility.mockup_pallet_factory import LidMagazineState, MockupPalletState
 
 
 KORAD_DOSE_LIMIT_MSVH = 2.0
@@ -54,7 +54,7 @@ class FacilityConveyorRouter:
     """Kinematic conveyor + North/South pallet + Lid Magazine + Auto-Door orchestrator."""
 
     def __init__(self, cfg: Optional[Dict] = None, door_ctrl: Optional[AutoDoorController] = None):
-        self.cfg = cfg if cfg is not None else load_v6_config()
+        self.cfg = cfg if cfg is not None else load_facility_config()
         self.doors = door_ctrl if door_ctrl is not None else AutoDoorController(self.cfg)
         self.belt_speed_mps = float(self.cfg["conveyors"]["speed_mps"])
         self.belt_z = float(self.cfg["conveyors"]["surface_z_m"])

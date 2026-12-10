@@ -727,13 +727,13 @@ class NovaCarterPatrolNode(Node):
                     self._active_nav_handle = None
 
     def _execute_safe_retreat(self, reason: str, goal_handle) -> bool:
-        """ALARA safe retreat: Q_SAFE inside Quarantine (v6.1) or HOME_SAFE inside Clean Storage."""
+        """ALARA safe retreat: Q_SAFE inside Quarantine or HOME_SAFE inside Clean Storage."""
         target_name, (hx, hy) = self.safety.select_safe_retreat_target(self.patrol_xy)
         self._request_on_demand_snapshot(reason, self.current_zone_hint)
         self._log_debug("WARN", f"Executing safe retreat ({reason}) to {target_name} ({hx:.2f}, {hy:.2f})", phase="RETREAT")
         self._audit("SAFE_RETREAT_START", self.current_zone_hint, f"reason={reason} target={target_name}")
         retreat_wps: List[PatrolWaypoint] = []
-        if not self.planner.is_v6 and self.planner.classify_lane(self.patrol_xy[0], self.patrol_xy[1]) == "CLEAN":
+        if not self.planner.has_patrol_airlock and self.planner.classify_lane(self.patrol_xy[0], self.patrol_xy[1]) == "CLEAN":
             retreat_wps.extend(self.planner.build_route(["Q1"], self.patrol_xy)[:-1])
         retreat_lane = "QUARANTINE" if target_name == "Q_SAFE" else "CLEAN"
         retreat_wps.append(PatrolWaypoint(target_name, hx, hy, 0.0, retreat_lane, is_transition=True))
@@ -889,8 +889,8 @@ class NovaCarterPatrolNode(Node):
                 )
                 self._audit("WAYPOINT_REACHED", wp.zone_id)
 
-                # 2.0 Patrol Airlock closed-loop dual-door interlocked handshake (v6.1)
-                if self.planner.is_v6:
+                # 2.0 Patrol Airlock closed-loop dual-door interlocked handshake
+                if self.planner.has_patrol_airlock:
                     if wp.zone_id == "AIRLOCK_NORTH_WAIT":
                         self._send_gate_cmd("patrol_airlock_south", "CLOSE")
                         if not self.use_mock_nav:
@@ -927,8 +927,8 @@ class NovaCarterPatrolNode(Node):
                     elif wp.zone_id == "AIRLOCK_NORTH_EXIT":
                         self._send_gate_cmd("patrol_airlock_north", "CLOSE")
 
-                # 2a. Mandatory 3.0s Quarantine -> Clean wheel decon checkpoint (handled by airlock controller in v6)
-                if wp.decon_dwell_sec > 0.0 and not self.use_mock_nav and not self.planner.is_v6:
+                # 2a. Mandatory 3.0s Quarantine -> Clean wheel decon checkpoint (handled by airlock controller when patrol airlock is present)
+                if wp.decon_dwell_sec > 0.0 and not self.use_mock_nav and not self.planner.has_patrol_airlock:
                     self.safety.fsm_state = "DECON"
                     self.get_logger().info(
                         f"[DECON] Quarantine->Clean airlock decon dwell at {wp.zone_id} ({wp.decon_dwell_sec:.1f}s)..."
@@ -938,7 +938,7 @@ class NovaCarterPatrolNode(Node):
                         f"Quarantine->Clean decon checkpoint ({wp.decon_dwell_sec:.1f}s) at {wp.zone_id}",
                         phase="DECON",
                     )
-                    if not self._sleep_cancelable(wp.decon_dwell_sec + (1.6 if self.planner.is_v6 else 0.0), goal_handle):
+                    if not self._sleep_cancelable(wp.decon_dwell_sec + (1.6 if self.planner.has_patrol_airlock else 0.0), goal_handle):
                         continue
                     self.safety.fsm_state = "PATROLLING"
                     self._audit("DECON_COMPLETE", wp.zone_id, f"dwell={wp.decon_dwell_sec:.1f}s")

@@ -1,7 +1,7 @@
-"""CPU-safe v6.1 Facility Layout Specification, Geometry Computation & Validation.
+"""CPU-safe Facility Layout Specification, Geometry Computation & Validation.
 
 Single Source of Truth shared by:
-- 3D Isaac Sim USD builder (`facility_v6_builder.py`)
+- 3D Isaac Sim USD builder (`facility_builder.py`)
 - 2D Nav2 occupancy map rasterizer (`nuclear_fleet_nav/map_generator.py`)
 - Industrial Safety Auto-Door & Airlock controller (`auto_door_controller.py`)
 - 3-Branch Radiation-Ordered Conveyor & Pallet router (`conveyor_router.py`)
@@ -19,13 +19,13 @@ import yaml
 
 def find_repo_root() -> Path:
     for candidate in [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]:
-        if (candidate / "config" / "facility_v6_zones.yaml").is_file():
+        if (candidate / "config" / "facility_zones.yaml").is_file():
             return candidate
     return Path(__file__).resolve().parents[2]
 
 
-def load_v6_config(config_path: Optional[Path] = None) -> Dict:
-    path = Path(config_path) if config_path else (find_repo_root() / "config" / "facility_v6_zones.yaml")
+def load_facility_config(config_path: Optional[Path] = None) -> Dict:
+    path = Path(config_path) if config_path else (find_repo_root() / "config" / "facility_zones.yaml")
     with open(path, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
 
@@ -75,7 +75,7 @@ def _wall_segment_y(
     )
 
 
-def compute_facility_v6_walls(cfg: Dict) -> List[WallBox]:
+def compute_facility_walls(cfg: Dict) -> List[WallBox]:
     """Compute exact 3D wall boxes with door/tunnel cutouts and overhead lintels."""
     fac = cfg["facility"]
     b = fac["bounds_m"]
@@ -191,8 +191,8 @@ def compute_facility_v6_walls(cfg: Dict) -> List[WallBox]:
     return walls
 
 
-def validate_v6_layout(cfg: Dict) -> Dict[str, float]:
-    """Verify key industrial safety & reach invariants of the v6.1 layout."""
+def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
+    """Verify key industrial safety & reach invariants of the facility layout."""
     arm1 = cfg["cells"]["kuka_1_sorter"]
     a1x, a1y = float(arm1["base_xyz"][0]), float(arm1["base_xyz"][1])
     reach1 = float(arm1["reach_m"])

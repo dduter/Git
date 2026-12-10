@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Isaac Sim 5.1.0 Live Simulator & ROS 2 Bridge for Nuclear Waste Facility v6.1.
+"""Isaac Sim 5.1.0 Live Simulator & ROS 2 Bridge for Nuclear Waste Facility.
 
 Run with Isaac Sim Python (always unset ROS PYTHONPATH first):
-    env -u PYTHONPATH ~/isaacsim/python.sh isaacpjt/facility_v6/sim_v6_runner.py --headless --capture-views /tmp/v6_views
+    env -u PYTHONPATH ~/isaacsim/python.sh isaacpjt/facility/sim_runner.py --headless --capture-views /tmp/facility_views
 
 Features:
-- Builds full v6.1 3D facility (42 shielding walls, 4 ISO 13849 / Airlock auto-doors,
+- Builds full 3D facility (42 shielding walls, 4 ISO 13849 / Airlock auto-doors,
   4 booth/hot-cell shutters, 3-branch radiation-ordered conveyors, mockup 2x2 pallets,
   South 320L Overpack + internal Lid Magazine, teammate FANUC/ForkliftB placeholders).
 - Spawns Nova_Carter_ROS.usd at HOME_SAFE (25.55, 12.20) with pruned unused sensors
@@ -35,7 +35,7 @@ for p in (str(REPO_ROOT), str(REPO_ROOT / "src" / "nuclear_fleet_nav")):
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="Nuclear Waste Facility v6.1 Isaac Sim 5.1.0 Runner")
+    ap = argparse.ArgumentParser(description="Nuclear Waste Facility Isaac Sim 5.1.0 Runner")
     ap.add_argument("--headless", action="store_true", help="Run Isaac Sim headless")
     ap.add_argument("--no-carter", action="store_true", help="Skip spawning Nova Carter (faster pure-facility test)")
     ap.add_argument("--no-teammate-robots", action="store_true", help="Skip FANUC/ForkliftB visual placeholders")
@@ -82,7 +82,7 @@ def _capture_camera_png(sim_app, cam_path: str, out_png: Path, resolution=(1280,
 
         data = rgb_annot.get_data()
         if data is None or getattr(data, "size", 0) == 0:
-            print(f"[sim_v6_runner] Snapshot empty buffer for {cam_path}", flush=True)
+            print(f"[sim_runner] Snapshot empty buffer for {cam_path}", flush=True)
             return False
         arr = np.asarray(data)
         if arr.ndim == 3 and arr.shape[2] >= 3:
@@ -96,7 +96,7 @@ def _capture_camera_png(sim_app, cam_path: str, out_png: Path, resolution=(1280,
             return True
         return False
     except Exception as exc:
-        print(f"[sim_v6_runner] Snapshot capture warning ({cam_path}): {exc}", flush=True)
+        print(f"[sim_runner] Snapshot capture warning ({cam_path}): {exc}", flush=True)
         return False
     finally:
         if rgb_annot is not None:
@@ -132,26 +132,26 @@ def main() -> int:
         enable_extension("isaacsim.ros2.bridge")
     sim_app.update()
 
-    from isaacpjt.facility_v6.auto_door_controller import AutoDoorController
-    from isaacpjt.facility_v6.conveyor_router import DrumSpecInput, FacilityConveyorRouter
-    from isaacpjt.facility_v6.facility_v6_builder import (
+    from isaacpjt.facility.auto_door_controller import AutoDoorController
+    from isaacpjt.facility.conveyor_router import DrumSpecInput, FacilityConveyorRouter
+    from isaacpjt.facility.facility_builder import (
         apply_door_open_fractions,
-        build_facility_v6_scene,
+        build_facility_scene,
     )
-    from isaacpjt.facility_v6.layout_spec import load_v6_config
-    from isaacpjt.facility_v6.mockup_pallet_factory import spawn_200l_drum
+    from isaacpjt.facility.layout_spec import load_facility_config
+    from isaacpjt.facility.mockup_pallet_factory import spawn_200l_drum
     from nuclear_fleet_nav.carter_usd_setup import (
         configure_carter_ros2_namespace,
         configure_on_demand_snapshot_camera,
         prune_unused_carter_sensors,
     )
 
-    cfg = load_v6_config()
+    cfg = load_facility_config()
     world = World(stage_units_in_meters=1.0)
     world.scene.add_default_ground_plane()
     stage = omni.usd.get_context().get_stage()
 
-    built = build_facility_v6_scene(
+    built = build_facility_scene(
         stage,
         cfg=cfg,
         include_teammate_robots=not args.no_teammate_robots,
@@ -159,13 +159,13 @@ def main() -> int:
         add_lighting=True,
     )
     door_ops = built["door_ops"]
-    print(f"[sim_v6_runner] Built Facility v6.1 | Metrics: {built['metrics']}")
+    print(f"[sim_runner] Built Facility | Metrics: {built['metrics']}")
 
     if args.export_usd:
         export_path = Path(args.export_usd).resolve()
         export_path.parent.mkdir(parents=True, exist_ok=True)
         stage.Export(str(export_path))
-        print(f"[sim_v6_runner] Exported static USD: {export_path}")
+        print(f"[sim_runner] Exported static USD: {export_path}")
 
     # Spawn Nova Carter at HOME_SAFE (25.55, 12.20, yaw=180 deg) with On-Demand snapshot camera
     carter_cam_path: Optional[str] = None
@@ -185,9 +185,9 @@ def main() -> int:
             prune_unused_carter_sensors(stage, carter_prim, keep_front_left_camera=True)
             configure_carter_ros2_namespace(stage, carter_prim, "/nova_carter")
             carter_cam_path = configure_on_demand_snapshot_camera(stage, carter_prim)
-            print(f"[sim_v6_runner] Spawned Nova Carter at HOME_SAFE {p_spawn} | On-Demand cam: {carter_cam_path}")
+            print(f"[sim_runner] Spawned Nova Carter at HOME_SAFE {p_spawn} | On-Demand cam: {carter_cam_path}")
         else:
-            print("[sim_v6_runner] WARNING: Omniverse assets_root unavailable; continuing without Nova Carter USD")
+            print("[sim_runner] WARNING: Omniverse assets_root unavailable; continuing without Nova Carter USD")
 
     door_ctrl = AutoDoorController(cfg)
     conv_router = FacilityConveyorRouter(cfg, door_ctrl=door_ctrl)
@@ -207,14 +207,14 @@ def main() -> int:
 
             if not rclpy.ok():
                 rclpy.init()
-            ros_node = rclpy.create_node("facility_v6_sim_bridge")
+            ros_node = rclpy.create_node("facility_sim_bridge")
             gate_state_pub = ros_node.create_publisher(String, "/facility/gate/state", 10)
             conv_state_pub = ros_node.create_publisher(String, "/facility/conveyor/state", 10)
             snap_saved_pub = ros_node.create_publisher(String, "/nova_carter/snapshot_saved", 10)
 
             def _on_gate_cmd(msg: String):
                 res = door_ctrl.handle_json_command(msg.data)
-                print(f"[sim_v6_runner] Gate cmd -> {res}")
+                print(f"[sim_runner] Gate cmd -> {res}")
 
             def _on_conv_cmd(msg: String):
                 try:
@@ -228,10 +228,10 @@ def main() -> int:
                         post_decon_bq_cm2=float(d.get("post_decon_bq_cm2", 1.0)),
                     )
                     ad = conv_router.inject_drum(spec)
-                    _, t_op = spawn_200l_drum(stage, f"/World/FacilityV6/ActiveDrums/{spec.drum_id}", (ad.xy[0], ad.xy[1], ad.z), ad.route)
+                    _, t_op = spawn_200l_drum(stage, f"/World/Facility/ActiveDrums/{spec.drum_id}", (ad.xy[0], ad.xy[1], ad.z), ad.route)
                     drum_ops[spec.drum_id] = t_op
                 except Exception as exc:
-                    print(f"[sim_v6_runner] Conveyor cmd error: {exc}")
+                    print(f"[sim_runner] Conveyor cmd error: {exc}")
 
             def _on_snap_req(msg: String):
                 pending_snapshots.append(msg.data)
@@ -239,14 +239,14 @@ def main() -> int:
             ros_node.create_subscription(String, "/facility/gate/cmd", _on_gate_cmd, 10)
             ros_node.create_subscription(String, "/facility/conveyor/cmd", _on_conv_cmd, 10)
             ros_node.create_subscription(String, "/nova_carter/snapshot_request", _on_snap_req, 10)
-            print("[sim_v6_runner] ROS 2 bridge node active (/facility/gate/*, /facility/conveyor/*, /nova_carter/snapshot_*)")
+            print("[sim_runner] ROS 2 bridge node active (/facility/gate/*, /facility/conveyor/*, /nova_carter/snapshot_*)")
         except Exception as exc:
-            print(f"[sim_v6_runner] ROS 2 init skipped: {exc}")
+            print(f"[sim_runner] ROS 2 init skipped: {exc}")
             ros_node = None
 
     # Create overview cameras for 3D screenshot capture
-    top_cam = _create_camera_prim(stage, "/World/FacilityV6/Cameras/TopOverview", (13.75, 8.90, 34.0), (13.75, 8.90, 0.0), focal_length=18.0)
-    iso_cam = _create_camera_prim(stage, "/World/FacilityV6/Cameras/IsoPerspective", (2.5, -13.5, 19.5), (14.5, 9.2, 1.0), focal_length=20.0)
+    top_cam = _create_camera_prim(stage, "/World/Facility/Cameras/TopOverview", (13.75, 8.90, 34.0), (13.75, 8.90, 0.0), focal_length=18.0)
+    iso_cam = _create_camera_prim(stage, "/World/Facility/Cameras/IsoPerspective", (2.5, -13.5, 19.5), (14.5, 9.2, 1.0), focal_length=20.0)
 
     world.reset()
     for _ in range(15):
@@ -263,12 +263,12 @@ def main() -> int:
         apply_door_open_fractions(door_ops, door_ctrl.get_open_fractions())
         world.step(render=True)
 
-        ok_top = _capture_camera_png(sim_app, top_cam, vdir / "facility_v6_3d_top.png", (1440, 960))
-        ok_iso = _capture_camera_png(sim_app, iso_cam, vdir / "facility_v6_3d_iso.png", (1440, 960))
+        ok_top = _capture_camera_png(sim_app, top_cam, vdir / "facility_3d_top.png", (1440, 960))
+        ok_iso = _capture_camera_png(sim_app, iso_cam, vdir / "facility_3d_iso.png", (1440, 960))
         ok_snap = False
         if carter_cam_path:
             ok_snap = _capture_camera_png(sim_app, carter_cam_path, vdir / "nova_carter_snapshot.png", (960, 540))
-        print(f"[sim_v6_runner] Captured views: top={ok_top}, iso={ok_iso}, carter_snapshot={ok_snap} -> {vdir}")
+        print(f"[sim_runner] Captured views: top={ok_top}, iso={ok_iso}, carter_snapshot={ok_snap} -> {vdir}")
         door_ctrl.request_close("clean_auto_door", "visual_check")
         door_ctrl.request_close("patrol_airlock_north", "visual_check")
         door_ctrl.step(3.0)
@@ -284,7 +284,7 @@ def main() -> int:
         ]
         for sp in test_drums:
             ad = conv_router.inject_drum(sp)
-            _, t_op = spawn_200l_drum(stage, f"/World/FacilityV6/ActiveDrums/{sp.drum_id}", (ad.xy[0], ad.xy[1], ad.z), ad.route)
+            _, t_op = spawn_200l_drum(stage, f"/World/Facility/ActiveDrums/{sp.drum_id}", (ad.xy[0], ad.xy[1], ad.z), ad.route)
             drum_ops[sp.drum_id] = t_op
         for _ in range(900):
             conv_router.step(0.1)
@@ -296,8 +296,8 @@ def main() -> int:
             if len(conv_router.completed_drums) == len(test_drums):
                 break
         world.step(render=True)
-        print(f"[sim_v6_runner] 4-Case Live Conveyor Test: {json.dumps(conv_router.completed_drums)}")
-        print(f"[sim_v6_runner] Airlock Invariant OK: {door_ctrl.check_airlock_invariant()}")
+        print(f"[sim_runner] 4-Case Live Conveyor Test: {json.dumps(conv_router.completed_drums)}")
+        print(f"[sim_runner] Airlock Invariant OK: {door_ctrl.check_airlock_invariant()}")
 
     # Steady-state simulation & FPS benchmark loop
     t_start = time.monotonic()
@@ -346,14 +346,14 @@ def main() -> int:
                     ok = _capture_camera_png(sim_app, cam_to_use, out_png, (960, 540))
                     if ok:
                         snap_saved_pub.publish(String(data=json.dumps({"path": str(out_png), "reason": reason})))
-                        print(f"[sim_v6_runner] On-Demand snapshot saved: {out_png}")
+                        print(f"[sim_runner] On-Demand snapshot saved: {out_png}")
 
             if args.duration_sec > 0.0 and (now - t_start) >= args.duration_sec:
                 break
     finally:
         elapsed = max(1e-3, time.monotonic() - fps_t0)
         avg_fps = frame_count / elapsed
-        print(f"[sim_v6_runner] Measured steady-state FPS: {avg_fps:.1f} ({frame_count} frames in {elapsed:.1f}s)")
+        print(f"[sim_runner] Measured steady-state FPS: {avg_fps:.1f} ({frame_count} frames in {elapsed:.1f}s)")
         if ros_node is not None:
             import rclpy
             ros_node.destroy_node()

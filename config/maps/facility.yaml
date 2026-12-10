@@ -1,4 +1,4 @@
-image: facility_v6.pgm
+image: facility.pgm
 mode: trinary
 resolution: 0.05
 origin:

@@ -93,9 +93,9 @@ class PatrolSafetyMonitor:
         self.q_safe_xy: Tuple[float, float] = tuple(map(float, pcfg.get("q_safe_xy", self.home_xy)))
         self.storage_divider_y: float = float(facility_zones.get("facility", {}).get("storage_divider_y_m", -0.3))
         central_wall_x = facility_zones.get("facility", {}).get("central_wall_x_m")
-        self.is_v6: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or central_wall_x is not None
+        self.has_patrol_airlock: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or central_wall_x is not None
         self.cross_aisle_x: float = float(facility_zones["lanes"]["cross_aisle_east"]["x_center_m"])
-        if self.is_v6:
+        if self.has_patrol_airlock:
             pa_dwell = float(facility_zones.get("enclosures", {}).get("patrol_airlock", {}).get("decon_dwell_sec", 3.0))
             self.decon_dwell_sec = max(self.decon_dwell_sec, pa_dwell)
             if abs(keepout_x_max_m - 0.35) < 1e-6 and central_wall_x is not None:
@@ -348,12 +348,12 @@ class PatrolSafetyMonitor:
         return False, "OK"
 
     def select_safe_retreat_target(self, current_xy: Tuple[float, float]) -> Tuple[str, Tuple[float, float]]:
-        """ALARA anti-cross-contamination retreat selector (v6.1):
+        """ALARA anti-cross-contamination retreat selector:
         - Inside Quarantine (y < storage_divider_y): retreat to Q_SAFE inside Isolation Room
           (NEVER retreat contaminated directly into Clean Storage).
         - Inside Clean Storage (y >= storage_divider_y): retreat to HOME_SAFE.
         """
-        if self.is_v6 and float(current_xy[1]) < self.storage_divider_y:
+        if self.has_patrol_airlock and float(current_xy[1]) < self.storage_divider_y:
             return ("Q_SAFE", self.q_safe_xy)
         return ("HOME_SAFE", self.home_xy)
 

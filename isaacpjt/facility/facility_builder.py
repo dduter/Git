@@ -1,4 +1,4 @@
-"""Isaac Sim 5.1.0 Modular USD Builder for Nuclear Waste Facility v6.1 (Locked Spec).
+"""Isaac Sim 5.1.0 Modular USD Builder for Nuclear Waste Facility (Locked Spec).
 
 Performance & Architecture guarantees:
 - CPU import-safe (zero top-level pxr / isaacsim imports).
@@ -14,13 +14,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-from isaacpjt.facility_v6.layout_spec import (
-    compute_facility_v6_walls,
+from isaacpjt.facility.layout_spec import (
+    compute_facility_walls,
     find_repo_root,
-    load_v6_config,
-    validate_v6_layout,
+    load_facility_config,
+    validate_facility_layout,
 )
-from isaacpjt.facility_v6.mockup_pallet_factory import (
+from isaacpjt.facility.mockup_pallet_factory import (
     spawn_lid_magazine,
     spawn_mockup_2x2_pallet,
     spawn_overpack_320l_on_pallet,
@@ -141,26 +141,26 @@ def _try_reference_asset(
     return True
 
 
-def build_facility_v6_scene(
+def build_facility_scene(
     stage,
     cfg: Optional[Dict] = None,
-    root_path: str = "/World/FacilityV6",
+    root_path: str = "/World/Facility",
     include_teammate_robots: bool = True,
     include_storage_mockups: bool = True,
     add_lighting: bool = True,
 ) -> Dict[str, object]:
-    """Build the complete Nuclear Waste Facility v6.1 USD scene on `stage`.
+    """Build the complete Nuclear Waste Facility USD scene on `stage`.
 
     Returns a handle dictionary with:
         - `door_ops`: {door_id: {"left_op": ..., "right_op": ..., "single_op": ..., "spec": ...}}
-        - `config`: loaded v6.1 config dict
+        - `config`: loaded facility config dict
         - `metrics`: validated reach & clearance metrics
     """
     from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdPhysics
 
     if cfg is None:
-        cfg = load_v6_config()
-    metrics = validate_v6_layout(cfg)
+        cfg = load_facility_config()
+    metrics = validate_facility_layout(cfg)
     repo_root = find_repo_root()
     assets_dir = repo_root / "isaacpjt" / "assets"
 
@@ -234,7 +234,7 @@ def build_facility_v6_scene(
 
     # 2. Structural & Shielding Walls (exact layout_spec boxes)
     UsdGeom.Xform.Define(stage, f"{root_path}/Walls")
-    for wb in compute_facility_v6_walls(cfg):
+    for wb in compute_facility_walls(cfg):
         _add_box(
             stage,
             f"{root_path}/Walls/{wb.name}",

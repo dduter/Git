@@ -1,4 +1,4 @@
-"""Comprehensive CPU unit tests for Nuclear Waste Facility v6.1 (Locked Spec)."""
+"""Comprehensive CPU unit tests for Nuclear Waste Facility (Locked Spec)."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ from pathlib import Path
 import urllib.request
 import yaml
 
-from isaacpjt.facility_v6.auto_door_controller import AutoDoorController
-from isaacpjt.facility_v6.conveyor_router import DrumSpecInput, FacilityConveyorRouter
-from isaacpjt.facility_v6.layout_spec import (
-    compute_facility_v6_walls,
+from isaacpjt.facility.auto_door_controller import AutoDoorController
+from isaacpjt.facility.conveyor_router import DrumSpecInput, FacilityConveyorRouter
+from isaacpjt.facility.layout_spec import (
+    compute_facility_walls,
     find_repo_root,
-    load_v6_config,
-    validate_v6_layout,
+    load_facility_config,
+    validate_facility_layout,
 )
-from nuclear_fleet_nav.map_generator import build_facility_v6_map
+from nuclear_fleet_nav.map_generator import build_facility_map
 from nuclear_fleet_nav.patrol_planner import PatrolPlanner
 from nuclear_fleet_nav.patrol_safety import PatrolSafetyMonitor
 from nuclear_manager.dashboard_server import DashboardServer
@@ -24,18 +24,18 @@ from nuclear_manager.dashboard_server import DashboardServer
 REPO_ROOT = find_repo_root()
 
 
-def test_v6_layout_geometry_and_nav2_map():
-    cfg = load_v6_config()
-    m = validate_v6_layout(cfg)
+def test_facility_layout_geometry_and_nav2_map():
+    cfg = load_facility_config()
+    m = validate_facility_layout(cfg)
     assert m["arm1_pickup_m"] <= 2.0
     assert m["arm1_load_a_m"] <= 2.0
     assert m["arm1_load_b_m"] <= 2.0
     assert m["forklift_corridor_m"] >= 5.0
-    assert len(compute_facility_v6_walls(cfg)) >= 40
+    assert len(compute_facility_walls(cfg)) >= 40
 
-    grid = build_facility_v6_map(cfg, resolution=0.05)
+    grid = build_facility_map(cfg, resolution=0.05)
     for wp in cfg["robots"]["patrol_carter"]["patrol_waypoints_xy"]:
-        assert grid.is_free(wp[0], wp[1]), f"Waypoint blocked on v6 map: {wp}"
+        assert grid.is_free(wp[0], wp[1]), f"Waypoint blocked on facility map: {wp}"
 
 
 def test_auto_door_interlocks_and_decon_dwell():
@@ -131,14 +131,14 @@ def test_conveyor_4_drum_cases_and_cross_transfer_interlock():
     assert saw_cross_interlock
 
 
-def test_patrol_v6_airlock_route_and_q_safe_retreat():
-    v6_cfg = load_v6_config()
+def test_patrol_airlock_route_and_q_safe_retreat():
+    facility_cfg = load_facility_config()
     drum_specs = yaml.safe_load((REPO_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
 
-    planner = PatrolPlanner(v6_cfg, drum_specs)
-    safety = PatrolSafetyMonitor(v6_cfg, drum_specs)
+    planner = PatrolPlanner(facility_cfg, drum_specs)
+    safety = PatrolSafetyMonitor(facility_cfg, drum_specs)
 
-    assert planner.is_v6 and safety.is_v6
+    assert planner.has_patrol_airlock and safety.has_patrol_airlock
     route = planner.build_route(["B", "A", "Q2", "Q1", "B"], start_xy=planner.home_safe_xy)
     zids = [wp.zone_id for wp in route]
     assert "AIRLOCK_NORTH_WAIT" in zids and "AIRLOCK_INSIDE" in zids and "AIRLOCK_SOUTH_EXIT" in zids
@@ -148,12 +148,12 @@ def test_patrol_v6_airlock_route_and_q_safe_retreat():
 
     # ALARA anti-cross-contamination retreat: inside Quarantine -> Q_SAFE; inside Clean -> HOME_SAFE
     t_q, xy_q = safety.select_safe_retreat_target((20.0, 2.2))
-    assert t_q == "Q_SAFE" and xy_q == tuple(v6_cfg["robots"]["patrol_carter"]["q_safe_xy"])
+    assert t_q == "Q_SAFE" and xy_q == tuple(facility_cfg["robots"]["patrol_carter"]["q_safe_xy"])
     t_c, xy_c = safety.select_safe_retreat_target((20.0, 11.4))
-    assert t_c == "HOME_SAFE" and xy_c == tuple(v6_cfg["robots"]["patrol_carter"]["home_safe_xy"])
+    assert t_c == "HOME_SAFE" and xy_c == tuple(facility_cfg["robots"]["patrol_carter"]["home_safe_xy"])
 
 
-def test_scada_v6_endpoints_and_rbac(tmp_path: Path):
+def test_scada_facility_endpoints_and_rbac(tmp_path: Path):
     snap_png = tmp_path / "snap_test.png"
     snap_png.write_bytes(b"\x89PNG\r\n\x1a\nTEST")
 
@@ -162,24 +162,24 @@ def test_scada_v6_endpoints_and_rbac(tmp_path: Path):
     srv = DashboardServer(
         host="127.0.0.1",
         port=0,
-        get_status_cb=lambda: {"safety_state": "NORMAL", "v6_facility": {"doors": {}, "conveyor": {}, "snapshots": []}},
+        get_status_cb=lambda: {"safety_state": "NORMAL", "facility_automation": {"doors": {}, "conveyor": {}, "snapshots": []}},
         estop_cb=lambda r, o: (True, "ok"),
         reset_cb=lambda o, n, a="": (True, "ok"),
         patrol_cb=lambda z, s, o: (True, "ok"),
         clear_lanes_cb=lambda o: (True, "ok"),
         mock_drum_cb=lambda p, o: (True, "ok"),
-        v6_gate_cb=lambda g, a, o, fq, ls: (gate_calls.append((g, a)), (True, "gate_ok"))[1],
-        v6_snapshot_cb=lambda r, o: (snap_calls.append(r), (True, "snap_ok"))[1],
-        v6_conveyor_cb=lambda b, o: (True, "conv_ok"),
-        v6_snapshot_file_cb=lambda fn: snap_png.read_bytes() if fn == "snap_test.png" else None,
+        facility_gate_cb=lambda g, a, o, fq, ls: (gate_calls.append((g, a)), (True, "gate_ok"))[1],
+        facility_snapshot_cb=lambda r, o: (snap_calls.append(r), (True, "snap_ok"))[1],
+        facility_conveyor_cb=lambda b, o: (True, "conv_ok"),
+        facility_snapshot_file_cb=lambda fn: snap_png.read_bytes() if fn == "snap_test.png" else None,
     )
     srv.start()
     port = srv._server.server_address[1]
     try:
-        # Operator POST /api/v6/gate & /api/v6/snapshot
+        # Operator POST /api/facility/gate & /api/facility/snapshot
         for ep, payload in (
-            ("/api/v6/gate", {"gate_id": "patrol_airlock_north", "action": "OPEN", "operator_id": "MGR-001"}),
-            ("/api/v6/snapshot", {"reason": "UNIT_TEST", "operator_id": "MGR-001"}),
+            ("/api/facility/gate", {"gate_id": "patrol_airlock_north", "action": "OPEN", "operator_id": "MGR-001"}),
+            ("/api/facility/snapshot", {"reason": "UNIT_TEST", "operator_id": "MGR-001"}),
         ):
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}{ep}",
@@ -192,8 +192,8 @@ def test_scada_v6_endpoints_and_rbac(tmp_path: Path):
         assert gate_calls == [("patrol_airlock_north", "OPEN")]
         assert snap_calls == ["UNIT_TEST"]
 
-        # GET /api/v6/snapshot_file/snap_test.png
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v6/snapshot_file/snap_test.png", timeout=3) as resp:
+        # GET /api/facility/snapshot_file/snap_test.png
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/facility/snapshot_file/snap_test.png", timeout=3) as resp:
             assert resp.status == 200
             assert resp.read().startswith(b"\x89PNG")
     finally:

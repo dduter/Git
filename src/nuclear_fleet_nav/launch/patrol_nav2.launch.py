@@ -22,7 +22,7 @@ def generate_launch_description() -> LaunchDescription:
     repo_root = _find_repo_root()
     default_config_dir = str(repo_root / "config")
     default_log_dir = str(repo_root / "logs")
-    default_map_yaml = str(repo_root / "config" / "maps" / "facility_2lane.yaml")
+    default_map_yaml = str(repo_root / "config" / "maps" / "facility.yaml")
     default_nav2_params = str(repo_root / "config" / "nav2_patrol.yaml")
     default_rviz_cfg = str(repo_root / "config" / "patrol_rviz.rviz")
 

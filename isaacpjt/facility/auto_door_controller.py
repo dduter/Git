@@ -1,4 +1,4 @@
-"""Industrial Safety Auto-Door & Dual-Door Airlock Interlock Controller (v6.1).
+"""Industrial Safety Auto-Door & Dual-Door Airlock Interlock Controller.
 
 CPU import-safe state machine enforcing:
 - ISO 13849 PLd + RPM Radiation Portal Monitor interlock on Clean Auto-Door
@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import json
 from typing import Dict, List, Optional, Tuple
 
-from isaacpjt.facility_v6.layout_spec import load_v6_config
+from isaacpjt.facility.layout_spec import load_facility_config
 
 
 LEGACY_GATE_ALIASES = {
@@ -80,7 +80,7 @@ class AutoDoorController:
     """Deterministic multi-door safety interlock & airlock supervisor."""
 
     def __init__(self, cfg: Optional[Dict] = None):
-        self.cfg = cfg if cfg is not None else load_v6_config()
+        self.cfg = cfg if cfg is not None else load_facility_config()
         self.estop_active: bool = False
         self.rpm_alarm_active: bool = False
         self.doors: Dict[str, DoorState] = {}

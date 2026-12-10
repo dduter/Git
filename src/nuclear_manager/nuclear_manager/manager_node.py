@@ -166,10 +166,10 @@ class NuclearManagerNode(Node):
         self._last_gate_cmd_json: str = ""
         self.conveyor_cmd_pub = self.create_publisher(String, "/facility/conveyor/cmd", 10)
         self.patrol_snapshot_req_pub = self.create_publisher(String, "/nova_carter/snapshot_request", 10)
-        self._v6_gate_state: Dict[str, Any] = {}
-        self._v6_conveyor_state: Dict[str, Any] = {}
-        self._v6_snapshots: List[Dict[str, str]] = []
-        self._v6_snapshot_dir: Path = self.snapshots_dir
+        self._facility_gate_state: Dict[str, Any] = {}
+        self._facility_conveyor_state: Dict[str, Any] = {}
+        self._facility_snapshots: List[Dict[str, str]] = []
+        self._facility_snapshot_dir: Path = self.snapshots_dir
 
         # --- Services ---
         self.eval_srv = self.create_service(
@@ -231,13 +231,13 @@ class NuclearManagerNode(Node):
             String, "/decon_arm/status_json", self._on_decon_status, 10, callback_group=self.cb_group
         )
         self.create_subscription(
-            String, "/facility/gate/state", self._on_v6_gate_state, 10, callback_group=self.cb_group
+            String, "/facility/gate/state", self._on_facility_gate_state, 10, callback_group=self.cb_group
         )
         self.create_subscription(
-            String, "/facility/conveyor/state", self._on_v6_conveyor_state, 10, callback_group=self.cb_group
+            String, "/facility/conveyor/state", self._on_facility_conveyor_state, 10, callback_group=self.cb_group
         )
         self.create_subscription(
-            String, "/nova_carter/snapshot_saved", self._on_v6_snapshot_saved, 10, callback_group=self.cb_group
+            String, "/nova_carter/snapshot_saved", self._on_facility_snapshot_saved, 10, callback_group=self.cb_group
         )
         self.create_subscription(
             DoseReading, "/sim/patrol/dose_msvh", self._on_patrol_dose, 10, callback_group=self.cb_group
@@ -281,10 +281,10 @@ class NuclearManagerNode(Node):
                 set_camera_quality_cb=self.set_camera_quality,
                 get_snapshot_cb=self.get_snapshot_bytes,
                 get_incidents_cb=self.get_incident_records,
-                v6_gate_cb=self.command_v6_gate,
-                v6_snapshot_cb=self.request_patrol_snapshot,
-                v6_conveyor_cb=self.inject_v6_conveyor_drum,
-                v6_snapshot_file_cb=self.get_v6_snapshot_bytes,
+                facility_gate_cb=self.command_facility_gate,
+                facility_snapshot_cb=self.request_patrol_snapshot,
+                facility_conveyor_cb=self.inject_facility_conveyor_drum,
+                facility_snapshot_file_cb=self.get_facility_snapshot_bytes,
             )
             self.dashboard.start()
 
@@ -520,30 +520,30 @@ class NuclearManagerNode(Node):
             "age_sec": round(age, 2) if cam_online else -1.0,
         }
         with self._state_lock:
-            snap["v6_facility"] = {
-                "doors": dict(self._v6_gate_state),
-                "conveyor": dict(self._v6_conveyor_state),
-                "snapshots": list(self._v6_snapshots[-10:]),
+            snap["facility_automation"] = {
+                "doors": dict(self._facility_gate_state),
+                "conveyor": dict(self._facility_conveyor_state),
+                "snapshots": list(self._facility_snapshots[-10:]),
             }
         return snap
 
-    def _on_v6_gate_state(self, msg: String) -> None:
+    def _on_facility_gate_state(self, msg: String) -> None:
         try:
             data = json.loads(msg.data)
             with self._state_lock:
-                self._v6_gate_state = data
+                self._facility_gate_state = data
         except Exception:
             pass
 
-    def _on_v6_conveyor_state(self, msg: String) -> None:
+    def _on_facility_conveyor_state(self, msg: String) -> None:
         try:
             data = json.loads(msg.data)
             with self._state_lock:
-                self._v6_conveyor_state = data
+                self._facility_conveyor_state = data
         except Exception:
             pass
 
-    def _on_v6_snapshot_saved(self, msg: String) -> None:
+    def _on_facility_snapshot_saved(self, msg: String) -> None:
         try:
             data = json.loads(msg.data)
             path = str(data.get("path", ""))
@@ -553,15 +553,15 @@ class NuclearManagerNode(Node):
             reason = "ALERT"
         if path:
             with self._state_lock:
-                self._v6_snapshots.append({
+                self._facility_snapshots.append({
                     "filename": Path(path).name,
                     "path": path,
                     "reason": reason,
                 })
-                if len(self._v6_snapshots) > 50:
-                    self._v6_snapshots = self._v6_snapshots[-50:]
+                if len(self._facility_snapshots) > 50:
+                    self._facility_snapshots = self._facility_snapshots[-50:]
 
-    def command_v6_gate(
+    def command_facility_gate(
         self,
         gate_id: str,
         action: str,
@@ -577,17 +577,17 @@ class NuclearManagerNode(Node):
             "lid_sealed": bool(lid_sealed),
         }, ensure_ascii=False)
         self.gate_cmd_pub.publish(String(data=payload))
-        return True, f"v6.1 자동문 명령 전송: {gate_id} -> {str(action).upper()}"
+        return True, f"자동문 명령 전송: {gate_id} -> {str(action).upper()}"
 
     def request_patrol_snapshot(self, reason: str = "SCADA_OPERATOR", operator_id: str = "OPERATOR") -> Tuple[bool, str]:
         payload = json.dumps({"reason": reason, "operator_id": operator_id}, ensure_ascii=False)
         self.patrol_snapshot_req_pub.publish(String(data=payload))
         return True, f"Nova Carter On-Demand 1프레임 스냅샷 요청 전송 ({reason})"
 
-    def inject_v6_conveyor_drum(self, spec: Dict[str, Any], operator_id: str = "OPERATOR") -> Tuple[bool, str]:
+    def inject_facility_conveyor_drum(self, spec: Dict[str, Any], operator_id: str = "OPERATOR") -> Tuple[bool, str]:
         self._mock_drum_seq += 1
         body = {
-            "drum_id": str(spec.get("drum_id") or f"V6_DRUM_{self._mock_drum_seq:04d}"),
+            "drum_id": str(spec.get("drum_id") or f"DRUM_{self._mock_drum_seq:04d}"),
             "legal_grade": str(spec.get("legal_grade", "A")),
             "dose_msvh": float(spec.get("dose_msvh", 0.35)),
             "surface_bq_cm2": float(spec.get("surface_bq_cm2", 0.5)),
@@ -596,11 +596,11 @@ class NuclearManagerNode(Node):
             "operator_id": operator_id,
         }
         self.conveyor_cmd_pub.publish(String(data=json.dumps(body, ensure_ascii=False)))
-        return True, f"v6.1 컨베이어 드럼 투입: {body['drum_id']} (등급 {body['legal_grade']})"
+        return True, f"컨베이어 드럼 투입: {body['drum_id']} (등급 {body['legal_grade']})"
 
-    def get_v6_snapshot_bytes(self, filename: str) -> Optional[bytes]:
+    def get_facility_snapshot_bytes(self, filename: str) -> Optional[bytes]:
         safe_name = Path(filename).name
-        target = self._v6_snapshot_dir / safe_name
+        target = self._facility_snapshot_dir / safe_name
         if target.is_file():
             return target.read_bytes()
         return None

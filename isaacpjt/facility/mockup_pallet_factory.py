@@ -165,10 +165,10 @@ def spawn_mockup_2x2_pallet(
     root = UsdGeom.Xform.Define(stage, prim_path)
     UsdGeom.Xformable(root).AddTranslateOp().Set(Gf.Vec3d(*xyz))
 
-    wood_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/MockupWoodPallet", (0.58, 0.39, 0.19), 0.05, 0.78)
+    wood_mat = _make_preview_material(stage, "/World/Facility/Looks/MockupWoodPallet", (0.58, 0.39, 0.19), 0.05, 0.78)
     rim_rgb = (0.85, 0.25, 0.18) if grade_label == "A" else (0.90, 0.72, 0.12)
-    rim_mat = _make_preview_material(stage, f"/World/FacilityV6/Looks/PalletRim_{grade_label}", rim_rgb, 0.2, 0.5)
-    drum_mat = _make_preview_material(stage, f"/World/FacilityV6/Looks/Drum_{grade_label}", (0.72, 0.76, 0.80), 0.55, 0.35)
+    rim_mat = _make_preview_material(stage, f"/World/Facility/Looks/PalletRim_{grade_label}", rim_rgb, 0.2, 0.5)
+    drum_mat = _make_preview_material(stage, f"/World/Facility/Looks/Drum_{grade_label}", (0.72, 0.76, 0.80), 0.55, 0.35)
 
     lx, ly, hz = PALLET_2X2_SIZE
     # Top deck + 3 bottom runners forming realistic fork pockets
@@ -220,10 +220,10 @@ def spawn_overpack_320l_on_pallet(
     root = UsdGeom.Xform.Define(stage, prim_path)
     UsdGeom.Xformable(root).AddTranslateOp().Set(Gf.Vec3d(*xyz))
 
-    pallet_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/QuarantinePallet", (0.28, 0.30, 0.32), 0.35, 0.55)
-    body_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/Overpack320L", (0.14, 0.42, 0.28), 0.45, 0.40)
-    hazard_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/OverpackHazardBand", (0.95, 0.65, 0.10), 0.20, 0.45)
-    lid_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/OverpackLid", (0.22, 0.25, 0.28), 0.60, 0.35)
+    pallet_mat = _make_preview_material(stage, "/World/Facility/Looks/QuarantinePallet", (0.28, 0.30, 0.32), 0.35, 0.55)
+    body_mat = _make_preview_material(stage, "/World/Facility/Looks/Overpack320L", (0.14, 0.42, 0.28), 0.45, 0.40)
+    hazard_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackHazardBand", (0.95, 0.65, 0.10), 0.20, 0.45)
+    lid_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackLid", (0.22, 0.25, 0.28), 0.60, 0.35)
 
     lx, ly, hz = PALLET_1X1_SIZE
     _create_box(stage, f"{prim_path}/PalletDeck", (0.0, 0.0, hz / 2.0), (lx, ly, hz), pallet_mat, collide=collide)
@@ -270,8 +270,8 @@ def spawn_lid_magazine(
     root = UsdGeom.Xform.Define(stage, prim_path)
     UsdGeom.Xformable(root).AddTranslateOp().Set(Gf.Vec3d(xy[0], xy[1], 0.0))
 
-    rack_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/LidRack", (0.85, 0.62, 0.12), 0.35, 0.45)
-    lid_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/OverpackLid", (0.22, 0.25, 0.28), 0.60, 0.35)
+    rack_mat = _make_preview_material(stage, "/World/Facility/Looks/LidRack", (0.85, 0.62, 0.12), 0.35, 0.45)
+    lid_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackLid", (0.22, 0.25, 0.28), 0.60, 0.35)
 
     # Pedestal + 4 vertical alignment guide posts
     _create_box(stage, f"{prim_path}/Base", (0.0, 0.0, 0.22), (0.95, 0.95, 0.44), rack_mat, collide=True)
@@ -314,8 +314,8 @@ def spawn_200l_drum(
     translate_op = xf.AddTranslateOp()
     translate_op.Set(Gf.Vec3d(*xyz))
 
-    body_mat = _make_preview_material(stage, "/World/FacilityV6/Looks/DrumSteel", (0.74, 0.77, 0.81), 0.55, 0.35)
-    band_mat = _make_preview_material(stage, f"/World/FacilityV6/Looks/DrumCat_{category}", rgb, 0.20, 0.45)
+    body_mat = _make_preview_material(stage, "/World/Facility/Looks/DrumSteel", (0.74, 0.77, 0.81), 0.55, 0.35)
+    band_mat = _make_preview_material(stage, f"/World/Facility/Looks/DrumCat_{category}", rgb, 0.20, 0.45)
 
     _create_cylinder(stage, f"{prim_path}/Body", (0.0, 0.0, DRUM_200L_HEIGHT / 2.0), DRUM_200L_RADIUS, DRUM_200L_HEIGHT, body_mat)
     _create_cylinder(stage, f"{prim_path}/Band", (0.0, 0.0, DRUM_200L_HEIGHT * 0.55), DRUM_200L_RADIUS + 0.008, 0.20, band_mat)

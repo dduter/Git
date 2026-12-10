@@ -63,7 +63,7 @@ class PatrolPlanner:
         self.zone_dose_alert_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0))
         self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 0.0))
         central_wall_x = facility_zones.get("facility", {}).get("central_wall_x_m")
-        self.is_v6: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or "clean_auto_door" in facility_zones.get("gates", {})
+        self.has_patrol_airlock: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or "clean_auto_door" in facility_zones.get("gates", {})
         self.storage_divider_y: float = float(facility_zones.get("facility", {}).get("storage_divider_y_m", -0.3))
         self.keepout_x_max_m: float = (float(central_wall_x) + 0.35) if central_wall_x is not None else 0.35
 
@@ -78,14 +78,14 @@ class PatrolPlanner:
         self.clean_gate_xy: Tuple[float, float] = tuple(map(float, cg["center_xy"]))
         self.quarantine_gate_xy: Tuple[float, float] = tuple(map(float, qg["center_xy"]))
 
-        # v6.1 Patrol Airlock & ALARA safe points
+        # Patrol Airlock & ALARA safe points
         pcfg = facility_zones.get("robots", {}).get("patrol_carter", {})
         self.home_safe_xy: Tuple[float, float] = tuple(map(float, pcfg.get("home_safe_xy", pcfg.get("spawn_xyz", [self.cross_aisle_x, self.clean_lane_y])[:2])))
         self.q_safe_xy: Tuple[float, float] = tuple(map(float, pcfg.get("q_safe_xy", [self.cross_aisle_x, self.quarantine_lane_y])))
         self.airlock_north_wait_xy: Tuple[float, float] = tuple(map(float, pcfg.get("airlock_north_wait_xy", [self.cross_aisle_x, self.clean_lane_y])))
         self.airlock_inside_xy: Tuple[float, float] = tuple(map(float, pcfg.get("airlock_inside_xy", [self.cross_aisle_x, self.storage_divider_y])))
         self.airlock_south_wait_xy: Tuple[float, float] = tuple(map(float, pcfg.get("airlock_south_wait_xy", [self.cross_aisle_x, self.quarantine_lane_y])))
-        if self.is_v6:
+        if self.has_patrol_airlock:
             pa_dwell = float(facility_zones.get("enclosures", {}).get("patrol_airlock", {}).get("decon_dwell_sec", 3.0))
             self.decon_dwell_sec = max(self.decon_dwell_sec, pa_dwell)
 
@@ -110,7 +110,7 @@ class PatrolPlanner:
         }
 
     def classify_lane(self, x: float, y: float) -> str:
-        if self.is_v6:
+        if self.has_patrol_airlock:
             if abs(x - self.cross_aisle_x) <= 1.0 and (self.airlock_south_wait_xy[1] <= y <= self.airlock_north_wait_xy[1]):
                 return "CROSS_AISLE"
             return "CLEAN" if y >= self.storage_divider_y else "QUARANTINE"
@@ -124,7 +124,7 @@ class PatrolPlanner:
         start_xy: Tuple[float, float],
     ) -> List[PatrolWaypoint]:
         """Build collision-free patrol waypoint sequence with East Cross-Aisle / Patrol Airlock transitions."""
-        default_zones = [z for z in ("B", "A", "Q2", "Q1") if z in self.zone_waypoints] if self.is_v6 else ["A", "B", "C", "Q2", "Q1"]
+        default_zones = [z for z in ("B", "A", "Q2", "Q1") if z in self.zone_waypoints] if self.has_patrol_airlock else ["A", "B", "C", "Q2", "Q1"]
         zones = list(target_zones) if target_zones else default_zones
         route: List[PatrolWaypoint] = []
         cur_lane = self.classify_lane(start_xy[0], start_xy[1])
@@ -135,7 +135,7 @@ class PatrolPlanner:
             target = self.zone_waypoints[z_id]
             # Crossing between North (CLEAN) and South (QUARANTINE) must pass through East Cross-Aisle / Patrol Airlock
             if cur_lane in ("CLEAN", "QUARANTINE") and target.lane != cur_lane:
-                if self.is_v6:
+                if self.has_patrol_airlock:
                     if cur_lane == "CLEAN":
                         route.extend([
                             PatrolWaypoint("AIRLOCK_NORTH_WAIT", self.airlock_north_wait_xy[0], self.airlock_north_wait_xy[1], -math.pi / 2.0, "CROSS_AISLE", is_transition=True),

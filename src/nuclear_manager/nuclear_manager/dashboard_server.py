@@ -651,13 +651,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="head-right">
         <span class="hint" id="gateHolder">차폐문 인터록 개방</span>
         <button id="btnClearLanes" class="btn-size" onclick="postAction('/api/clear_lanes', {})" title="장애물로 차단 표시된 이송로 해제">통로차단 해제</button>
-        <button id="btnV6Snap" class="btn-size" onclick="postAction('/api/v6/snapshot', {reason:'SCADA_OPERATOR'})" title="순찰로봇 On-Demand 1프레임 스냅샷 촬영 (평시 GPU 0%)">순찰 스냅샷</button>
+        <button id="btnPatrolSnap" class="btn-size" onclick="postAction('/api/facility/snapshot', {reason:'SCADA_OPERATOR'})" title="순찰로봇 On-Demand 1프레임 스냅샷 촬영 (평시 GPU 0%)">순찰 스냅샷</button>
       </div>
     </div>
-    <div id="v6StatusStrip" style="display:flex;flex-wrap:wrap;gap:6px;padding:6px 12px;font-size:11px;background:#0f172a;border-bottom:1px solid #1e293b;color:#cbd5e1;">
-      <span id="v6DoorsBadge">v6.1 자동문: 대기</span>
-      <span id="v6ConvBadge">컨베이어 3분기: 대기</span>
-      <span id="v6SnapBadge">On-Demand 스냅샷: 0건</span>
+    <div id="facilityStatusStrip" style="display:flex;flex-wrap:wrap;gap:6px;padding:6px 12px;font-size:11px;background:#0f172a;border-bottom:1px solid #1e293b;color:#cbd5e1;">
+      <span id="facilityDoorsBadge">자동문: 대기</span>
+      <span id="facilityConvBadge">컨베이어 3분기: 대기</span>
+      <span id="facilitySnapBadge">On-Demand 스냅샷: 0건</span>
     </div>
     <div class="map-wrap"><canvas id="mapCanvas" width="760" height="320"></canvas></div>
     <div class="kpis">
@@ -1461,24 +1461,24 @@ async function pollStatus() {
     document.getElementById('kpiConv').textContent = `${st.conveyor.weight_kg.toFixed(1)} kg / ${st.conveyor.dose_msvh.toFixed(2)} mSv/h`;
     document.getElementById('kpiBlocked').textContent = st.blocked_lanes.length ? st.blocked_lanes.map(koZone).join(', ') : '없음';
 
-    const v6 = st.v6_facility || {};
-    const v6Doors = (v6.doors && v6.doors.doors) ? v6.doors.doors : null;
-    if (v6Doors) {
-      const invOk = v6.doors.airlock_invariant_ok !== false;
+    const facAuto = st.facility_automation || {};
+    const facDoors = (facAuto.doors && facAuto.doors.doors) ? facAuto.doors.doors : null;
+    if (facDoors) {
+      const invOk = facAuto.doors.airlock_invariant_ok !== false;
       const summary = ['clean_auto_door','quarantine_auto_door','patrol_airlock_north','patrol_airlock_south','hotcell_exit_airlock']
-        .filter(k => v6Doors[k])
-        .map(k => `${k.replace('_auto_door','').replace('patrol_airlock_','airlock_')}:${v6Doors[k].status}`).join(' | ');
-      document.getElementById('v6DoorsBadge').textContent = `v6.1 자동문(${invOk ? '인터락 정상' : '경고'}): ${summary}`;
+        .filter(k => facDoors[k])
+        .map(k => `${k.replace('_auto_door','').replace('patrol_airlock_','airlock_')}:${facDoors[k].status}`).join(' | ');
+      document.getElementById('facilityDoorsBadge').textContent = `자동문(${invOk ? '인터락 정상' : '경고'}): ${summary}`;
     }
-    if (v6.conveyor && v6.conveyor.route_counts) {
-      const rc = v6.conveyor.route_counts;
-      const lm = v6.conveyor.lid_magazine || {};
-      const xlk = v6.conveyor.lane_b_feed_paused ? ' · BayA 교차인터락 중' : '';
-      document.getElementById('v6ConvBadge').textContent = `3분기[고선량:${rc.HIGH_DOSE_BYPASS||0}/제염PASS:${rc.DECON_PASS||0}/FAIL:${rc.DECON_FAIL||0}/정상:${rc.CLEAN_DIRECT||0}] · 320L 뚜껑매거진:${lm.remaining_lids ?? '-'}장${xlk}`;
+    if (facAuto.conveyor && facAuto.conveyor.route_counts) {
+      const rc = facAuto.conveyor.route_counts;
+      const lm = facAuto.conveyor.lid_magazine || {};
+      const xlk = facAuto.conveyor.lane_b_feed_paused ? ' · BayA 교차인터락 중' : '';
+      document.getElementById('facilityConvBadge').textContent = `3분기[고선량:${rc.HIGH_DOSE_BYPASS||0}/제염PASS:${rc.DECON_PASS||0}/FAIL:${rc.DECON_FAIL||0}/정상:${rc.CLEAN_DIRECT||0}] · 320L 뚜껑매거진:${lm.remaining_lids ?? '-'}장${xlk}`;
     }
-    if (Array.isArray(v6.snapshots)) {
-      const last = v6.snapshots.length ? v6.snapshots[v6.snapshots.length - 1].filename : '없음';
-      document.getElementById('v6SnapBadge').textContent = `On-Demand 스냅샷: ${v6.snapshots.length}건 (최근: ${last})`;
+    if (Array.isArray(facAuto.snapshots)) {
+      const last = facAuto.snapshots.length ? facAuto.snapshots[facAuto.snapshots.length - 1].filename : '없음';
+      document.getElementById('facilitySnapBadge').textContent = `On-Demand 스냅샷: ${facAuto.snapshots.length}건 (최근: ${last})`;
     }
 
     const zg = document.getElementById('zoneGrid');
@@ -1585,10 +1585,10 @@ class DashboardServer:
         set_camera_quality_cb: Optional[Callable[[str], Tuple[bool, str]]] = None,
         get_snapshot_cb: Optional[Callable[[str], Optional[bytes]]] = None,
         get_incidents_cb: Optional[Callable[[], List[dict]]] = None,
-        v6_gate_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
-        v6_snapshot_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
-        v6_conveyor_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
-        v6_snapshot_file_cb: Optional[Callable[[str], Optional[bytes]]] = None,
+        facility_gate_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
+        facility_snapshot_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
+        facility_conveyor_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
+        facility_snapshot_file_cb: Optional[Callable[[str], Optional[bytes]]] = None,
     ):
         self.host = host
         self.port = int(port)
@@ -1598,10 +1598,10 @@ class DashboardServer:
         self._patrol = patrol_cb
         self._clear_lanes = clear_lanes_cb
         self._mock_drum = mock_drum_cb
-        self._v6_gate = v6_gate_cb
-        self._v6_snapshot = v6_snapshot_cb
-        self._v6_conveyor = v6_conveyor_cb
-        self._v6_snapshot_file = v6_snapshot_file_cb
+        self._facility_gate = facility_gate_cb
+        self._facility_snapshot = facility_snapshot_cb
+        self._facility_conveyor = facility_conveyor_cb
+        self._facility_snapshot_file = facility_snapshot_file_cb
         self._get_camera_jpeg = get_camera_jpeg_cb
         self._set_camera_quality = set_camera_quality_cb
         self._get_snapshot = get_snapshot_cb
@@ -1671,11 +1671,11 @@ class DashboardServer:
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
-                elif path.startswith("/api/v6/snapshot_file/"):
-                    fname = path[len("/api/v6/snapshot_file/") :]
-                    data = parent._v6_snapshot_file(fname) if parent._v6_snapshot_file is not None else None
+                elif path.startswith("/api/facility/snapshot_file/"):
+                    fname = path[len("/api/facility/snapshot_file/") :]
+                    data = parent._facility_snapshot_file(fname) if parent._facility_snapshot_file is not None else None
                     if not data:
-                        self._send_json(404, {"ok": False, "message": "v6.1 스냅샷 파일 없음"})
+                        self._send_json(404, {"ok": False, "message": "스냅샷 파일 없음"})
                         return
                     self.send_response(200)
                     self.send_header("Content-Type", "image/png")
@@ -1775,14 +1775,14 @@ class DashboardServer:
                     preset = str(body.get("preset", "PASS_A"))
                     ok, msg = parent._mock_drum(preset, op_id)
                     self._send_json(200, {"ok": ok, "message": msg})
-                elif path == "/api/v6/gate":
+                elif path == "/api/facility/gate":
                     if perms is not None and not perms["can_operate"]:
                         self._send_json(403, {"ok": False, "message": "자동문 제어 권한 없음"})
                         return
-                    if parent._v6_gate is None:
-                        self._send_json(503, {"ok": False, "message": "v6.1 자동문 인터페이스 미연결"})
+                    if parent._facility_gate is None:
+                        self._send_json(503, {"ok": False, "message": "자동문 인터페이스 미연결"})
                         return
-                    ok, msg = parent._v6_gate(
+                    ok, msg = parent._facility_gate(
                         str(body.get("gate_id", "")),
                         str(body.get("action", "CLOSE")),
                         op_id,
@@ -1790,23 +1790,23 @@ class DashboardServer:
                         bool(body.get("lid_sealed", False)),
                     )
                     self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
-                elif path == "/api/v6/snapshot":
+                elif path == "/api/facility/snapshot":
                     if perms is not None and not perms["can_operate"]:
                         self._send_json(403, {"ok": False, "message": "스냅샷 요청 권한 없음"})
                         return
-                    if parent._v6_snapshot is None:
+                    if parent._facility_snapshot is None:
                         self._send_json(503, {"ok": False, "message": "스냅샷 인터페이스 미연결"})
                         return
-                    ok, msg = parent._v6_snapshot(str(body.get("reason", "SCADA_OPERATOR")), op_id)
+                    ok, msg = parent._facility_snapshot(str(body.get("reason", "SCADA_OPERATOR")), op_id)
                     self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
-                elif path == "/api/v6/conveyor_drum":
+                elif path == "/api/facility/conveyor_drum":
                     if perms is not None and not perms["can_test_tools"]:
                         self._send_json(403, {"ok": False, "message": "컨베이어 드럼 투입은 총괄 제어자 전용 권한"})
                         return
-                    if parent._v6_conveyor is None:
+                    if parent._facility_conveyor is None:
                         self._send_json(503, {"ok": False, "message": "컨베이어 인터페이스 미연결"})
                         return
-                    ok, msg = parent._v6_conveyor(body, op_id)
+                    ok, msg = parent._facility_conveyor(body, op_id)
                     self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
                 else:
                     self._send_json(404, {"ok": False, "message": "요청 경로 없음"})
