@@ -236,3 +236,24 @@
 - **테스트**: CPU 유닛 테스트 **29 / 29 PASS** (`1.22s`) + Isaac Sim 5.1/Nav2 실시간 헤드리스 E2E 전 시나리오 PASS
 - **성능**: RTX 4070 SUPER 기준 **GPU 17% · VRAM 3.55 GB · 22.8 FPS**, 산업안전·중앙관제·SCADA 추가 GPU 부하 **0%**
 - **통합 대비**: `config/ros_contract.yaml` **14 / 14 인터페이스 100% 연결** + `mock_facility_servers` 독립 시연 완비
+
+---
+
+## 2026-12-10 08:25 — 개인 PC 정밀 코드 점검 및 팀원 통합 전 버그·계약 보정
+
+- **Goal / Background**: 데스크탑 GPU 작업분(`9eef05f`) 풀 후 줄 단위 정밀 리뷰 및 타 팀원 공유 규격 대조 결과 발견된 런타임 버그·통합 충돌 요소 사전 제거.
+- **Detailed Changes**:
+  - `src/nuclear_fleet_nav/nuclear_fleet_nav/carter_usd_setup.py` 신규 분리 + `poc4_patrol_nav2_sim.py` 리팩터링: 팀원 1 씬 스크립트에서 `prune_unused_carter_sensors()` / `configure_carter_ros2_namespace()` 임포트 시 `SimulationApp` 중복 실행 크래시 방지.
+  - `patrol_safety.py` / `patrol_node.py`: `HIGH_DOSE_RETREAT` 완료 후 `RETREAT_HOLD` 래치(`is_motion_blocked()`)로 `continuous_patrol` 고선량 구역 재진입 차단(명시적 `/nova_carter/reset_estop` 시 해제, 후퇴 주행 자체는 `allow_retreat_motion=True`로 허용) + 지게차 양보 20초 타임아웃 시 무한 대기 대신 우회(`plan_detour_on_block`) 분기로 정상 진입하도록 수정.
+  - `dashboard_server.py`: `escHtml()` 적용해 `<` 기호(`X < 0.35m` 등) 포함 경보 렌더링 깨짐/XSS 방지.
+  - `facility_safety.py` / `manager_node.py`: 4드럼 배치 이송 실패 시 `rollback_slot`이 `batch_drum_ids` 4개 전원을 `processed_drum_ids`에서 해제하도록 보정.
+  - `config/ros_contract.yaml`: GPU 실주행 검증된 `/nova_carter/tf` + `odom`/`base_link`/`front_2d_lidar` 및 신규 토픽·서비스 규격으로 동기화.
+  - 회귀 테스트 2건 추가 (`test_carter_usd_setup_helper_is_import_safe`, `test_four_drum_batch_rollback_clears_all_batch_drum_ids`) 및 고선량 후퇴 래치 검증 강화.
+- **2026-12-10 09:38** (`feat(dashboard)[pc]`): SCADA 웹 대시보드(`dashboard_server.py`) 전 영역 사람 친화적 한국어 문구·상태 번역 적용 + 선택형 저부하 순찰 전방 카메라 뷰어(`manager_node.py` 최대 5 FPS `480px` JPEG 릴레이 `/api/camera.jpg`, 미수신 시 0% 부하 `204 No Content`) 추가 및 테스트·빌드 검증 완료.
+- **2026-12-10 10:02** (`feat(dashboard)[pc]`): SCADA 대시보드 12컬럼 드래그앤드롭 카드 순서 변경 + 우하단(`◢`) 자유 가로·세로 크기 조절 + `↔ 너비` 원클릭 전환 + `localStorage` 자동 저장 및 `📐 화면 초기화` 기능 추가 (`pytest 31/31`, `colcon build` 통과).
+- **2026-12-10 10:09** (`feat(dashboard)[pc]`): SCADA 웹 대시보드 초기 출입 인증 화면(`POST /api/login`) 추가 — 인가 담당자 5인(`10051 김용수`, `10217 고민진`, `10087 송현석`, `10124 최원준`, `10164 남현진`) 사번+이름 일치 시 입장 및 모든 조작의 감사 로그(`operator_audit.jsonl`) `operator_id` 자동 연동.
+- **2026-12-10 10:15** (`feat(dashboard)[pc]`): 산업용 원자력 주제어실 HMI(IEC 62241/NUREG-0700 Dull-Screen) 전면 고도화 — 무채색 다크 기본+라이트+색각보조(Okabe-Ito 고대비·테두리/텍스트 구분) 3모드, 이모지 0건 제거, 공식명칭(`방사성폐기물 인수·저장시설 통합 감시제어시스템 (RWMS-HMI)`), 실무 용어+연한 한글 보조설명, 상단 실시간 안전경보 팝업/하단 이력 분리, 중복 버튼 단일화(드롭다운+실행 1버튼).
+- **2026-12-10 10:30** (`feat(hmi/archive)[pc]`): 제어시스템 2차 고도화 및 실연동 아카이빙 구현 — ① 시설 평면도 내비게이션형 로봇 진행 방향·시야각(FOV) 콘 시각화(`robots.yaws_rad` 쿼터니언/변위 실연동), ② 순찰 카메라 3단계 화질 선택(`low 240p` / `medium 480p` / `high 800p`, `POST /api/camera_quality`), ③ 비상·경보 시 실제 JPEG 스냅샷(`logs/snapshots/*.jpg`, 카메라 미수신 시 PIL 텔레메트리+평면도 JPEG 자동 생성) 및 `logs/incident_records.jsonl` 영구 저장 + HMI 스냅샷·이력 뷰어 모달(`/api/incidents`, `/api/snapshot/<file>`), ④ 공식 명칭 `방사성폐기물 인수·저장시설 제어시스템`·테마명(`다크 모드`/`라이트 모드`/`고대비 모드`)·사번 입력 힌트 제거(`숫자 5자리 사번 입력`)·`로그아웃` 우측 끝 이동·`[정상]` 등 대괄호 접두어 제거 및 자연어 명사형 종결·내장 `기능 안내` 모달 추가 (`colcon build` + `pytest 33/33 PASS`).
+- **2026-12-10 10:33** (`chore(decon)[pc]`): 씬 담당자 제염 구역 재정의(로봇암 구역 확장 + 배수시설 위 노즐 분사 제염 구상)에 따라 순찰로봇 횡단통로 바퀴 제염 3초 정지(`quarantine_decon_checkpoint_sec: 0.0`) 및 대시보드 지도 `제염점검 3초` 표시를 확정 시까지 임시 제외(설정값으로 재활성화 가능 구조 유지).
+- **2026-12-10 10:42** (`feat(hmi/rbac/aisle)[pc]`): 현업 원자력 주제어실(NUREG-0700 / Two-Person Rule / RBAC) 기준 6종 보강 — ① 첨부 기준 2×3(50:50) 고정 레이아웃 전환(드래그/리사이즈/배치 초기화 제거), ② `모의 투입`을 헤더 `시연·시험 도구` 모달로 실운전 화면과 분리, ③ 4단계 권한 분리(팀원 5인 `총괄 제어자` + `20001 김안전` 안전관리자 + `30001 박운전` 운전원 + `40001 최감시` 감시자) 및 `비상정지 해제` 2인 교차 승인(`#resetModal` + 백엔드 `403` 강제 + `operator_audit.jsonl` `approver_id` 기록), ④ `patrol_planner.py` 통로 단위 배타 잠금(`YIELD_AISLE_LOCK`), ⑤ `≥2.0 mSv/h` 이상선원·차폐손상 의심 철수 문구 정합화, ⑥ 설비 현황 영문(`Waiting for inspection`/`Standby`) 한국어화 및 지도 라벨 겹침 해소 (`colcon build` + `pytest 33/33 PASS`).
+- **2026-12-10 10:59** (`feat(decon)[pc]`): 격리 제염실 신규 패키지 `src/nuclear_decon_arm` 구현 — ① `decon_engine.py`: 200L 드럼 외벽 32셀(`8방위×4높이`) 3D 노즐 Ray/Cone 커버리지 물리 엔진(KORAD `≤ 4.0 Bq/cm²` 판정, 4단 스텝 래스터 스캔으로 상·하단 사각지대 제거, 탱크1 약품→탱크2 상단→하단 린스→건조→재측정→`DECON_PASS`/`DECON_FAIL_OVERPACK` 분기), ② `decon_node.py`: `/decon_arm/status_json`·`/decon_arm/start_decon`·`/decon_arm/abort_decon` + E-Stop 즉시 밸브 차단, ③ `scripts/poc6_decon_arm_sim.py`: GPU PC에서 퀄리티·FPS를 직접 비교 전환할 수 있는 `--spray-mode fluid | particles | cone` 3모드(공식 PhysX GPU Fluid Isosurface / GPU PointInstancer 풀 재활용 / 초경량 Cone) + 32개 오염 패치 실시간 제거 시각화 (`colcon build` + `pytest 38/38 PASS`).

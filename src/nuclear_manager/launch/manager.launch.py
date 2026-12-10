@@ -13,6 +13,7 @@ def generate_launch_description():
     enable_dashboard = LaunchConfiguration("enable_dashboard")
     dashboard_host = LaunchConfiguration("dashboard_host")
     dashboard_port = LaunchConfiguration("dashboard_port")
+    camera_topic = LaunchConfiguration("camera_topic")
 
     return LaunchDescription(
         [
@@ -22,6 +23,7 @@ def generate_launch_description():
             DeclareLaunchArgument("enable_dashboard", default_value="true"),
             DeclareLaunchArgument("dashboard_host", default_value="127.0.0.1"),
             DeclareLaunchArgument("dashboard_port", default_value="8090"),
+            DeclareLaunchArgument("camera_topic", default_value="/nova_carter/front_stereo_camera/left/image_raw"),
             Node(
                 package="nuclear_manager",
                 executable="manager_node",
@@ -35,6 +37,7 @@ def generate_launch_description():
                         "enable_dashboard": enable_dashboard,
                         "dashboard_host": dashboard_host,
                         "dashboard_port": dashboard_port,
+                        "camera_topic": camera_topic,
                     }
                 ],
             ),

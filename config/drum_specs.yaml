@@ -118,7 +118,7 @@ safety_rules:
   forklift_corner_max_radps: 0.35
   alara_annual_limit_msv: 20.0    # ICRP / KORAD internal limit (legal max 50 mSv/yr)
   max_robots_per_gate: 1          # Shielded gate Zone Lock
-  quarantine_decon_checkpoint_sec: 3.0 # Auto surface contamination check at Quarantine Gate exit
+  quarantine_decon_checkpoint_sec: 0.0 # Temporarily disabled (scene team moving decon to robot-arm nozzle & drain zone)
   handoff_interlock_enabled: true # Pause KUKA when Forklift enters dock ROI
   no_grade_mixing_on_pallet: true # Prohibit mixing A/B/C grades on same pallet
   no_double_stack_in_transit: true # Single-layer 2x2 transport only (anti-tipping)

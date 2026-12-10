@@ -78,6 +78,17 @@ def test_forklift_right_of_way_yield_in_shared_aisle_and_gate(configs):
     yld_clear = planner.evaluate_forklift_yield(patrol_xy=(3.0, 2.2), forklift_xy=(3.0, -2.5))
     assert yld_clear.should_yield is False
 
+    # 4. Aisle Lock: Forklift B active anywhere east of gate in Clean Lane -> patrol yields even >2.6m away
+    yld_aisle = planner.evaluate_forklift_yield(patrol_xy=(1.2, 2.2), forklift_xy=(6.5, 2.2))
+    assert yld_aisle.should_yield is True
+    assert "YIELD_AISLE_LOCK:CLEAN" in yld_aisle.reason
+
+    # 5. Aisle Lock hold at East Cross-Aisle when next waypoint enters occupied Clean Lane
+    wp_a = planner.zone_waypoints["A"]
+    yld_hold = planner.evaluate_forklift_yield(patrol_xy=(8.8, 0.0), forklift_xy=(3.5, 2.2), next_wp=wp_a)
+    assert yld_hold.should_yield is True
+    assert "YIELD_AISLE_LOCK:CLEAN" in yld_hold.reason
+
 
 def test_blocked_lane_triggers_cross_aisle_detour_and_dose_spike_alert(configs):
     zones, specs = configs

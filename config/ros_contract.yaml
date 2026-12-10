@@ -23,8 +23,12 @@ tf_frames:
   world_frame: "map"
   forklift_odom: "forklift_b/odom"
   forklift_base: "forklift_b/base_link"
-  patrol_odom: "nova_carter/odom"
-  patrol_base: "nova_carter/base_link"
+  # Nova Carter uses namespaced /nova_carter/tf & /nova_carter/tf_static (nav2_bringup /tf->tf remap),
+  # keeping internal frames as odom -> base_link -> front_2d_lidar (verified with Nova_Carter_ROS.usd on Isaac Sim 5.1)
+  patrol_tf_topic: "/nova_carter/tf"
+  patrol_odom: "odom"
+  patrol_base: "base_link"
+  patrol_lidar: "front_2d_lidar"
   kuka1_base: "kuka_sorter/base_link"
   kuka1_camera_optical: "kuka_sorter/d455_optical_frame"
   kuka2_base: "kuka_overpack/base_link"
@@ -55,7 +59,7 @@ topics:
     publisher: "팀원 1 (nuclear_sim_bridge)"
     subscribers: ["팀원 5 (nuclear_manager)"]
   - name: "/sim/patrol/dose_msvh"
-    type: "nuclear_interfaces/msg/DoseReading"
+    type: "nuclear_interfaces/msg/DoseReading" # Set target_id to zone ("A","B","C","Q1","Q2") for per-zone cumulative mSv
     publisher: "팀원 1 (nuclear_sim_bridge)"
     subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
   - name: "/sim/radiation_field_grid"
@@ -63,31 +67,75 @@ topics:
     publisher: "팀원 1 (nuclear_sim_bridge)"
     subscribers: ["팀원 5 (monitor_ui / RViz2)"]
   - name: "/sim/collision_event"
-    type: "std_msgs/msg/String"          # JSON payload matching logs/collision_error.jsonl schema
+    type: "std_msgs/msg/String"          # JSON payload matching logs/collision_error.jsonl schema (>=50N triggers E-Stop)
     publisher: "팀원 1 (nuclear_sim_bridge)"
     subscribers: ["팀원 5 (nuclear_manager / debug_logger)"]
+  - name: "/nova_carter/scan"
+    type: "sensor_msgs/msg/LaserScan"    # frame_id: front_2d_lidar, QoS: Best Effort (via carter_usd_setup.py)
+    publisher: "팀원 1 (Isaac Sim Nova_Carter_ROS)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav / Nav2)"]
+  - name: "/nova_carter/odom"
+    type: "nav_msgs/msg/Odometry"        # odom -> base_link inside /nova_carter/tf
+    publisher: "팀원 1 (Isaac Sim Nova_Carter_ROS)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav / Nav2)"]
+  - name: "/nova_carter/cmd_vel"
+    type: "geometry_msgs/msg/Twist"
+    publisher: "팀원 2 (Nav2 collision_monitor / patrol_node)"
+    subscribers: ["팀원 1 (Isaac Sim Nova_Carter_ROS)"]
+  - name: "/nova_carter/safety_status"
+    type: "std_msgs/msg/String"          # 1Hz JSON telemetry + heartbeat watchdog (>5s silence -> COMM_LOST)
+    publisher: "팀원 2 (nuclear_fleet_nav)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/nova_carter/estop"
+    type: "std_msgs/msg/Bool"            # Latching software E-Stop broadcast
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)"]
+  - name: "/forklift_b/odom"
+    type: "nav_msgs/msg/Odometry"        # map frame (5~10Hz) for patrol yield, Gate Zone Lock & ISO 10218-2 dock interlock
+    publisher: "지게차 담당 (Forklift B)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
   - name: "/vision/drum_inspection"
-    type: "nuclear_interfaces/msg/DrumInspection"
+    type: "nuclear_interfaces/msg/DrumInspection" # Unique drum_id required; apriltag_id (10-19/20-29/30-39) maps to NSSC 2025-11 Bq/g DB
     publisher: "팀원 4 (nuclear_vision)"
     subscribers: ["팀원 5 (nuclear_manager)"]
   - name: "/vision/patrol_alert"
     type: "nuclear_interfaces/msg/PatrolAlert"
-    publisher: "팀원 4 (nuclear_vision)"
+    publisher: "팀원 4 (nuclear_vision) / 팀원 2 (nuclear_fleet_nav)"
     subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
   - name: "/manager/facility_state"
     type: "nuclear_interfaces/msg/FacilityState"
     publisher: "팀원 5 (nuclear_manager)"
     subscribers: ["팀원 1 (facility_spawner)", "팀원 2 (fleet_nav)", "팀원 5 (monitor_ui)"]
+  - name: "/manager/status_json"
+    type: "std_msgs/msg/String"          # 1Hz full SCADA JSON snapshot
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["팀원 5 (monitor_ui)"]
 
 services:
   - name: "/manager/evaluate_drum"
-    type: "nuclear_interfaces/srv/EvaluateDrum"
+    type: "nuclear_interfaces/srv/EvaluateDrum" # Direct query (do NOT call together with /vision/drum_inspection for same drum_id)
     server: "팀원 5 (nuclear_manager)"
     clients: ["팀원 3 (nuclear_arm_control)", "팀원 4 (nuclear_vision)"]
   - name: "/manager/query_slot"
     type: "nuclear_interfaces/srv/QuerySlot"
     server: "팀원 5 (nuclear_manager)"
     clients: ["팀원 2 (nuclear_fleet_nav)", "팀원 3 (nuclear_arm_control)"]
+  - name: "/manager/emergency_stop"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["SCADA / Operator CLI"]
+  - name: "/manager/reset_all"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["SCADA / Operator CLI"]
+  - name: "/manager/dispatch_patrol"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["SCADA / Operator CLI"]
+  - name: "/nova_carter/reset_estop"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 2 (nuclear_fleet_nav)"
+    clients: ["팀원 5 (nuclear_manager)"]
 
 actions:
   - name: "/kuka_sorter/scan_and_sort"

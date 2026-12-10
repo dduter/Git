@@ -12,12 +12,15 @@ Implements the complete nuclear_manager contract (config/ros_contract.yaml) plus
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import queue
+import re
 import threading
 import time
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 import yaml
 
 import rclpy
@@ -28,8 +31,36 @@ from rclpy.node import Node
 
 from geometry_msgs.msg import Pose, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
+
+try:
+    import io
+    import numpy as np
+    from PIL import Image as PILImage
+    from PIL import ImageDraw
+except Exception:
+    io = None
+    np = None
+    PILImage = None
+    ImageDraw = None
+
+
+CAMERA_QUALITY_PRESETS: Dict[str, Tuple[int, int, float]] = {
+    # preset: (max_width_px, jpeg_quality, max_fps)
+    "low": (240, 45, 3.0),
+    "medium": (480, 70, 5.0),
+    "high": (800, 85, 8.0),
+}
+
+
+def _quat_to_yaw(q) -> float:
+    return math.atan2(
+        2.0 * (float(q.w) * float(q.z) + float(q.x) * float(q.y)),
+        1.0 - 2.0 * (float(q.y) * float(q.y) + float(q.z) * float(q.z)),
+    )
 
 from nuclear_interfaces.action import ExecuteOverpack, ForkliftTransport, PatrolZone, ScanAndSort
 from nuclear_interfaces.msg import DoseReading, DrumInspection, FacilityState, PatrolAlert, SortDecision
@@ -74,6 +105,8 @@ class NuclearManagerNode(Node):
         self.declare_parameter("enable_dashboard", True)
         self.declare_parameter("dashboard_host", "127.0.0.1")
         self.declare_parameter("dashboard_port", 8090)
+        self.declare_parameter("camera_topic", "/nova_carter/front_stereo_camera/left/image_raw")
+        self.declare_parameter("camera_max_fps", 5.0)
         self.declare_parameter("default_patrol_zones", ["A", "B", "Q2", "Q1"])
 
         cfg_dir = Path(self.get_parameter("config_dir").get_parameter_value().string_value)
@@ -85,6 +118,8 @@ class NuclearManagerNode(Node):
         self.enable_dashboard = bool(self.get_parameter("enable_dashboard").value)
         self.dashboard_host = str(self.get_parameter("dashboard_host").value)
         self.dashboard_port = int(self.get_parameter("dashboard_port").value)
+        self.camera_topic = str(self.get_parameter("camera_topic").value)
+        self.camera_min_interval_sec = 1.0 / max(0.5, float(self.get_parameter("camera_max_fps").value))
         self.default_patrol_zones: List[str] = list(self.get_parameter("default_patrol_zones").value)
 
         self.drum_specs = yaml.safe_load((cfg_dir / "drum_specs.yaml").read_text(encoding="utf-8"))
@@ -94,6 +129,9 @@ class NuclearManagerNode(Node):
         self.validator = RuleValidator(self.drum_specs, self.facility_zones, self.guard)
         self.audit = AuditLogger(audit_dir)
         self.debug_logger = SystemDebugLogger(audit_dir, "nuclear_manager_node")
+        self.snapshots_dir = audit_dir / "snapshots"
+        self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+        self.incident_log_path = audit_dir / "incident_records.jsonl"
         self.safety_engine = FacilitySafetyEngine(
             self.drum_specs, self.facility_zones, self.guard, self.validator, log_dir=audit_dir
         )
@@ -108,6 +146,14 @@ class NuclearManagerNode(Node):
                 )
 
         self._state_lock = threading.RLock()
+        self._camera_lock = threading.Lock()
+        self._camera_quality: str = "medium"
+        self._camera_max_width: int = CAMERA_QUALITY_PRESETS["medium"][0]
+        self._camera_jpeg_quality: int = CAMERA_QUALITY_PRESETS["medium"][1]
+        self._latest_camera_jpeg: Optional[bytes] = None
+        self._latest_camera_t: float = 0.0
+        self._last_camera_encode_t: float = 0.0
+        self._incident_seq: int = 0
         self._drum_queue: "queue.Queue[Tuple[InspectionInput, EvaluationOutput, Pose]]" = queue.Queue()
         self._mock_drum_seq: int = 0
         self.cb_group = ReentrantCallbackGroup()
@@ -173,6 +219,14 @@ class NuclearManagerNode(Node):
         self.create_subscription(
             PoseWithCovarianceStamped, "/nova_carter/amcl_pose", self._on_patrol_amcl, 10, callback_group=self.cb_group
         )
+        if self.camera_topic:
+            self.create_subscription(
+                Image,
+                self.camera_topic,
+                self._on_patrol_camera_image,
+                qos_profile_sensor_data,
+                callback_group=self.cb_group,
+            )
 
         # --- Background Workers (wall-clock safe under use_sim_time) ---
         self._stop_event = threading.Event()
@@ -194,6 +248,10 @@ class NuclearManagerNode(Node):
                 patrol_cb=self.dispatch_patrol,
                 clear_lanes_cb=self.clear_blocked_lanes,
                 mock_drum_cb=self.inject_mock_drum,
+                get_camera_jpeg_cb=self.get_latest_camera_jpeg,
+                set_camera_quality_cb=self.set_camera_quality,
+                get_snapshot_cb=self.get_snapshot_bytes,
+                get_incidents_cb=self.get_incident_records,
             )
             self.dashboard.start()
 
@@ -214,9 +272,221 @@ class NuclearManagerNode(Node):
     # ------------------------------------------------------------------
     # Core Safety & Control Actions (callable by ROS services OR Web UI)
     # ------------------------------------------------------------------
+    def set_camera_quality(self, quality: str) -> Tuple[bool, str]:
+        key = str(quality or "").strip().lower()
+        if key not in CAMERA_QUALITY_PRESETS:
+            return False, f"지원하지 않는 화질 설정입니다: {quality}"
+        max_w, jpeg_q, max_fps = CAMERA_QUALITY_PRESETS[key]
+        with self._camera_lock:
+            self._camera_quality = key
+            self._camera_max_width = max_w
+            self._camera_jpeg_quality = jpeg_q
+            self.camera_min_interval_sec = 1.0 / max_fps
+        label = {"low": "저화질 (240p)", "medium": "표준 화질 (480p)", "high": "고화질 (800p)"}[key]
+        return True, f"순찰 카메라 화질 변경: {label}"
+
+    def _render_telemetry_snapshot_jpeg(
+        self, alert_type: str, severity: str, zone_id: str, summary: str, snap: dict
+    ) -> Optional[bytes]:
+        """Generate a real archival JPEG snapshot with facility map & telemetry when camera is offline."""
+        if PILImage is None or ImageDraw is None or io is None:
+            return None
+        w, h = 640, 360
+        img = PILImage.new("RGB", (w, h), (16, 18, 23))
+        draw = ImageDraw.Draw(img)
+        hdr_col = (180, 32, 32) if severity == "HIGH" else (180, 110, 12)
+        draw.rectangle([0, 0, w, 42], fill=hdr_col)
+        draw.text((14, 12), f"RWMS INCIDENT SNAPSHOT | {severity} | {alert_type} ({zone_id})", fill=(255, 255, 255))
+
+        # Mini facility map box
+        mx0, my0, mx1, my1 = 20, 58, 410, 275
+        draw.rectangle([mx0, my0, mx1, my1], outline=(80, 88, 102), width=2)
+        def _tx(x):
+            return int(mx0 + ((x + 7.5) / 18.5) * (mx1 - mx0))
+        def _ty(y):
+            return int(my1 - ((y + 6.5) / 13.0) * (my1 - my0))
+        # Keepout boundary & central divider
+        draw.line([(_tx(0.35), my0), (_tx(0.35), my1)], fill=(200, 50, 50), width=2)
+        draw.line([(_tx(0.0), _ty(-0.3)), (_tx(7.6), _ty(-0.3))], fill=(120, 128, 140), width=3)
+
+        ppos = snap.get("robots", {}).get("patrol_status", {}).get("position_xy") or [1.2, -2.5]
+        pyaw = float(snap.get("robots", {}).get("yaws_rad", {}).get("nova_carter", 0.0))
+        px, py = _tx(float(ppos[0])), _ty(float(ppos[1]))
+        draw.ellipse([px - 7, py - 7, px + 7, py + 7], fill=(235, 240, 248), outline=(255, 255, 255))
+        draw.line([(px, py), (int(px + 18 * math.cos(pyaw)), int(py - 18 * math.sin(pyaw)))], fill=(240, 180, 40), width=2)
+        draw.text((px + 10, py - 6), "NC", fill=(230, 234, 240))
+
+        fpos = snap.get("robots", {}).get("positions_xy", {}).get("forklift_b")
+        if fpos:
+            fx, fy = _tx(float(fpos[0])), _ty(float(fpos[1]))
+            draw.rectangle([fx - 6, fy - 6, fx + 6, fy + 6], fill=(220, 150, 20), outline=(0, 0, 0))
+            draw.text((fx + 9, fy - 6), "FB", fill=(230, 234, 240))
+
+        # Telemetry side column
+        pstat = snap.get("robots", {}).get("patrol_status", {})
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        lines = [
+            f"TIME: {ts}",
+            f"STATE: {snap.get('safety_state', 'UNKNOWN')}",
+            f"PATROL FSM: {pstat.get('fsm_state', 'UNKNOWN')}",
+            f"POS: ({ppos[0]:.2f}, {ppos[1]:.2f})",
+            f"DOSE: {float(pstat.get('latest_dose_msvh', 0.0)):.4f} mSv/h",
+            f"CUM:  {float(pstat.get('cumulative_msv', 0.0)):.5f} mSv",
+            f"BAT:  {float(pstat.get('battery_pct', 0.0)):.1f}%",
+            "SOURCE: TELEMETRY_FALLBACK",
+            "(Camera offline at incident time)",
+        ]
+        y_cur = 60
+        for ln in lines:
+            draw.text((425, y_cur), ln, fill=(210, 215, 224))
+            y_cur += 22
+
+        draw.text((20, 292), f"DETAIL: {summary[:92]}", fill=(235, 238, 244))
+        draw.text((20, 318), "Saved automatically to logs/snapshots/ & logs/incident_records.jsonl", fill=(140, 148, 162))
+
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=80)
+        return buf.getvalue()
+
+    def capture_incident_snapshot(
+        self, alert_type: str, severity: str, zone_id: str, summary: str, operator_id: str = "SYSTEM"
+    ) -> str:
+        """Persist actual JPEG snapshot (live camera or telemetry fallback) + JSONL incident record."""
+        if severity not in ("HIGH", "MEDIUM"):
+            return ""
+        self._incident_seq += 1
+        ts_slug = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        safe_type = re.sub(r"[^A-Za-z0-9_-]+", "_", str(alert_type))[:24]
+        safe_zone = re.sub(r"[^A-Za-z0-9_-]+", "_", str(zone_id or "FAC"))[:16]
+        filename = f"INC_{ts_slug}_{self._incident_seq:03d}_{safe_type}_{safe_zone}.jpg"
+        out_path = self.snapshots_dir / filename
+
+        snap = self.get_dashboard_snapshot()
+        live_jpeg = self.get_latest_camera_jpeg()
+        if live_jpeg:
+            jpeg_bytes = live_jpeg
+            source = "CAMERA_LIVE"
+        else:
+            jpeg_bytes = self._render_telemetry_snapshot_jpeg(alert_type, severity, zone_id, summary, snap)
+            source = "TELEMETRY_FALLBACK"
+
+        saved_name = ""
+        if jpeg_bytes:
+            try:
+                out_path.write_bytes(jpeg_bytes)
+                saved_name = filename
+            except Exception:
+                saved_name = ""
+
+        pstat = snap.get("robots", {}).get("patrol_status", {})
+        rec = {
+            "incident_id": f"INC_{ts_slug}_{self._incident_seq:03d}",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "alert_type": alert_type,
+            "severity": severity,
+            "zone_id": zone_id,
+            "operator_id": operator_id,
+            "summary": summary,
+            "safety_state": snap.get("safety_state"),
+            "patrol_position_xy": pstat.get("position_xy"),
+            "patrol_dose_msvh": pstat.get("latest_dose_msvh"),
+            "snapshot_file": saved_name,
+            "snapshot_source": source,
+        }
+        try:
+            with self.incident_log_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+        if saved_name:
+            with self._state_lock:
+                self.safety_engine.attach_latest_alert_snapshot(alert_type, saved_name)
+        return saved_name
+
+    def get_snapshot_bytes(self, filename: str) -> Optional[bytes]:
+        safe_name = Path(filename).name
+        if not safe_name or not safe_name.endswith(".jpg"):
+            return None
+        target = self.snapshots_dir / safe_name
+        if not target.is_file():
+            return None
+        try:
+            return target.read_bytes()
+        except Exception:
+            return None
+
+    def get_incident_records(self) -> List[dict]:
+        if not self.incident_log_path.is_file():
+            return []
+        try:
+            lines = self.incident_log_path.read_text(encoding="utf-8").strip().splitlines()
+            records = [json.loads(ln) for ln in lines[-30:] if ln.strip()]
+            records.reverse()
+            return records
+        except Exception:
+            return []
+
+    def get_latest_camera_jpeg(self) -> Optional[bytes]:
+        with self._camera_lock:
+            if self._latest_camera_jpeg is None:
+                return None
+            if (time.monotonic() - self._latest_camera_t) > 5.0:
+                return None
+            return self._latest_camera_jpeg
+
+    def _on_patrol_camera_image(self, msg: Image) -> None:
+        if PILImage is None or np is None or io is None:
+            return
+        now = time.monotonic()
+        with self._camera_lock:
+            min_interval = self.camera_min_interval_sec
+            max_w = self._camera_max_width
+            jpeg_q = self._camera_jpeg_quality
+        if (now - self._last_camera_encode_t) < min_interval:
+            return
+        self._last_camera_encode_t = now
+        try:
+            enc = (msg.encoding or "").lower()
+            h, w = int(msg.height), int(msg.width)
+            if h <= 0 or w <= 0:
+                return
+            arr = np.frombuffer(msg.data, dtype=np.uint8)
+            if enc in ("rgb8", "rgba8"):
+                ch = 4 if enc == "rgba8" else 3
+                img = PILImage.fromarray(arr.reshape(h, w, ch)[:, :, :3], mode="RGB")
+            elif enc in ("bgr8", "bgra8"):
+                ch = 4 if enc == "bgra8" else 3
+                img = PILImage.fromarray(arr.reshape(h, w, ch)[:, :, 2::-1], mode="RGB")
+            elif enc == "mono8":
+                img = PILImage.fromarray(arr.reshape(h, w), mode="L").convert("RGB")
+            else:
+                return
+            if w > max_w:
+                new_h = max(1, int(round(h * (float(max_w) / w))))
+                img = img.resize((max_w, new_h))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=jpeg_q)
+            with self._camera_lock:
+                self._latest_camera_jpeg = buf.getvalue()
+                self._latest_camera_t = now
+        except Exception:
+            return
+
     def get_dashboard_snapshot(self) -> dict:
         with self._state_lock:
-            return self.safety_engine.build_dashboard_snapshot(self.audit.total_human_dose_saved_msv)
+            snap = self.safety_engine.build_dashboard_snapshot(self.audit.total_human_dose_saved_msv)
+        with self._camera_lock:
+            age = (time.monotonic() - self._latest_camera_t) if self._latest_camera_t > 0.0 else -1.0
+            cam_online = self._latest_camera_jpeg is not None and 0.0 <= age <= 5.0
+            cam_quality = self._camera_quality
+        snap["camera"] = {
+            "online": cam_online,
+            "topic": self.camera_topic,
+            "quality": cam_quality,
+            "age_sec": round(age, 2) if cam_online else -1.0,
+        }
+        return snap
 
     def trigger_facility_estop(
         self, reason: str = "OPERATOR_ESTOP", operator_id: str = "OPERATOR"
@@ -224,17 +494,20 @@ class NuclearManagerNode(Node):
         with self._state_lock:
             self.safety_engine.trigger_estop(reason, source="OPERATOR", operator_id=operator_id)
         self.patrol_estop_pub.publish(Bool(data=True))
+        self.capture_incident_snapshot("FACILITY_ESTOP", "HIGH", "FACILITY", f"Facility E-Stop: {reason}", operator_id)
         self.get_logger().error(f"[FACILITY E-STOP] ({operator_id}) {reason} -> broadcast /nova_carter/estop=True")
         self.debug_logger.log_debug(
             "ERROR", f"Facility E-Stop by {operator_id}: {reason}", robot_id="nuclear_manager", state_phase="ESTOP"
         )
-        return True, f"Facility E-Stop latched ({reason}) & broadcast to Nova Carter"
+        return True, f"전사 비상정지 작동 및 스냅샷 저장 완료 ({reason})"
 
     def reset_facility_all(
-        self, operator_id: str = "OPERATOR", note: str = ""
+        self, operator_id: str = "OPERATOR", note: str = "", approver_id: str = ""
     ) -> Tuple[bool, str]:
         with self._state_lock:
-            ok, msg = self.safety_engine.reset_all(operator_id=operator_id, note=note)
+            ok, msg = self.safety_engine.reset_all(
+                operator_id=operator_id, note=note, approver_id=approver_id
+            )
             if ok:
                 self.safety_engine.save_state_snapshot(self.audit.total_human_dose_saved_msv)
         if not ok:
@@ -249,13 +522,16 @@ class NuclearManagerNode(Node):
                 time.sleep(0.05)
             if fut.done() and fut.result() is not None:
                 pr = fut.result()
-                patrol_note = f" | Nova Carter reset: {pr.success} ({pr.message})"
+                patrol_note = f" | 순찰로봇 해제: {'성공' if pr.success else '실패'}"
             else:
-                patrol_note = " | Nova Carter reset timeout"
+                patrol_note = " | 순찰로봇 해제 응답 초과"
         full_msg = msg + patrol_note
-        self.get_logger().info(f"[FACILITY RESET] ({operator_id}) ok={ok} | {full_msg}")
+        self.get_logger().info(f"[FACILITY RESET] ({operator_id}, approver={approver_id}) ok={ok} | {full_msg}")
         self.debug_logger.log_debug(
-            "INFO", f"Facility reset by {operator_id}: {full_msg}", robot_id="nuclear_manager", state_phase="RESET"
+            "INFO",
+            f"Facility reset by {operator_id} (approver={approver_id}): {full_msg}",
+            robot_id="nuclear_manager",
+            state_phase="RESET",
         )
         return ok, full_msg
 
@@ -434,6 +710,7 @@ class NuclearManagerNode(Node):
                 drum_id=out.drum_id,
                 lane=out.target_lane,
                 reason=reason,
+                batch_drum_ids=out.batch_drum_ids,
             )
             if rolled:
                 self.safety_engine.save_state_snapshot(self.audit.total_human_dose_saved_msv)
@@ -638,6 +915,8 @@ class NuclearManagerNode(Node):
             )
         if should_estop:
             self.patrol_estop_pub.publish(Bool(data=True))
+        if msg.severity in ("HIGH", "MEDIUM"):
+            self.capture_incident_snapshot(msg.alert_type, msg.severity, msg.zone_id, msg.summary, "PATROL")
 
     def _on_patrol_safety_status(self, msg: String) -> None:
         try:
@@ -664,12 +943,22 @@ class NuclearManagerNode(Node):
         if triggered:
             self.patrol_estop_pub.publish(Bool(data=True))
             self.get_logger().error(f"[COLLISION E-STOP] Severe collision escalated to Facility E-Stop: {payload}")
+        self.capture_incident_snapshot(
+            str(payload.get("event_type", "COLLISION")),
+            "HIGH",
+            str(payload.get("robot_id", "unknown")),
+            str(payload.get("detail", "Collision detected")),
+            "SIM_COLLISION",
+        )
 
     def _on_conveyor_weight(self, msg: Float32) -> None:
         with self._state_lock:
             triggered = self.safety_engine.update_conveyor_weight(float(msg.data))
         if triggered:
             self.patrol_estop_pub.publish(Bool(data=True))
+            self.capture_incident_snapshot(
+                "FACILITY_ESTOP", "HIGH", "FACILITY", f"Conveyor overload {msg.data:.1f}kg", "CONVEYOR_SCALE"
+            )
             self.get_logger().error(f"[OVERLOAD E-STOP] Conveyor weight {msg.data:.1f}kg exceeded limit")
 
     def _on_conveyor_dose(self, msg: DoseReading) -> None:
@@ -681,22 +970,26 @@ class NuclearManagerNode(Node):
             self.safety_engine.update_zone_dose(msg.target_id, float(msg.dose_rate_msvh), time.monotonic())
 
     def _on_forklift_odom(self, msg: Odometry) -> None:
+        yaw = _quat_to_yaw(msg.pose.pose.orientation)
         with self._state_lock:
             self.safety_engine.update_robot_position(
-                "forklift_b", float(msg.pose.pose.position.x), float(msg.pose.pose.position.y)
+                "forklift_b", float(msg.pose.pose.position.x), float(msg.pose.pose.position.y), yaw_rad=yaw
             )
 
     def _on_patrol_amcl(self, msg: PoseWithCovarianceStamped) -> None:
+        yaw = _quat_to_yaw(msg.pose.pose.orientation)
         with self._state_lock:
             self.safety_engine.update_robot_position(
-                "nova_carter", float(msg.pose.pose.position.x), float(msg.pose.pose.position.y)
+                "nova_carter", float(msg.pose.pose.position.x), float(msg.pose.pose.position.y), yaw_rad=yaw
             )
 
     def _publish_state_loop(self) -> None:
         while rclpy.ok() and not self._stop_event.is_set():
+            comm_lost_now = False
             with self._state_lock:
                 # Heartbeat watchdog check (5.0s silence -> COMM_LOST)
                 if self.safety_engine.check_heartbeats():
+                    comm_lost_now = True
                     self.get_logger().warn("[WATCHDOG] Nova Carter heartbeat lost (>5s) -> COMM_LOST")
 
                 msg = FacilityState()
@@ -714,6 +1007,10 @@ class NuclearManagerNode(Node):
                 msg.active_gate_holder = self.safety_engine.get_active_gate_holder()
                 snapshot = self.safety_engine.build_dashboard_snapshot(self.audit.total_human_dose_saved_msv)
 
+            if comm_lost_now:
+                self.capture_incident_snapshot(
+                    "PATROL_COMM_LOST", "HIGH", "nova_carter", "Nova Carter heartbeat silent >5s", "WATCHDOG"
+                )
             self.state_pub.publish(msg)
             self.status_json_pub.publish(String(data=json.dumps(snapshot, ensure_ascii=False)))
             time.sleep(1.0)

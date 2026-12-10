@@ -47,6 +47,7 @@ class AlertRecord:
     acknowledged: bool = False
     count: int = 1
     last_seen_utc: str = ""
+    snapshot_file: str = ""
     _last_seen_mono: float = 0.0
 
     def to_dict(self) -> dict:
@@ -61,6 +62,7 @@ class AlertRecord:
             "dose_msvh": round(float(self.dose_msvh), 4),
             "acknowledged": self.acknowledged,
             "count": int(self.count),
+            "snapshot_file": self.snapshot_file,
         }
 
 
@@ -82,10 +84,12 @@ class OperatorAuditLogger:
         note: str,
         state_before: str,
         state_after: str,
+        approver_id: str = "",
     ) -> dict:
         entry = {
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "operator_id": operator_id or "UNKNOWN",
+            "approver_id": approver_id or "",
             "action": action,
             "approved": bool(approved),
             "note": note,
@@ -169,6 +173,7 @@ class FacilitySafetyEngine:
 
         # Live robot telemetry & heartbeat tracking
         self.robot_positions_xy: Dict[str, Tuple[float, float]] = {}
+        self.robot_yaws_rad: Dict[str, float] = {"nova_carter": 0.0, "forklift_b": 0.0}
         self._last_patrol_heartbeat_t: Optional[float] = None
         self.patrol_comm_ok: bool = True
         self.patrol_status: Dict = {
@@ -191,10 +196,10 @@ class FacilitySafetyEngine:
 
         # Active multi-robot pipeline status
         self.pipeline_jobs: Dict[str, Dict] = {
-            "kuka_sorter": {"state": "IDLE", "drum_id": "", "detail": "Waiting for inspection"},
-            "kuka_overpack": {"state": "IDLE", "drum_id": "", "detail": "Standby"},
-            "forklift_b": {"state": "IDLE", "drum_id": "", "detail": "Standby"},
-            "nova_carter": {"state": "IDLE", "drum_id": "", "detail": "Standby"},
+            "kuka_sorter": {"state": "IDLE", "drum_id": "", "detail": "인수검사 대기"},
+            "kuka_overpack": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
+            "forklift_b": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
+            "nova_carter": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
         }
         self.recent_decisions: Deque[Dict] = deque(maxlen=25)
         self.alerts: Deque[AlertRecord] = deque(maxlen=100)
@@ -237,6 +242,7 @@ class FacilitySafetyEngine:
         summary: str,
         dose_msvh: float = 0.0,
         now_sec: Optional[float] = None,
+        snapshot_file: str = "",
     ) -> AlertRecord:
         now_m = time.monotonic() if now_sec is None else float(now_sec)
         now_utc = self._utc_now()
@@ -255,6 +261,8 @@ class FacilitySafetyEngine:
                 existing._last_seen_mono = now_m
                 existing.summary = summary
                 existing.dose_msvh = dose_msvh
+                if snapshot_file and not existing.snapshot_file:
+                    existing.snapshot_file = snapshot_file
                 self._recompute_safety_state()
                 return existing
 
@@ -267,11 +275,22 @@ class FacilitySafetyEngine:
             zone_id=zone_id,
             summary=summary,
             dose_msvh=dose_msvh,
+            snapshot_file=snapshot_file,
             _last_seen_mono=now_m,
         )
         self.alerts.appendleft(rec)
         self._recompute_safety_state()
         return rec
+
+    def attach_latest_alert_snapshot(self, alert_type: str, snapshot_file: str) -> None:
+        if not snapshot_file:
+            return
+        for rec in list(self.alerts)[:5]:
+            if rec.alert_type == alert_type:
+                rec.snapshot_file = snapshot_file
+                return
+        if self.alerts:
+            self.alerts[0].snapshot_file = snapshot_file
 
     # ------------------------------------------------------------------
     # Duplicate Drum ID Guard & Slot Rollback Transaction Safety
@@ -290,6 +309,7 @@ class FacilitySafetyEngine:
         drum_id: str,
         lane: str,
         reason: str,
+        batch_drum_ids: Optional[List[str]] = None,
     ) -> bool:
         """Roll back a reserved bay slot or staging buffer entry when an action fails/cancels."""
         rolled_back = False
@@ -303,6 +323,9 @@ class FacilitySafetyEngine:
                 rolled_back = True
 
         self.processed_drum_ids.discard(drum_id)
+        if batch_drum_ids:
+            for bid in batch_drum_ids:
+                self.processed_drum_ids.discard(bid)
         if rolled_back:
             self.validator.intake_interlock_active = True
             self.record_alert(
@@ -360,7 +383,9 @@ class FacilitySafetyEngine:
             hazards.append(f"Critical ambient radiation still active ({live_dose:.2f} >= {self.critical_dose_msvh:.1f} mSv/h)")
         return hazards
 
-    def reset_all(self, operator_id: str = "OPERATOR", note: str = "") -> Tuple[bool, str]:
+    def reset_all(
+        self, operator_id: str = "OPERATOR", note: str = "", approver_id: str = ""
+    ) -> Tuple[bool, str]:
         """Verify hazards are cleared, then clear latched E-Stop, intake interlock, and blocked lanes."""
         before = self.safety_state
         hazards = self._check_active_hazards_before_reset()
@@ -373,6 +398,7 @@ class FacilitySafetyEngine:
                 note=f"{note} | {msg}".strip(" |"),
                 state_before=before,
                 state_after=self.safety_state,
+                approver_id=approver_id,
             )
             return False, msg
 
@@ -396,15 +422,26 @@ class FacilitySafetyEngine:
             self.validator.intake_interlock_active = True
             self._recompute_safety_state()
             msg = "E-Stop cleared, but facility remains in INTERLOCK_HOLD because all storage bays are full"
-            self.operator_audit.record(operator_id, "RESET_ALL", False, msg, before, self.safety_state)
+            self.operator_audit.record(
+                operator_id, "RESET_ALL", False, msg, before, self.safety_state, approver_id=approver_id
+            )
             return False, msg
 
         self.validator.intake_interlock_active = False
-        detail = f"Operator ({operator_id}) cleared E-Stop and interlocks" + (f" [{note}]" if note else "")
+        co_sign = f" · 교차승인 {approver_id}" if approver_id else ""
+        detail = f"비상정지 및 인터록 해제 ({operator_id}{co_sign})" + (f" — {note}" if note else "")
         self.record_alert("OPERATOR", "FACILITY_RESET", "INFO", "FACILITY", detail)
         self._recompute_safety_state()
-        self.operator_audit.record(operator_id, "RESET_ALL", True, note or "Cleared", before, self.safety_state)
-        return True, "Facility E-Stop, interlocks, and blocked lanes cleared"
+        self.operator_audit.record(
+            operator_id,
+            "RESET_ALL",
+            True,
+            note or "Cleared",
+            before,
+            self.safety_state,
+            approver_id=approver_id,
+        )
+        return True, "비상정지, 반입 인터록 및 통로 차단 해제 완료"
 
     def clear_blocked_lanes(self, operator_id: str = "OPERATOR") -> None:
         before = self.safety_state
@@ -529,9 +566,18 @@ class FacilitySafetyEngine:
                 return True
         return False
 
-    def update_robot_position(self, robot_id: str, x: float, y: float) -> None:
-        """Track robot position and automatically maintain Shielded Gate Zone Locks & ISO 10218-2 Dock Interlocks."""
-        self.robot_positions_xy[robot_id] = (float(x), float(y))
+    def update_robot_position(
+        self, robot_id: str, x: float, y: float, yaw_rad: Optional[float] = None
+    ) -> None:
+        """Track robot position/heading and automatically maintain Gate Zone Locks & ISO 10218-2 Dock Interlocks."""
+        prev = self.robot_positions_xy.get(robot_id)
+        fx, fy = float(x), float(y)
+        self.robot_positions_xy[robot_id] = (fx, fy)
+        if yaw_rad is not None:
+            self.robot_yaws_rad[robot_id] = float(yaw_rad)
+        elif prev is not None and math.hypot(fx - prev[0], fy - prev[1]) > 0.05:
+            # Infer heading from displacement when only XY telemetry (e.g. safety_status) is available
+            self.robot_yaws_rad[robot_id] = math.atan2(fy - prev[1], fx - prev[0])
 
         # 1. Shielded Gate Zone Locks
         for gate_name, (gx, gy) in (
@@ -694,6 +740,9 @@ class FacilitySafetyEngine:
             "robots": {
                 "positions_xy": {
                     rid: [round(xy[0], 3), round(xy[1], 3)] for rid, xy in self.robot_positions_xy.items()
+                },
+                "yaws_rad": {
+                    rid: round(float(yaw), 4) for rid, yaw in self.robot_yaws_rad.items()
                 },
                 "patrol_status": dict(self.patrol_status),
                 "pipeline_jobs": dict(self.pipeline_jobs),

@@ -32,6 +32,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src" / "nuclear_manager"))
+sys.path.insert(0, str(ROOT / "src" / "nuclear_fleet_nav"))
 
 parser = argparse.ArgumentParser(description="PoC 4: Nova Carter standalone Nav2 obstacle avoidance testbed")
 parser.add_argument("--headless", action="store_true", help="Run Isaac Sim headless")
@@ -203,123 +204,10 @@ def spawn_test_obstacles():
         print("[PoC 4] Spawned FULL Clean Lane barricade at x=3.8 for detour recovery test.")
 
 
-def prune_unused_carter_sensors(stage, robot_prim_root: str, keep_front_left_camera: bool = False):
-    """Deactivate (prune from stage/graph/renderer) all sensors not used in our architecture."""
-    unused_rel_paths = [
-        # Unused stereo & fisheye camera action graphs
-        "back_hawk",
-        "left_hawk",
-        "right_hawk",
-        "front_owl",
-        "back_owl",
-        "left_owl",
-        "right_owl",
-        # Unused 3D RTX LiDAR & rear 2D LiDAR nodes (we only use front 2D LiDAR /nova_carter/scan)
-        "ros_lidars/front_3d_lidar_render_product",
-        "ros_lidars/publish_front_3d_lidar_scan",
-        "ros_lidars/back_2d_lidar_render_product",
-        "ros_lidars/publish_back_2d_lidar_scan",
-    ]
-    if keep_front_left_camera:
-        # Keep only single monocular front left RGB camera; prune unused right stereo camera
-        unused_rel_paths.extend(
-            [
-                "front_hawk/right_camera_render_product",
-                "front_hawk/right_camera_publish_image",
-            ]
-        )
-    else:
-        unused_rel_paths.append("front_hawk")
-
-    pruned = []
-    for rel in unused_rel_paths:
-        prim = stage.GetPrimAtPath(f"{robot_prim_root}/{rel}")
-        if prim and prim.IsValid():
-            # For nodes inside an active ActionGraph (e.g. ros_lidars), also disable & disconnect execIn
-            en_attr = prim.GetAttribute("inputs:enabled")
-            if en_attr and en_attr.IsValid():
-                en_attr.Set(False)
-            exec_attr = prim.GetAttribute("inputs:execIn")
-            if exec_attr and exec_attr.IsValid():
-                exec_attr.ClearConnections()
-            prim.SetActive(False)
-            pruned.append(rel)
-
-    print(f"[PoC 4] Pruned {len(pruned)} unused Nova Carter sensor graphs/nodes: {pruned}")
-
-
-def configure_carter_ros2_namespace(stage, robot_prim_root: str, namespace: str):
-    """Patch built-in Nova_Carter_ROS OmniGraph nodes for /nova_carter/* topics, /nova_carter/tf & 2D LiDAR."""
-    ns_clean = namespace.strip("/")
-    ns_prefix = f"/{ns_clean}" if ns_clean else ""
-    patched = []
-
-    for prim in stage.Traverse():
-        path_str = str(prim.GetPath())
-        if not path_str.startswith(robot_prim_root):
-            continue
-        type_attr = prim.GetAttribute("node:type")
-        if not type_attr or not type_attr.IsValid():
-            continue
-        node_type = str(type_attr.Get())
-
-        # 1. Patch upstream ConstantString namespace nodes (otherwise they overwrite inputs:nodeNamespace!)
-        if node_type == "omni.graph.nodes.ConstantString":
-            pname = prim.GetName().lower()
-            if "namespace" in pname:
-                val_attr = prim.GetAttribute("inputs:value")
-                if val_attr and val_attr.IsValid():
-                    cur = str(val_attr.Get() or "").strip("/")
-                    if "camera" in pname or "_owl/" in path_str:
-                        new_ns = f"{ns_prefix}/{cur}" if cur else ns_prefix
-                    else:
-                        new_ns = ns_prefix
-                    val_attr.Set(new_ns)
-                    patched.append(f"{path_str.removeprefix(robot_prim_root)} (ConstantString)='{new_ns}'")
-            continue
-
-        # 2. Enable front 2D LiDAR render product (disabled by default in Nova_Carter_ROS.usd)
-        if prim.GetName() == "front_2d_lidar_render_product":
-            en_attr = prim.GetAttribute("inputs:enabled")
-            if en_attr and en_attr.IsValid():
-                en_attr.Set(True)
-                patched.append(f"{prim.GetName()} enabled=True")
-            continue
-
-        if "ROS2" not in node_type or "Clock" in node_type:
-            continue
-
-        # Set nodeNamespace directly on unconnected ROS2 nodes (e.g., front/left/back IMU)
-        ns_attr = prim.GetAttribute("inputs:nodeNamespace")
-        if ns_attr and ns_attr.IsValid() and not ns_attr.GetConnections():
-            ns_attr.Set(ns_prefix)
-
-        topic_attr = prim.GetAttribute("inputs:topicName")
-        cur_topic = str(topic_attr.Get() or "") if (topic_attr and topic_attr.IsValid()) else ""
-
-        if prim.GetName() == "publish_front_2d_lidar_scan" and topic_attr and topic_attr.IsValid():
-            topic_attr.Set("scan")
-        elif prim.GetName() == "ros2_publish_odometry" and topic_attr and topic_attr.IsValid():
-            topic_attr.Set("odom")
-        elif prim.GetName() == "ros2_subscribe_twist" and topic_attr and topic_attr.IsValid():
-            topic_attr.Set("cmd_vel")
-        elif topic_attr and topic_attr.IsValid() and cur_topic.startswith("/"):
-            topic_attr.Set(cur_topic.lstrip("/"))
-
-        # Keep frame IDs as odom / base_link inside /nova_carter/tf so ROS2PublishTransformTree
-        # (base_link -> front_2d_lidar) stays connected and matches nav2_bringup's /tf -> tf remap.
-        if prim.GetName() == "ros2_publish_odometry":
-            for attr_name, frame_val in (("inputs:odomFrameId", "odom"), ("inputs:chassisFrameId", "base_link")):
-                attr = prim.GetAttribute(attr_name)
-                if attr and attr.IsValid():
-                    attr.Set(frame_val)
-
-        final_topic = str(topic_attr.Get()) if (topic_attr and topic_attr.IsValid()) else ""
-        patched.append(f"{prim.GetName()} ({node_type}) topic='{final_topic}'")
-
-    print(f"[PoC 4] Inspected/patched {len(patched)} ROS 2 OmniGraph nodes under {robot_prim_root}:")
-    for line in patched:
-        print(f"  - {line}")
+from nuclear_fleet_nav.carter_usd_setup import (
+    configure_carter_ros2_namespace,
+    prune_unused_carter_sensors,
+)
 
 
 def setup_forklift_odom_graph(graph_path: str, initial_xyz):

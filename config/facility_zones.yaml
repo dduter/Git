@@ -22,8 +22,8 @@ gates:
     center_xy: [0.0, -2.5]
     width_m: 2.6
     allowed_lanes: ["QUARANTINE"]
-    decon_checkpoint_xy: [-0.8, -2.5]  # Auto wheel/fork surface contamination check (3s dwell)
-    decon_dwell_sec: 3.0
+    decon_checkpoint_xy: [-0.8, -2.5]  # Reserved (wheel decon temporarily disabled pending robot-arm decon zone spec)
+    decon_dwell_sec: 0.0
 
 cells:
   intake_conveyor:

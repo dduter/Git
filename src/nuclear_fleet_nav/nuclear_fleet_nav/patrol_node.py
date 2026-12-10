@@ -499,34 +499,37 @@ class NovaCarterPatrolNode(Node):
     # ------------------------------------------------------------------
     # Motion Execution, Yield & Emergency Retreat
     # ------------------------------------------------------------------
-    def _wait_for_forklift_yield(self, wp: PatrolWaypoint, goal_handle) -> bool:
+    def _wait_for_forklift_yield(self, wp: PatrolWaypoint, goal_handle) -> str:
+        """Wait for Forklift B to clear shared aisle/gate. Returns 'CLEAR', 'INTERRUPTED', or 'TIMEOUT'."""
         t0 = time.monotonic()
         logged = False
         while rclpy.ok():
             blocked, _ = self.safety.is_motion_blocked()
             if goal_handle.is_cancel_requested or blocked or self._pending_retreat_reason is not None:
-                return False
+                return "INTERRUPTED"
             yld = self.planner.evaluate_forklift_yield(self.patrol_xy, self.forklift_xy, next_wp=wp)
             if not yld.should_yield:
                 if logged:
                     self.safety.fsm_state = "PATROLLING"
                     self.get_logger().info("Forklift B cleared path; resuming patrol.")
                     self._log_debug("INFO", "Forklift B cleared path; resuming patrol.", phase="YIELD")
-                return True
+                return "CLEAR"
             if not logged:
                 self.safety.fsm_state = "YIELDING"
                 self.get_logger().info(f"Yielding right-of-way to Forklift B: {yld.reason}")
                 self._log_debug("INFO", f"Yielding right-of-way to Forklift B: {yld.reason}", phase="YIELD")
                 logged = True
             if time.monotonic() - t0 > self.yield_wait_limit_sec:
+                self.safety.fsm_state = "PATROLLING"
                 self.get_logger().warn(
                     f"Forklift yield wait exceeded {self.yield_wait_limit_sec:.1f}s ({yld.reason}); proceeding to detour check"
                 )
-                return False
+                return "TIMEOUT"
             time.sleep(0.25)
-        return False
+        return "INTERRUPTED"
 
     def _drive_to_waypoint(self, wp: PatrolWaypoint, goal_handle, allow_retreat_interrupt: bool = True) -> bool:
+        allow_retreat_motion = not allow_retreat_interrupt
         # Keepout zone pre-check (never command Nav2 into KUKA workcell X < 0.35m)
         if self.safety.is_in_keepout_zone(wp.x, wp.y):
             ev = SafetyEvent(
@@ -538,7 +541,7 @@ class NovaCarterPatrolNode(Node):
             self._handle_safety_event(ev, zone_id=wp.zone_id)
             return False
 
-        blocked, _ = self.safety.is_motion_blocked()
+        blocked, _ = self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)
         if blocked:
             return False
 
@@ -548,7 +551,7 @@ class NovaCarterPatrolNode(Node):
             steps = max(1, int(math.ceil((dist / max(0.1, self.mock_speed_mps)) / 0.1)))
             sx, sy = self.patrol_xy
             for step in range(1, steps + 1):
-                blk, _ = self.safety.is_motion_blocked()
+                blk, _ = self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)
                 if goal_handle.is_cancel_requested or blk or (allow_retreat_interrupt and self._pending_retreat_reason):
                     return False
                 frac = step / steps
@@ -563,7 +566,7 @@ class NovaCarterPatrolNode(Node):
 
         nav_handle = None
         for attempt in range(1, max(1, self.max_goal_reject_retries) + 1):
-            blk, _ = self.safety.is_motion_blocked()
+            blk, _ = self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)
             if goal_handle.is_cancel_requested or blk or (allow_retreat_interrupt and self._pending_retreat_reason):
                 return False
 
@@ -608,7 +611,7 @@ class NovaCarterPatrolNode(Node):
         result_future = nav_handle.get_result_async()
         try:
             while not result_future.done():
-                blk, blk_reason = self.safety.is_motion_blocked()
+                blk, blk_reason = self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)
                 if goal_handle.is_cancel_requested or blk:
                     nav_handle.cancel_goal_async()
                     if blk:
@@ -625,7 +628,7 @@ class NovaCarterPatrolNode(Node):
                     if yld.should_yield:
                         self.get_logger().info(f"Pausing Nav2 goal to yield to Forklift B ({yld.reason})")
                         nav_handle.cancel_goal_async()
-                        if not self._wait_for_forklift_yield(wp, goal_handle):
+                        if self._wait_for_forklift_yield(wp, goal_handle) != "CLEAR":
                             return False
                         return self._drive_to_waypoint(wp, goal_handle)
 
@@ -711,26 +714,27 @@ class NovaCarterPatrolNode(Node):
             while idx < len(route):
                 wp = route[idx]
 
-                # Check E-Stop / Watchdog Fault before each waypoint
+                # Check High-Dose Retreat or Low-Battery RTB BEFORE generic motion_blocked check
+                # (so HIGH_DOSE_RETREAT can execute safe retreat to HOME_SAFE, then latch in RETREAT_HOLD)
+                if self._pending_retreat_reason is not None:
+                    retreat_reason = self._pending_retreat_reason
+                    self._pending_retreat_reason = None
+                    self._execute_safe_retreat(retreat_reason, goal_handle)
+                    self.safety.fsm_state = "RETREAT_HOLD" if retreat_reason == "HIGH_DOSE_RETREAT" else "IDLE"
+                    goal_handle.abort()
+                    result.success = False
+                    result.alerts_detected = alerts_detected + self._external_alert_count + 1
+                    result.error_code = retreat_reason
+                    result.elapsed_sec = float(time.monotonic() - t0)
+                    return result
+
+                # Check E-Stop / Watchdog Fault / Retreat Hold before each waypoint
                 blk, blk_reason = self.safety.is_motion_blocked()
                 if blk:
                     goal_handle.abort()
                     result.success = False
                     result.alerts_detected = alerts_detected + self._external_alert_count + 1
                     result.error_code = blk_reason
-                    result.elapsed_sec = float(time.monotonic() - t0)
-                    return result
-
-                # Check High-Dose Retreat or Low-Battery RTB
-                if self._pending_retreat_reason is not None:
-                    retreat_reason = self._pending_retreat_reason
-                    self._pending_retreat_reason = None
-                    self._execute_safe_retreat(retreat_reason, goal_handle)
-                    self.safety.fsm_state = "IDLE"
-                    goal_handle.abort()
-                    result.success = False
-                    result.alerts_detected = alerts_detected + self._external_alert_count + 1
-                    result.error_code = retreat_reason
                     result.elapsed_sec = float(time.monotonic() - t0)
                     return result
 
@@ -751,11 +755,12 @@ class NovaCarterPatrolNode(Node):
                 goal_handle.publish_feedback(fb)
 
                 # 1. Pre-move Forklift B right-of-way yield check
-                if not self._wait_for_forklift_yield(wp, goal_handle):
+                yield_status = self._wait_for_forklift_yield(wp, goal_handle)
+                if yield_status == "INTERRUPTED":
                     continue
 
-                # 2. Navigate to waypoint (Nav2 or Mock)
-                reached = self._drive_to_waypoint(wp, goal_handle)
+                # 2. Navigate to waypoint (Nav2 or Mock); on yield timeout, fall through directly to detour check
+                reached = False if yield_status == "TIMEOUT" else self._drive_to_waypoint(wp, goal_handle)
                 if not reached:
                     # If interrupted by safety stop or retreat, let top of loop handle cleanly
                     blk_after, _ = self.safety.is_motion_blocked()

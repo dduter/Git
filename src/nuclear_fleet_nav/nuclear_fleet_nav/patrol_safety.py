@@ -85,7 +85,7 @@ class PatrolSafetyMonitor:
         rules = drum_specs.get("safety_rules", {})
         self.dose_alert_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0))
         self.high_dose_retreat_msvh: float = float(self.dose_alert_msvh * 2.0)
-        self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 3.0))
+        self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 0.0))
 
         spawn = facility_zones["robots"]["patrol_carter"]["spawn_xyz"]
         self.home_xy: Tuple[float, float] = (float(spawn[0]), float(spawn[1]))
@@ -146,7 +146,7 @@ class PatrolSafetyMonitor:
         self.estop_reason = ""
         self.fault_reason = ""
         self.high_dose_retreat_active = False
-        if self.fsm_state in ("ESTOP", "FAULT"):
+        if self.fsm_state in ("ESTOP", "FAULT", "RETREAT_HOLD", "RETREATING"):
             self.fsm_state = "IDLE"
         return True, "E-Stop & fault latches cleared; ready to resume"
 
@@ -255,7 +255,7 @@ class PatrolSafetyMonitor:
         self._last_dose_integrate_t = now_sec
         self.latest_dose_msvh = d
 
-        # High dose (>= 2.0 mSv/h) -> Immediate emergency retreat (ALARA)
+        # High dose (>= 2.0 mSv/h) -> Suspected shielding breach / anomaly source; withdraw & interlock intake
         if d >= self.high_dose_retreat_msvh:
             if not self.high_dose_retreat_active:
                 self.high_dose_retreat_active = True
@@ -264,7 +264,11 @@ class PatrolSafetyMonitor:
                 return SafetyEvent(
                     event_type="HIGH_DOSE_RETREAT",
                     severity="HIGH",
-                    summary=f"Live high-dose anomaly {d:.2f} mSv/h (>= {self.high_dose_retreat_msvh:.1f}) in {zone_hint}; aborting transit & retreating to safe zone",
+                    summary=(
+                        f"Suspected shielding breach / anomaly source {d:.2f} mSv/h "
+                        f"(>= {self.high_dose_retreat_msvh:.1f}) in {zone_hint}; "
+                        f"withdrawing to safe zone to prevent contamination spread & triggering intake interlock"
+                    ),
                     requires_stop=True,
                     requires_retreat=True,
                 )
@@ -316,7 +320,7 @@ class PatrolSafetyMonitor:
             self.low_battery_triggered = False
         return None
 
-    def is_motion_blocked(self) -> Tuple[bool, str]:
+    def is_motion_blocked(self, allow_retreat_motion: bool = False) -> Tuple[bool, str]:
         if self.estop_latched:
             return True, f"ESTOP:{self.estop_reason}"
         if not self.lidar_ok:
@@ -325,6 +329,8 @@ class PatrolSafetyMonitor:
             return True, f"FAULT:{self.fault_reason or 'LOCALIZATION_LOST'}"
         if self.in_keepout:
             return True, "FAULT:KEEPOUT_VIOLATION"
+        if not allow_retreat_motion and self.high_dose_retreat_active:
+            return True, "RETREAT_HOLD:HIGH_DOSE_RETREAT"
         return False, "OK"
 
     def to_status_dict(self, position_xy: Tuple[float, float], alerts_total: int = 0) -> Dict:
@@ -333,6 +339,7 @@ class PatrolSafetyMonitor:
             "fsm_state": self.fsm_state,
             "estop_latched": self.estop_latched,
             "estop_reason": self.estop_reason,
+            "high_dose_retreat_active": self.high_dose_retreat_active,
             "fault_reason": self.fault_reason,
             "position_xy": [round(float(position_xy[0]), 3), round(float(position_xy[1]), 3)],
             "battery_pct": round(self.battery_pct, 1),

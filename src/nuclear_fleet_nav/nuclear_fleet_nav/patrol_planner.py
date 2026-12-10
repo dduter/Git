@@ -61,7 +61,7 @@ class PatrolPlanner:
         rf = drum_specs.get("radiation_field", {})
         rules = drum_specs.get("safety_rules", {})
         self.zone_dose_alert_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0))
-        self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 3.0))
+        self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 0.0))
         self.keepout_x_max_m: float = 0.35  # X < 0.35m is KUKA KR210 danger workcell (keepout for patrol AMR)
 
         lanes = facility_zones["lanes"]
@@ -198,6 +198,22 @@ class PatrolPlanner:
                 f"YIELD_SAME_LANE:{p_lane} dist={dist:.2f}m",
                 standoff_xy=self.yield_standoff_points.get(p_lane),
             )
+
+        # 2b. Aisle-level mutual exclusion (Aisle Lock): prohibit simultaneous presence in the same
+        # storage aisle when Forklift B is operating east of the shielded gate (fx >= 0.0)
+        if f_lane in ("CLEAN", "QUARANTINE") and fx >= 0.0:
+            if p_lane == f_lane:
+                return YieldDecision(
+                    True,
+                    f"YIELD_AISLE_LOCK:{f_lane} dist={dist:.2f}m",
+                    standoff_xy=self.yield_standoff_points.get(p_lane),
+                )
+            if next_wp is not None and next_wp.lane == f_lane:
+                return YieldDecision(
+                    True,
+                    f"YIELD_AISLE_LOCK:{f_lane} hold_at={p_lane}",
+                    standoff_xy=self.yield_standoff_points.get("CROSS_AISLE"),
+                )
 
         # 3. Target waypoint directly occupied by Forklift B
         if next_wp is not None and math.hypot(fx - next_wp.x, fy - next_wp.y) <= 1.6:

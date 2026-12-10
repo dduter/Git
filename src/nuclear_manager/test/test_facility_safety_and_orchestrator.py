@@ -202,40 +202,217 @@ def test_dashboard_http_server_endpoints(safety_setup):
     engine, _, _, _ = safety_setup
     patrol_calls = []
 
+    cam_frame = {"data": None}
+    cam_quality = {"value": "medium"}
+    snap_store = {"INC_TEST_001.jpg": b"\xff\xd8\xff\xe0MOCKSNAPSHOT"}
+    incident_log = [
+        {
+            "incident_id": "INC_TEST_001",
+            "alert_type": "FACILITY_ESTOP",
+            "severity": "HIGH",
+            "zone_id": "FACILITY",
+            "summary": "테스트 비상정지",
+            "snapshot_file": "INC_TEST_001.jpg",
+            "snapshot_source": "TELEMETRY_FALLBACK",
+        }
+    ]
+
+    def _set_quality(q: str):
+        if q not in ("low", "medium", "high"):
+            return False, f"invalid: {q}"
+        cam_quality["value"] = q
+        return True, f"quality={q}"
+
     srv = DashboardServer(
         host="127.0.0.1",
         port=0,
         get_status_cb=lambda: engine.build_dashboard_snapshot(0.45),
         estop_cb=lambda r, op="OP": (engine.trigger_estop(r, operator_id=op) or True, f"E-Stop: {r}"),
-        reset_cb=lambda op="OP", note="": engine.reset_all(operator_id=op, note=note),
+        reset_cb=lambda op="OP", note="", approver="": engine.reset_all(operator_id=op, note=note, approver_id=approver),
         patrol_cb=lambda z, _s=False, op="OP": (patrol_calls.append((z, op)) or True, f"Dispatched {z}"),
         clear_lanes_cb=lambda op="OP": (engine.clear_blocked_lanes(operator_id=op) or True, "Cleared"),
         mock_drum_cb=lambda p, op="OP": (True, f"Mock {p} by {op}"),
+        get_camera_jpeg_cb=lambda: cam_frame["data"],
+        set_camera_quality_cb=_set_quality,
+        get_snapshot_cb=lambda fn: snap_store.get(fn),
+        get_incidents_cb=lambda: list(incident_log),
     )
     srv.start()
     port = srv._server.server_address[1]
     base = f"http://127.0.0.1:{port}"
     try:
         html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
-        assert "원자력 폐기물 처리시설 통합 관제" in html
+        assert "방사성폐기물 인수·저장시설 제어시스템" in html
         assert "ISO 10218-2" in html
+        assert "function escHtml" in html
+        assert "순찰로봇 전방 실시간 화면" in html
+        assert "중앙 관제실 출입 인증" in html
+        assert "숫자 5자리 사번 입력" in html
+        assert "예: 10051" not in html
+        assert "다크 모드" in html and "라이트 모드" in html and "고대비 모드" in html
+        assert "기능 안내" in html and "시연·시험 도구" in html and "저장 이력 조회" in html
+        assert "배치 초기화" not in html and "너비 전환" not in html
+        assert 'id="liveAlertPopup"' in html
+        assert 'id="camQualitySelect"' in html
+        assert 'id="snapshotModal"' in html
+        assert 'id="guideModal"' in html
+        assert 'id="resetModal"' in html
+        assert 'id="testToolsModal"' in html
+        assert 'value="cb"' in html
+        # Ensure zero emojis anywhere in the HMI HTML
+        for ch in html:
+            cp = ord(ch)
+            assert not (0x1F300 <= cp <= 0x1FAFF or 0x2600 <= cp <= 0x27BF), f"Unexpected emoji/symbol U+{cp:04X}"
+
+        # Authorized login succeeds for all 5 full-control team members + 3 role accounts
+        role_cases = [
+            ("10051", "김용수", "FULL_ADMIN", True),
+            ("10217", "고민진", "FULL_ADMIN", True),
+            ("10087", "송현석", "FULL_ADMIN", True),
+            ("10124", "최원준", "FULL_ADMIN", True),
+            ("10164", "남현진", "FULL_ADMIN", True),
+            ("20001", "김안전", "SAFETY_SUPERVISOR", False),
+            ("30001", "박운전", "OPERATOR", False),
+            ("40001", "최감시", "VIEWER", False),
+        ]
+        for eid, nm, expected_role, can_test in role_cases:
+            req_ok = urllib.request.Request(
+                f"{base}/api/login",
+                data=json.dumps({"emp_id": eid, "name": nm}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            login_ok = json.loads(urllib.request.urlopen(req_ok).read().decode("utf-8"))
+            assert login_ok["ok"] is True and login_ok["emp_id"] == eid and login_ok["name"] == nm
+            assert login_ok["role"] == expected_role
+            assert login_ok["permissions"]["can_test_tools"] is can_test
+
+        # Wrong ID/name pair is rejected with 401
+        req_bad = urllib.request.Request(
+            f"{base}/api/login",
+            data=json.dumps({"emp_id": "10051", "name": "최원준"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req_bad)
+        assert exc_info.value.code == 401
+
+        # Camera quality endpoint accepts valid presets and rejects invalid values
+        for q_val in ("low", "high", "medium"):
+            req_q = urllib.request.Request(
+                f"{base}/api/camera_quality",
+                data=json.dumps({"quality": q_val}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            res_q = json.loads(urllib.request.urlopen(req_q).read().decode("utf-8"))
+            assert res_q["ok"] is True and cam_quality["value"] == q_val
+
+        req_q_bad = urllib.request.Request(
+            f"{base}/api/camera_quality",
+            data=json.dumps({"quality": "ultra"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_q:
+            urllib.request.urlopen(req_q_bad)
+        assert exc_q.value.code == 400
+
+        # Incident archival list & snapshot retrieval endpoints
+        inc_resp = json.loads(urllib.request.urlopen(f"{base}/api/incidents").read().decode("utf-8"))
+        assert inc_resp["ok"] is True and len(inc_resp["incidents"]) == 1
+        assert inc_resp["incidents"][0]["snapshot_file"] == "INC_TEST_001.jpg"
+
+        with urllib.request.urlopen(f"{base}/api/snapshot/INC_TEST_001.jpg") as snap_res:
+            assert snap_res.status == 200
+            assert snap_res.headers.get("Content-Type") == "image/jpeg"
+            assert snap_res.read() == b"\xff\xd8\xff\xe0MOCKSNAPSHOT"
+
+        with pytest.raises(urllib.error.HTTPError) as exc_snap:
+            urllib.request.urlopen(f"{base}/api/snapshot/NO_SUCH_FILE.jpg")
+        assert exc_snap.value.code == 404
+
+        # Camera endpoint returns 204 when no frame is available (zero overhead mode)
+        with urllib.request.urlopen(f"{base}/api/camera.jpg") as cam_empty:
+            assert cam_empty.status == 204
+
+        # When camera frame is present, returns 200 image/jpeg
+        cam_frame["data"] = b"\xff\xd8\xff\xe0MOCKJPEG"
+        with urllib.request.urlopen(f"{base}/api/camera.jpg?t=123") as cam_live:
+            assert cam_live.status == 200
+            assert cam_live.headers.get("Content-Type") == "image/jpeg"
+            assert cam_live.read() == b"\xff\xd8\xff\xe0MOCKJPEG"
 
         st = json.loads(urllib.request.urlopen(f"{base}/api/status").read().decode("utf-8"))
         assert st["safety_state"] == "NORMAL"
         assert st["patrol_comm_ok"] is True
 
+        # RBAC checks: VIEWER blocked on control actions, non-FULL_ADMIN blocked on test tools
+        req_viewer_estop = urllib.request.Request(
+            f"{base}/api/estop",
+            data=json.dumps({"emp_id": "40001", "operator_id": "40001 최감시", "reason": "VIEWER_TRY"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_v:
+            urllib.request.urlopen(req_viewer_estop)
+        assert exc_v.value.code == 403
+
+        req_sup_mock = urllib.request.Request(
+            f"{base}/api/inject_mock_drum",
+            data=json.dumps({"emp_id": "20001", "operator_id": "20001 김안전", "preset": "PASS_A"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_m:
+            urllib.request.urlopen(req_sup_mock)
+        assert exc_m.value.code == 403
+
+        req_admin_mock = urllib.request.Request(
+            f"{base}/api/inject_mock_drum",
+            data=json.dumps({"emp_id": "10051", "operator_id": "10051 김용수", "preset": "PASS_A"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        assert json.loads(urllib.request.urlopen(req_admin_mock).read().decode("utf-8"))["ok"] is True
+
         req = urllib.request.Request(
             f"{base}/api/estop",
-            data=json.dumps({"reason": "UNIT_TEST", "operator_id": "OP-99"}).encode("utf-8"),
+            data=json.dumps({"emp_id": "10051", "reason": "UNIT_TEST", "operator_id": "10051 김용수"}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         assert json.loads(urllib.request.urlopen(req).read().decode("utf-8"))["ok"] is True
         assert engine.estop_latched is True
 
+        # Two-Person Rule reset checks: self-approval & OPERATOR co-approval MUST be rejected (403)
+        for bad_reset in (
+            {"emp_id": "10051", "operator_id": "10051 김용수", "note": "self", "approver_emp_id": "10051", "approver_name": "김용수"},
+            {"emp_id": "10051", "operator_id": "10051 김용수", "note": "op", "approver_emp_id": "30001", "approver_name": "박운전"},
+            {"emp_id": "10051", "operator_id": "10051 김용수", "note": "none"},
+        ):
+            req_bad_r = urllib.request.Request(
+                f"{base}/api/reset",
+                data=json.dumps(bad_reset).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_r:
+                urllib.request.urlopen(req_bad_r)
+            assert exc_r.value.code == 403
+        assert engine.estop_latched is True
+
+        # Valid Two-Person Rule co-approval by Safety Supervisor (20001 김안전) succeeds
         req_r = urllib.request.Request(
             f"{base}/api/reset",
-            data=json.dumps({"operator_id": "OP-99", "note": "Clear verified"}).encode("utf-8"),
+            data=json.dumps({
+                "emp_id": "10051",
+                "operator_id": "10051 김용수",
+                "note": "Clear verified",
+                "approver_emp_id": "20001",
+                "approver_name": "김안전",
+            }).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -244,11 +421,81 @@ def test_dashboard_http_server_endpoints(safety_setup):
 
         req_p = urllib.request.Request(
             f"{base}/api/patrol",
-            data=json.dumps({"zones": ["A", "Q1"], "operator_id": "OP-99"}).encode("utf-8"),
+            data=json.dumps({"emp_id": "10051", "zones": ["A", "Q1"], "operator_id": "10051 김용수"}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         assert json.loads(urllib.request.urlopen(req_p).read().decode("utf-8"))["ok"] is True
-        assert patrol_calls == [(["A", "Q1"], "OP-99")]
+        assert patrol_calls == [(["A", "Q1"], "10051 김용수")]
     finally:
         srv.stop()
+
+
+def test_four_drum_batch_rollback_clears_all_batch_drum_ids(safety_setup):
+    from nuclear_manager.rule_validator import InspectionInput
+
+    engine, val, _, _ = safety_setup
+
+    # Fill 4-drum Clean batch A -> reserves Bay A[0] and dispatches Forklift B
+    batch_ids = [f"BATCH_A_{i}" for i in range(4)]
+    last_out = None
+    for did in batch_ids:
+        out = val.evaluate(InspectionInput(did, "drum_normal", "A", 150.0, 1.0, apriltag_id=10))
+        engine.record_drum_decision(did, out.result, out.target_lane, out.target_zone, out.decision_note, 1.0)
+        last_out = out
+    assert last_out is not None and last_out.dispatch_forklift_now is True
+    assert val.zone_slots["A"][0] is not None
+    assert all(engine.is_duplicate_drum(did) for did in batch_ids)
+
+    # Forklift failure rolls back Bay A[0] and discards ALL 4 batch_drum_ids
+    rolled = engine.rollback_slot(
+        zone=last_out.target_zone,
+        slot_idx=last_out.target_slot_index,
+        drum_id=last_out.drum_id,
+        lane=last_out.target_lane,
+        reason="FORKLIFT_FAILED:PATH_BLOCKED",
+        batch_drum_ids=last_out.batch_drum_ids,
+    )
+    assert rolled is True
+    assert val.zone_slots["A"][0] is None
+    assert all(not engine.is_duplicate_drum(did) for did in batch_ids)
+
+
+def test_robot_yaw_and_alert_snapshot_attachment(safety_setup):
+    import math
+
+    engine, _, _, _ = safety_setup
+    # Explicit yaw from quaternion
+    engine.update_robot_position("nova_carter", 2.0, -2.5, yaw_rad=1.57)
+    snap = engine.build_dashboard_snapshot(0.1)
+    assert snap["robots"]["yaws_rad"]["nova_carter"] == pytest.approx(1.57, abs=1e-3)
+
+    # Displacement-inferred yaw when yaw_rad is omitted (moving +Y -> +pi/2)
+    engine.update_robot_position("forklift_b", 1.0, 0.0)
+    engine.update_robot_position("forklift_b", 1.0, 1.5)
+    snap2 = engine.build_dashboard_snapshot(0.1)
+    assert snap2["robots"]["yaws_rad"]["forklift_b"] == pytest.approx(math.pi / 2.0, abs=1e-2)
+
+    # Alert snapshot attachment links filename to latest matching alert
+    engine.record_alert("MANAGER", "FACILITY_ESTOP", "HIGH", "FACILITY", "비상정지 시험")
+    engine.attach_latest_alert_snapshot("FACILITY_ESTOP", "INC_20261210_001.jpg")
+    snap3 = engine.build_dashboard_snapshot(0.1)
+    assert snap3["alerts"][0]["snapshot_file"] == "INC_20261210_001.jpg"
+
+
+def test_telemetry_snapshot_fallback_renders_valid_jpeg(safety_setup):
+    engine, _, _, _ = safety_setup
+    engine.update_robot_position("nova_carter", 3.5, 2.2, yaw_rad=0.5)
+    snap = engine.build_dashboard_snapshot(0.25)
+
+    try:
+        from nuclear_manager.manager_node import NuclearManagerNode
+    except Exception:
+        pytest.skip("rclpy/nuclear_interfaces not sourced in bare Python env")
+
+    jpeg_bytes = NuclearManagerNode._render_telemetry_snapshot_jpeg(
+        None, "FACILITY_ESTOP", "HIGH", "FACILITY", "비상정지 스냅샷 검증", snap
+    )
+    assert jpeg_bytes is not None
+    assert jpeg_bytes[:2] == b"\xff\xd8"
+    assert len(jpeg_bytes) > 2000

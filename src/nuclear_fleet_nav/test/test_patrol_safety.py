@@ -125,19 +125,48 @@ def test_live_alara_dose_spike_high_dose_retreat_and_cumulative_integration(conf
     assert ev_hi.requires_retreat is True
     assert mon.fsm_state == "RETREATING"
 
+    # High-dose retreat latches normal patrol motion until explicit reset,
+    # while allowing safe retreat motion itself (allow_retreat_motion=True)
+    blocked_normal, reason_normal = mon.is_motion_blocked()
+    assert blocked_normal is True and "HIGH_DOSE_RETREAT" in reason_normal
+    assert mon.is_motion_blocked(allow_retreat_motion=True) == (False, "OK")
+    ok, _ = mon.reset_estop()
+    assert ok is True
+    assert mon.high_dose_retreat_active is False
+    assert mon.is_motion_blocked() == (False, "OK")
 
-def test_quarantine_to_clean_sets_decon_dwell_only_outbound(configs):
+
+def test_carter_usd_setup_helper_is_import_safe():
+    """Teammate Isaac Sim scripts must be able to import helpers without launching SimulationApp."""
+    from nuclear_fleet_nav.carter_usd_setup import (
+        configure_carter_ros2_namespace,
+        prune_unused_carter_sensors,
+    )
+
+    assert callable(prune_unused_carter_sensors)
+    assert callable(configure_carter_ros2_namespace)
+
+
+def test_quarantine_to_clean_decon_dwell_disabled_by_default_and_configurable(configs):
+    import copy
+
     zones, specs = configs
+    # Default config: wheel decon temporarily disabled (0.0s) pending robot-arm decon zone spec
     planner = PatrolPlanner(zones, specs)
-
-    # Quarantine (1.2, -2.5) -> Clean Bay A -> Quarantine Q2
     route = planner.build_route(["A", "Q2"], start_xy=(1.2, -2.5))
     mid_wps = [w for w in route if w.zone_id == "CROSS_AISLE_MID"]
     assert len(mid_wps) == 2
-    # First CROSS_AISLE_MID is QUARANTINE -> CLEAN => mandatory 3.0s decon dwell
-    assert mid_wps[0].decon_dwell_sec == pytest.approx(3.0)
-    # Second CROSS_AISLE_MID is CLEAN -> QUARANTINE => 0.0s dwell
+    assert mid_wps[0].decon_dwell_sec == pytest.approx(0.0)
     assert mid_wps[1].decon_dwell_sec == pytest.approx(0.0)
+
+    # When explicitly enabled via config, only QUARANTINE -> CLEAN applies decon dwell
+    specs_enabled = copy.deepcopy(specs)
+    specs_enabled["safety_rules"]["quarantine_decon_checkpoint_sec"] = 3.0
+    planner_on = PatrolPlanner(zones, specs_enabled)
+    route_on = planner_on.build_route(["A", "Q2"], start_xy=(1.2, -2.5))
+    mid_on = [w for w in route_on if w.zone_id == "CROSS_AISLE_MID"]
+    assert mid_on[0].decon_dwell_sec == pytest.approx(3.0)
+    assert mid_on[1].decon_dwell_sec == pytest.approx(0.0)
 
 
 def test_zone_based_dynamic_speed_limit(configs):
