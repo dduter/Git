@@ -210,6 +210,30 @@ from nuclear_fleet_nav.carter_usd_setup import (
 )
 
 
+def setup_sim_clock_graph(graph_path: str = "/World/ROS2_SimClock") -> None:
+    """Create an OmniGraph publisher emitting Isaac Sim simulation time on global /clock."""
+    keys = og.Controller.Keys
+    og.Controller.edit(
+        {"graph_path": graph_path, "evaluator_name": "execution"},
+        {
+            keys.CREATE_NODES: [
+                ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+                ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+                ("PublishClock", "isaacsim.ros2.bridge.ROS2PublishClock"),
+            ],
+            keys.SET_VALUES: [
+                ("PublishClock.inputs:topicName", "/clock"),
+            ],
+            keys.CONNECT: [
+                ("OnPlaybackTick.outputs:tick", "PublishClock.inputs:execIn"),
+                ("ReadSimTime.outputs:simulationTime", "PublishClock.inputs:timeStamp"),
+                ("Context.outputs:context", "PublishClock.inputs:context"),
+            ],
+        },
+    )
+
+
 def setup_forklift_odom_graph(graph_path: str, initial_xyz):
     """Create a lightweight OmniGraph publisher emitting Forklift B map-frame pose on /forklift_b/odom."""
     keys = og.Controller.Keys
@@ -259,6 +283,7 @@ def main():
     set_prim_pose(stage, carter_root, pc["spawn_xyz"], 0.0)
     prune_unused_carter_sensors(stage, carter_root, keep_front_left_camera=ARGS.with_front_camera)
     configure_carter_ros2_namespace(stage, carter_root, ARGS.namespace)
+    setup_sim_clock_graph("/World/ROS2_SimClock")
 
     fk_root = "/World/Robots/ForkliftB"
     fk_pos_attr_path = None
