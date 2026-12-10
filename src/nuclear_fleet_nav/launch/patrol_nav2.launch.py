@@ -29,7 +29,6 @@ def generate_launch_description() -> LaunchDescription:
     use_sim_time = LaunchConfiguration("use_sim_time")
     use_mock_nav = LaunchConfiguration("use_mock_nav")
     use_rviz = LaunchConfiguration("use_rviz")
-    enable_v2x_avoidance = LaunchConfiguration("enable_v2x_avoidance")
     continuous_patrol = LaunchConfiguration("continuous_patrol")
     bay_dwell_sec = LaunchConfiguration("bay_dwell_sec")
     nav_timeout_sec = LaunchConfiguration("nav_timeout_sec")
@@ -74,20 +73,6 @@ def generate_launch_description() -> LaunchDescription:
         ],
     )
 
-    v2x_node = Node(
-        package="nuclear_fleet_nav",
-        executable="cooperative_avoidance_node",
-        name="cooperative_avoidance_node",
-        condition=IfCondition(enable_v2x_avoidance),
-        output="screen",
-        parameters=[
-            {
-                "use_sim_time": use_sim_time,
-                "config_dir": config_dir,
-            }
-        ],
-    )
-
     rviz_node = Node(
         package="rviz2",
         executable="rviz2",
@@ -107,7 +92,6 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("use_sim_time", default_value="true"),
             DeclareLaunchArgument("use_mock_nav", default_value="false"),
             DeclareLaunchArgument("use_rviz", default_value="false"),
-            DeclareLaunchArgument("enable_v2x_avoidance", default_value="true"),
             DeclareLaunchArgument("continuous_patrol", default_value="false"),
             DeclareLaunchArgument("bay_dwell_sec", default_value="1.5"),
             DeclareLaunchArgument("nav_timeout_sec", default_value="120.0"),
@@ -118,7 +102,6 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("rviz_config", default_value=default_rviz_cfg),
             nav2_launch,
             patrol_node,
-            v2x_node,
             rviz_node,
         ]
     )
