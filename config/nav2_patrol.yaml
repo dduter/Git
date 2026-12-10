@@ -144,7 +144,7 @@ local_costmap:
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
-        observation_sources: "scan"
+        observation_sources: "scan virtual_obstacles"
         scan:
           topic: "/nova_carter/scan"
           max_obstacle_height: 2.0
@@ -155,6 +155,17 @@ local_costmap:
           raytrace_min_range: 0.25
           obstacle_max_range: 6.5
           obstacle_min_range: 0.25
+        virtual_obstacles:
+          topic: "/nova_carter/virtual_obstacles"
+          max_obstacle_height: 2.0
+          min_obstacle_height: 0.0
+          clearing: True
+          marking: True
+          data_type: "PointCloud2"
+          raytrace_max_range: 14.0
+          raytrace_min_range: 0.10
+          obstacle_max_range: 12.0
+          obstacle_min_range: 0.10
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0
@@ -179,7 +190,7 @@ global_costmap:
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
-        observation_sources: "scan"
+        observation_sources: "scan virtual_obstacles"
         scan:
           topic: "/nova_carter/scan"
           max_obstacle_height: 2.0
@@ -190,6 +201,17 @@ global_costmap:
           raytrace_min_range: 0.25
           obstacle_max_range: 6.5
           obstacle_min_range: 0.25
+        virtual_obstacles:
+          topic: "/nova_carter/virtual_obstacles"
+          max_obstacle_height: 2.0
+          min_obstacle_height: 0.0
+          clearing: True
+          marking: True
+          data_type: "PointCloud2"
+          raytrace_max_range: 14.0
+          raytrace_min_range: 0.10
+          obstacle_max_range: 12.0
+          obstacle_min_range: 0.10
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0

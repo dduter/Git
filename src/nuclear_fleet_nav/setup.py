@@ -24,6 +24,7 @@ setup(
         "console_scripts": [
             "generate_facility_map = nuclear_fleet_nav.map_generator:main",
             "patrol_node = nuclear_fleet_nav.patrol_node:main",
+            "cooperative_avoidance_node = nuclear_fleet_nav.cooperative_avoidance_node:main",
         ],
     },
 )

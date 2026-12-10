@@ -1,14 +1,16 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
 - **마지막 작업 PC**: 개인 PC (노트북 / Ubuntu 24.04 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-10 18:57
+- **마지막 갱신**: 2026-12-10 19:17
 - **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`, 프로젝트 전용) / `yongsoo-practice` (`3a31b2e`, 실습 파일 아카이브)
 - **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 `UR10` (`nuclear_decon_arm`)
   - *(타 파트 아카이빙 완료: `Forklift B`·`nuclear_arm_control` → 개인 레포 `dduter/Git` 백업 후 팀 브랜치 제거)*
   - *(실습 파일 분리 완료: `L0~L11`·`pick_place_color.py`·캡처 사진 2장·비디오 8개 총 34개 → `yongsoo-practice` 브랜치 아카이빙, `yongsoo` 브랜치에서 `isaacpjt/`·`src/basic/` 제거)*
 
 ## 1. 완료 및 검증된 상태 (100% PASS)
-- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **42 / 42 PASS** (`1 skipped` — PIL 폴백 테스트; `colcon build --packages-select nuclear_decon_arm nuclear_manager` 통과 + `ROS_DOMAIN_ID=59` 제염 E2E PASS)
+- **유닛 테스트 (`pytest`)**: `nuclear_decon_arm` + `nuclear_manager` + `nuclear_fleet_nav` 전체 **45 / 45 PASS** (`1 skipped` — PIL 폴백 테스트; `colcon build --packages-select nuclear_decon_arm nuclear_fleet_nav nuclear_manager` 통과 + `ROS_DOMAIN_ID=59` 제염·V2X E2E PASS)
+- **초경량 V2V/V2I 협력 회피 (`nuclear_fleet_nav`)**:
+  - `cooperative_avoidance.py` · `cooperative_avoidance_node.py`: 지게차 전방 낮은 포크(`+1.35m`)·`1.5s` 예측 + 닫힌 차폐문 가상 벽 + 360° 드럼 안전 링(`0.42m`)을 `/nova_carter/virtual_obstacles`(`PointCloud2`, `~3.7 KB/s`, GPU 0%)로 Nav2 `local/global_costmap`에 주입 (`patrol_nav2.launch.py` `enable_v2x_avoidance:=true` 자동 기동, `patrol_rviz.rviz` 보라색 포인트 + Local Costmap `Transient Local` 보정)
 - **격리 제염실 `UR10` 6축 2탱크 습식 제염 (`nuclear_decon_arm` + `isaacpjt/decon_booth/`) — 설계 1~4단계 & ROS 2 브리지 완료**:
   - `config/facility_zones.yaml` `cells.decon_booth` 좌표 확정(`[-6.6,-5.4,-3.6,-1.8]`, 중심 `[-5.1,-3.6,0.0]`) 및 `facility_safety.py` HMI 평면도 단일 소스 동기화
   - `isaacpjt/decon_booth/decon_booth_builder.py` · `export_decon_booth_usd.py`: CPU import-safe 재사용 USD 빌더(렌더링 안전 `cone` 기본 + GPU `particles`/`fluid` 옵션, `PhysicsScene` 중복 없는 익스포터)
