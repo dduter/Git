@@ -11,3 +11,6 @@ __pycache__/
 *.pt
 *.pth
 Collected_*/
+# Heavy downloadable NVIDIA official asset caches (restorable via isaacpjt/assets/cache_*.py)
+isaacpjt/assets/*/nvidia_*/
+isaacpjt/facility_v6/*.usd

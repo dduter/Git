@@ -148,6 +148,64 @@ def build_facility_map(facility_zones: dict, resolution: float = 0.05) -> Facili
     return grid
 
 
+def build_facility_v6_map(facility_v6_zones: dict, resolution: float = 0.05) -> FacilityMapGrid:
+    """Rasterize the v6.1 locked architectural layout into a 2D Nav2 occupancy map.
+
+    Auto-doors and Patrol Airlock openings are left FREE in the static map so Nav2
+    can plan through them while dynamic LiDAR + PatrolAirlock handshake enforce closed-door stops.
+    """
+    b = facility_v6_zones["facility"]["bounds_m"]
+    t = float(facility_v6_zones["facility"]["shielding_wall_thickness_m"])
+    x_min, x_max = float(b["x_min"]), float(b["x_max"])
+    y_min, y_max = float(b["y_min"]), float(b["y_max"])
+    cx_central = float(facility_v6_zones["facility"]["central_wall_x_m"])
+    cy_div = float(facility_v6_zones["facility"]["storage_divider_y_m"])
+
+    grid = FacilityMapGrid(x_min, x_max, y_min, y_max, resolution=resolution)
+
+    # Outer perimeter walls
+    grid.fill_rect_bounds(x_min, x_max, y_max - t, y_max)
+    grid.fill_rect_bounds(x_min, x_max, y_min, y_min + t)
+    grid.fill_rect_bounds(x_min, x_min + t, y_min, y_max)
+    grid.fill_rect_bounds(x_max - t, x_max, y_min, y_max)
+
+    # Central vertical shielding wall (leaving Clean Auto-Door & Quarantine Auto-Door open)
+    cd = facility_v6_zones["gates"]["clean_auto_door"]
+    qd = facility_v6_zones["gates"]["quarantine_auto_door"]
+    cd_y0, cd_y1 = float(cd["center_xy"][1]) - float(cd["width_m"]) / 2.0, float(cd["center_xy"][1]) + float(cd["width_m"]) / 2.0
+    qd_y0, qd_y1 = float(qd["center_xy"][1]) - float(qd["width_m"]) / 2.0, float(qd["center_xy"][1]) + float(qd["width_m"]) / 2.0
+    grid.fill_rect_bounds(cx_central - t / 2.0, cx_central + t / 2.0, y_min, qd_y0)
+    grid.fill_rect_bounds(cx_central - t / 2.0, cx_central + t / 2.0, qd_y1, cd_y0)
+    grid.fill_rect_bounds(cx_central - t / 2.0, cx_central + t / 2.0, cd_y1, y_max)
+
+    # East Storage horizontal shielding wall + Patrol Airlock side walls (leaving North & South airlock doors open)
+    pa = facility_v6_zones["enclosures"]["patrol_airlock"]["rect_xy"]
+    grid.fill_rect_bounds(cx_central, float(pa[0]), cy_div - t / 2.0, cy_div + t / 2.0)
+    grid.fill_rect_bounds(float(pa[2]), x_max, cy_div - t / 2.0, cy_div + t / 2.0)
+    grid.fill_rect_bounds(float(pa[0]) - 0.11, float(pa[0]) + 0.11, float(pa[1]), float(pa[3]))
+    grid.fill_rect_bounds(float(pa[2]) - 0.11, float(pa[2]) + 0.11, float(pa[1]), float(pa[3]))
+
+    # West reception hall equipment (Decon Booth, Sealed Overpack Hot Cell, Intake & Palletizing Conveyors)
+    db = facility_v6_zones["enclosures"]["decon_booth"]["rect_xy"]
+    hc = facility_v6_zones["enclosures"]["overpack_hot_cell"]["rect_xy"]
+    grid.fill_rect_bounds(float(db[0]), float(db[2]), float(db[1]), float(db[3]))
+    grid.fill_rect_bounds(float(hc[0]), float(hc[2]), float(hc[1]), float(hc[3]))
+    grid.fill_rect_bounds(0.4, 9.1, 14.05, 15.05)   # Mainline intake conveyor
+    grid.fill_rect_bounds(2.65, 3.65, 2.0, 14.55)   # Enclosed bypass tunnel
+    grid.fill_rect_bounds(9.8, 15.4, 15.45, 17.5)   # North Lane A + Bay A Outfeed
+    grid.fill_rect_bounds(11.75, 13.15, 12.0, 17.5) # North Lane B + Bay B Outfeed
+    a1 = facility_v6_zones["cells"]["kuka_1_sorter"]["base_xyz"]
+    grid.fill_rect_center(float(a1[0]), float(a1[1]), 1.0, 1.0)
+
+    # Storage bay mockup pallets (keepout footprints matching 3D colliders)
+    for zone_id, zspec in facility_v6_zones["storage_zones"].items():
+        sz = 1.32 if zone_id in ("A", "B") else 1.12
+        for sxy in zspec["slots_xy"]:
+            grid.fill_rect_center(float(sxy[0]), float(sxy[1]), sz, sz)
+
+    return grid
+
+
 def main() -> None:
     root = _find_repo_root()
     zones = yaml.safe_load((root / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
@@ -155,6 +213,14 @@ def main() -> None:
     pgm_path, yaml_path = grid.write_pgm_and_yaml(root / "config" / "maps", "facility_2lane")
     print(f"Generated 2D map: {pgm_path} ({grid.width}x{grid.height} @ {grid.resolution}m/px)")
     print(f"Generated YAML:   {yaml_path}")
+
+    v6_cfg_path = root / "config" / "facility_v6_zones.yaml"
+    if v6_cfg_path.is_file():
+        v6_zones = yaml.safe_load(v6_cfg_path.read_text(encoding="utf-8"))
+        v6_grid = build_facility_v6_map(v6_zones, resolution=0.05)
+        v6_pgm, v6_yaml = v6_grid.write_pgm_and_yaml(root / "config" / "maps", "facility_v6")
+        print(f"Generated v6 map: {v6_pgm} ({v6_grid.width}x{v6_grid.height} @ {v6_grid.resolution}m/px)")
+        print(f"Generated YAML:   {v6_yaml}")
 
 
 if __name__ == "__main__":

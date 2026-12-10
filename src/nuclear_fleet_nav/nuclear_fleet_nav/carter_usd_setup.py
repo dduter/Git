@@ -15,7 +15,7 @@ Usage inside an existing Isaac Sim 5.1 script (after SimulationApp & enable_exte
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 
 def prune_unused_carter_sensors(
@@ -162,3 +162,32 @@ def configure_carter_ros2_namespace(
     for line in patched:
         print(f"  - {line}")
     return patched
+
+
+def configure_on_demand_snapshot_camera(
+    stage,
+    robot_prim_root: str = "/World/Robots/NovaCarter",
+) -> Optional[str]:
+    """Keep Nova Carter's front-left monocular Camera prim intact for 1-frame On-Demand PNG snapshots
+    while completely deactivating the continuous `front_hawk` ActionGraph (0% idle GPU overhead).
+
+    Returns the USD camera prim path if found, else None.
+    """
+    fh_graph = stage.GetPrimAtPath(f"{robot_prim_root}/front_hawk")
+    if fh_graph and fh_graph.IsValid():
+        fh_graph.SetActive(False)
+
+    # Locate the actual UsdGeom.Camera prim on chassis_link (independent of front_hawk ActionGraph)
+    for candidate in (
+        f"{robot_prim_root}/chassis_link/sensors/front_hawk/left/camera_left",
+        f"{robot_prim_root}/chassis_link/front_hawk/left/camera_left",
+    ):
+        p = stage.GetPrimAtPath(candidate)
+        if p and p.IsValid():
+            return candidate
+    for prim in stage.Traverse():
+        pstr = str(prim.GetPath())
+        if pstr.startswith(robot_prim_root) and prim.GetTypeName() == "Camera" and "front" in pstr.lower() and "left" in pstr.lower():
+            return pstr
+    return None
+

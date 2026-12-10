@@ -87,9 +87,23 @@ class PatrolSafetyMonitor:
         self.high_dose_retreat_msvh: float = float(self.dose_alert_msvh * 2.0)
         self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 0.0))
 
-        spawn = facility_zones["robots"]["patrol_carter"]["spawn_xyz"]
-        self.home_xy: Tuple[float, float] = (float(spawn[0]), float(spawn[1]))
+        pcfg = facility_zones["robots"]["patrol_carter"]
+        spawn = pcfg["spawn_xyz"]
+        self.home_xy: Tuple[float, float] = tuple(map(float, pcfg.get("home_safe_xy", spawn[:2])))
+        self.q_safe_xy: Tuple[float, float] = tuple(map(float, pcfg.get("q_safe_xy", self.home_xy)))
+        self.storage_divider_y: float = float(facility_zones.get("facility", {}).get("storage_divider_y_m", -0.3))
+        central_wall_x = facility_zones.get("facility", {}).get("central_wall_x_m")
+        self.is_v6: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or central_wall_x is not None
         self.cross_aisle_x: float = float(facility_zones["lanes"]["cross_aisle_east"]["x_center_m"])
+        if self.is_v6:
+            pa_dwell = float(facility_zones.get("enclosures", {}).get("patrol_airlock", {}).get("decon_dwell_sec", 3.0))
+            self.decon_dwell_sec = max(self.decon_dwell_sec, pa_dwell)
+            if abs(keepout_x_max_m - 0.35) < 1e-6 and central_wall_x is not None:
+                keepout_x_max_m = float(central_wall_x) + 0.35
+
+        self.camera_mode: str = str(pcfg.get("camera_mode", "off"))
+        self.last_snapshot_path: str = ""
+        self.snapshot_count: int = 0
 
         self.keepout_x_max_m = float(keepout_x_max_m)
         self.lidar_timeout_sec = float(lidar_timeout_sec)
@@ -333,6 +347,20 @@ class PatrolSafetyMonitor:
             return True, "RETREAT_HOLD:HIGH_DOSE_RETREAT"
         return False, "OK"
 
+    def select_safe_retreat_target(self, current_xy: Tuple[float, float]) -> Tuple[str, Tuple[float, float]]:
+        """ALARA anti-cross-contamination retreat selector (v6.1):
+        - Inside Quarantine (y < storage_divider_y): retreat to Q_SAFE inside Isolation Room
+          (NEVER retreat contaminated directly into Clean Storage).
+        - Inside Clean Storage (y >= storage_divider_y): retreat to HOME_SAFE.
+        """
+        if self.is_v6 and float(current_xy[1]) < self.storage_divider_y:
+            return ("Q_SAFE", self.q_safe_xy)
+        return ("HOME_SAFE", self.home_xy)
+
+    def record_snapshot(self, path: str) -> None:
+        self.last_snapshot_path = str(path)
+        self.snapshot_count += 1
+
     def to_status_dict(self, position_xy: Tuple[float, float], alerts_total: int = 0) -> Dict:
         return {
             "robot_id": "nova_carter",
@@ -342,6 +370,11 @@ class PatrolSafetyMonitor:
             "high_dose_retreat_active": self.high_dose_retreat_active,
             "fault_reason": self.fault_reason,
             "position_xy": [round(float(position_xy[0]), 3), round(float(position_xy[1]), 3)],
+            "home_safe_xy": [round(self.home_xy[0], 3), round(self.home_xy[1], 3)],
+            "q_safe_xy": [round(self.q_safe_xy[0], 3), round(self.q_safe_xy[1], 3)],
+            "camera_mode": self.camera_mode,
+            "snapshot_count": int(self.snapshot_count),
+            "last_snapshot_path": self.last_snapshot_path,
             "battery_pct": round(self.battery_pct, 1),
             "latest_dose_msvh": round(self.latest_dose_msvh, 5),
             "cumulative_msv": round(self.cumulative_msv, 6),

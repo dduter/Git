@@ -85,7 +85,8 @@ controller_server:
       angular_dist_threshold: 1.40
       forward_sampling_distance: 0.55
       rotate_to_heading_angular_vel: 0.75
-      max_angular_accel: 1.1
+      max_angular_accel: 6.0
+      closed_loop: False
       simulate_ahead_time: 1.0
       rotate_to_goal_heading: False
 

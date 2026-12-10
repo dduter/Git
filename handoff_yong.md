@@ -1,40 +1,37 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
-- **마지막 작업 PC**: 개인 PC (노트북 / Ubuntu 24.04 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-10 22:35 · **기준 커밋**: `830267e` (+ 본 문서 갱신)
-- **브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`, 프로젝트 전용) / `yongsoo-practice` (`3a31b2e`, 실습 백업)
-- **담당 범위**: 자율 순찰로봇 (`nuclear_fleet_nav`) + 중앙 관제·SCADA (`nuclear_manager`) + 격리 제염실 `UR10` (`nuclear_decon_arm`)
-  - *(이관/분리 완료: `Forklift B`·`nuclear_arm_control` → `dduter/Git` 백업 / 실습 34개 → `yongsoo-practice` 분리)*
+- **마지막 작업 PC**: 데스크탑 PC (Ubuntu 24.04.5 / RTX 4070 SUPER 12GB / Isaac Sim 5.1.0 / ROS 2 Jazzy)
+- **마지막 갱신**: 2026-12-11 01:12 · **기준 브랜치**: `yongsoo` (`Choiwonjun3/rokey_project_b1_pjt3`)
+- **담당 범위**: v6.1 시설 씬·안전 자동문·3분기 컨베이어(`isaacpjt/facility_v6/`) + 순찰로봇(`nuclear_fleet_nav`) + 중앙 관제·SCADA(`nuclear_manager`) + 제염실(`nuclear_decon_arm`)
 
 ## 1. 완료 및 검증 요약 (100% PASS)
-- **단위·빌드 검증**: `nuclear_manager` + `nuclear_fleet_nav` + `nuclear_decon_arm` 전체 **42 / 42 PASS** (`1 skipped`), `colcon build --symlink-install` 통과, `ROS_DOMAIN_ID=59` 제염·순찰 E2E PASS.
-- **순찰로봇 (`Nova Carter` + `Nav2`) — 2-PC 폐쇄망 실주행 안정화 (`830267e`)**:
-  - 10종 센서 프루닝(`carter_usd_setup.py`) + `/clock` 발행(`570b454`) → 2-PC 폐쇄망(`10.10.0.5 ↔ 10.10.0.2`) `/clock` `88.8 Hz` · `/odom` `89.1 Hz` · `2D LiDAR` `15.0 Hz`.
-  - 실측 기반 안정화: `obstacle_min_range`/`raytrace_min_range: 0.46m` + `footprint_clearing_enabled: True`(`0.408m` 후방 자기 차체 반사·잔상 제거), `SmacPlanner2D tolerance: 0.85m`, 탐지 최적 속도 **`0.45 m/s` · 가속 `0.55 m/s²`**, 베이 헛회전 제거(`0°`/`180°` 정렬, `bay_dwell_sec:=0.0`), `collision_monitor` 범퍼 기준 정밀화(`0.38~0.52m` 정지 / `0.52~0.90m` 감속).
-  - 안전 기능: ISO 3691-4 방호구역, Latching E-Stop, Watchdog, ALARA(`>=1.0`/`>=2.0 mSv/h` 비상 후퇴·`RETREAT_HOLD`), Keepout(`X<0.35m`), 지게차 양보(`YIELD_AISLE_LOCK`), 저배터리 RTB.
-- **격리 제염실 `UR10` (`nuclear_decon_arm` + `isaacpjt/decon_booth/`) — 모듈화 & ROS 2 브리지 (`115ddf6`)**:
-  - `config/facility_zones.yaml` `cells.decon_booth` 좌표 확정(`[-6.6,-5.4,-3.6,-1.8]`, 중심 `[-5.1,-3.6,0.0]`) 및 HMI 평면도 단일소스 동기화.
-  - `isaacpjt/decon_booth/decon_booth_builder.py` · `export_decon_booth_usd.py`: CPU import-safe 재사용 빌더(렌더링 안전 `cone` 기본, `PhysicsScene` 중복 없는 USD 익스포터).
-  - `decon_ros_bridge.py` · `poc6_decon_arm_sim.py --ros2 --facility-pose`: `/decon_arm/start_decon`·`/abort_decon`·`/command_json`·`/status_json`·`/nova_carter/estop` 실연동 및 전 활성 단계 E-Stop 차단 보강 (`RTX 5080` 실검증: `fluid` `57.7 FPS`, `particles` `34.2~34.3 FPS`).
-- **중앙 관제 · NUREG-0700 HMI (`nuclear_manager`)**:
-  - `ros_contract.yaml` 14/14 인터페이스, 3갈래 입고 분기(`PASS`/`DECON_REQUIRED`/`FAIL`), 제염 완료 자동 후속배차, 역압 인터록, 4단계 RBAC + 2인 교차 승인 E-Stop 해제, 3테마(다크/라이트/고대비), FOV 콘, 사고 스냅샷·`incident_records.jsonl`.
-- **상세 타임라인 · 트러블슈팅 · 미채택 실험(`RPP`/V2X 롤백 등)**: `worklog_yong.md`에 누적 완료.
+- **단위·빌드 검증**: 전체 **48 / 48 PASS** (`test_facility_v6.py` + `nuclear_fleet_nav` + `nuclear_manager` + `nuclear_decon_arm`), `colcon build --symlink-install` 전 패키지 통과.
+- **v6.1 3D 시설 씬 & 에셋 정리 (`isaacpjt/facility_v6/`, `isaacpjt/assets/`)**:
+  - `wonjun` 브랜치 공용 에셋을 `isaacpjt/assets/`로 이관(`nvidia_*` 캐시는 `.gitignore` 제외, `cache_*.py`로 복원)하고 `isaac_sim_ours/` 삭제.
+  - `config/facility_v6_zones.yaml` · `config/maps/facility_v6.pgm` (`550×356 @ 0.05m/px`) · `config/nav2_patrol_v6.yaml` 단일 소스 구축 (`ARM #1` 리치 `1.6~1.9m`, `5.05m` 지게차 통로, 로봇 5대 고정).
+- **산업안전 자동문·이중 에어락 (`auto_door_controller.py`)**:
+  - 4대 자동문(`CLEAN ISO 13849+RPM`, `QUARANTINE Airlock+3초 바퀴제염`, `PATROL AIRLOCK 2.2m 이중 롤업문+3초 제염`, `HOTCELL 320L 밀봉 출구`) + 4개 음압 셔터 인터락 (`airlock_invariant_ok=True` 실검증).
+- **3분기 컨베이어 & 목업 팔레트 (`conveyor_router.py`, `mockup_pallet_factory.py`)**:
+  - 방사능 농도순 `[1]` 밀폐 차폐 바이패스 / `[2]` 제염부스(PASS 전용 청정 리턴·원래 등급 유지 / FAIL 공유벽 밀폐 직행) / `[3]` Clean 픽업 + 북측 `Load A` 단축·동쪽 3초 인터락 크로스 트랜스퍼·`Load B` 남쪽 배출 + 남측 320L 오버팩+1×1 팔레트·내부 `320L Lid Magazine` — 4가지 드럼 케이스 실실행 PASS.
+- **순찰로봇 ALARA·에어락·On-Demand 스냅샷 & SCADA 통합**:
+  - `HOME_SAFE`(청정 창고 `25.55, 12.20`) / `Q_SAFE`(격리실 비상 대피 `25.55, 2.20`), `/facility/gate/state` 폐루프 에어락 핸드셰이크, `front_hawk` 상시 비활성화(`0%` 유휴 GPU) + On-Demand 1프레임 PNG 스냅샷, `RotationShimController` 정지마찰 데드락(`max_angular_accel: 6.0, closed_loop: False`) 해결.
+  - `nuclear_manager` SCADA `/api/v6/gate`, `/api/v6/snapshot`, `/api/v6/conveyor_drum`, `/api/v6/snapshot_file/<name>` 연동 및 `ROS_DOMAIN_ID=59` **Isaac Sim 5.1 + Nav2 + Patrol Airlock + SCADA 풀 E2E PASS (`PatrolZone SUCCEEDED, alerts=0`)**.
 
 ## 2. 다음 PC별 할 일 (Next Steps)
-1. **작업 시작 전 공통**: `git pull origin yongsoo` (코드 충돌 시 `git fetch origin && git reset --hard origin/yongsoo`).
-2. **2-PC 폐쇄망 실주행 / 팀 통합 테스트 (목표: 전 통합 `30 FPS+`)**:
+1. **작업 시작 전**: `git pull origin yongsoo` (다른 PC에서 NVIDIA 캐시 필요 시 `isaacpjt/assets/cache_facility_assets.py` 실행).
+2. **v6.1 전체 실행 명령 (단일 PC 또는 2-PC 분산)**:
    ```bash
-   # [GPU PC] 터미널 1 (Isaac Sim 전담): isaac_ros && isaac_python src/nuclear_fleet_nav/scripts/poc4_patrol_nav2_sim.py
-   # [GPU PC] 제염실 ROS 연동: isaac_ros && isaac_python src/nuclear_decon_arm/scripts/poc6_decon_arm_sim.py --ros2 --facility-pose --spray-mode cone
-   # [노트북] 터미널 1 (Nav2+RViz2): QT_QPA_PLATFORM=xcb ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_mock_nav:=false use_sim_time:=true use_rviz:=true
-   # [노트북] 터미널 2 (관제 HMI): ros2 launch nuclear_manager manager.launch.py use_sim_time:=true dashboard_port:=8090
-   # [노트북] 순찰 출동: ros2 action send_goal --feedback /nova_carter/patrol_zone nuclear_interfaces/action/PatrolZone "{target_zones: ['Q1', 'Q2', 'C', 'B', 'A'], stop_on_alert: false}"
+   # 터미널 1 (Isaac Sim 5.1 v6.1 + ROS 2 브리지 — 반드시 시스템 ROS 환경 격리)
+   ROS_DOMAIN_ID=129 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
+     LD_LIBRARY_PATH="$HOME/isaacsim/exts/isaacsim.ros2.bridge/jazzy/lib" \
+     env -u PYTHONPATH -u AMENT_PREFIX_PATH ~/isaacsim/python.sh isaacpjt/facility_v6/sim_v6_runner.py
+   # 터미널 2 (Nav2 + Patrol v6.1)
+   ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_sim_time:=true map:=config/maps/facility_v6.yaml params_file:=config/nav2_patrol_v6.yaml facility_zones_file:=facility_v6_zones.yaml
+   # 터미널 3 (SCADA 관제)
+   ros2 launch nuclear_manager manager.launch.py use_sim_time:=true dashboard_port:=8090
    ```
-3. **팀 통합 시 30 FPS+ 체크**: 동시 활성 카메라 최대 2대(`≤640×480`, `5~10 Hz`), 제염 `cone` 기본 유지, `PhysicsScene` 1개만 유지, 컨베이어는 `Surface Velocity`/키네마틱 방식 사용.
+3. **팀원 연동**: 팔레트 제작 팀원의 최종 4드럼 팔레트 USD 수령 시 `mockup_pallet_factory.py`에 교체 연결 · ARM #1/#2·Forklift 제어기 연결.
 
-## 3. 환경 주의사항 (3-PC 공통)
-- 팀 공통: `ROS_DOMAIN_ID=129`, `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`, 유선망 `fastdds_whitelist.xml`(`10.10.0.1~7`), Isaac Sim 연동 시 `use_sim_time:=true`.
-- **Isaac Sim 프로젝트 에셋 관리**: 프로젝트에서 직접 생성·저장하는 `.usd`/씬 빌더는 프로젝트 루트 내 `isaacpjt/`에 일괄 관리.
-- 자동화 테스트 격리: 반드시 `ROS_DOMAIN_ID=59` + 명시적 PID 종료 (`pkill -f` 금지).
-- 공유 GPU PC(`IsaacSim12`): `--packages-select nuclear_interfaces nuclear_decon_arm nuclear_fleet_nav nuclear_manager`로 선택 빌드 · 개인 레포 푸시 시 계정(`SongHS-dev`) 주의.
-- 통합 당일: 팀원 1 최종 3D 씬 좌표 변경 시 `config/facility_zones.yaml` 수정 + 2D 맵 재생성으로 일괄 동기화 (최종 씬 `/clock` 퍼블리셔 포함 필수).
+## 3. 환경 주의사항
+- Isaac Sim Python 3.11 실행 시 부모 쉘에 `source /opt/ros/jazzy/setup.bash`가 섞이면 `_rclpy_pybind11` ABI 충돌 → 반드시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH` + Isaac Sim 내장 `jazzy/lib` 전용 `LD_LIBRARY_PATH` 사용.
+- 자동화 테스트는 반드시 `ROS_DOMAIN_ID=59` + 명시적 PID 종료 (`pkill -f` 금지), 팀 통합은 `ROS_DOMAIN_ID=129`.

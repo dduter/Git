@@ -35,6 +35,7 @@ def generate_launch_description() -> LaunchDescription:
     map_yaml = LaunchConfiguration("map")
     nav2_params = LaunchConfiguration("params_file")
     config_dir = LaunchConfiguration("config_dir")
+    facility_zones_file = LaunchConfiguration("facility_zones_file")
     log_dir = LaunchConfiguration("log_dir")
     rviz_config = LaunchConfiguration("rviz_config")
 
@@ -64,6 +65,7 @@ def generate_launch_description() -> LaunchDescription:
             {
                 "use_sim_time": use_sim_time,
                 "config_dir": config_dir,
+                "facility_zones_file": facility_zones_file,
                 "log_dir": log_dir,
                 "use_mock_nav": use_mock_nav,
                 "continuous_patrol": continuous_patrol,
@@ -96,6 +98,7 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("bay_dwell_sec", default_value="0.0"),
             DeclareLaunchArgument("nav_timeout_sec", default_value="120.0"),
             DeclareLaunchArgument("config_dir", default_value=default_config_dir),
+            DeclareLaunchArgument("facility_zones_file", default_value="facility_zones.yaml"),
             DeclareLaunchArgument("log_dir", default_value=default_log_dir),
             DeclareLaunchArgument("map", default_value=default_map_yaml),
             DeclareLaunchArgument("params_file", default_value=default_nav2_params),

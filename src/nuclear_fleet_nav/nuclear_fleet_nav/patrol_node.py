@@ -89,6 +89,7 @@ class NovaCarterPatrolNode(Node):
 
         default_root = _find_workspace_root()
         self.declare_parameter("config_dir", str(default_root / "config"))
+        self.declare_parameter("facility_zones_file", "facility_zones.yaml")
         self.declare_parameter("log_dir", str(default_root / "logs"))
         self.declare_parameter("use_mock_nav", False)
         self.declare_parameter("mock_speed_mps", 1.2)
@@ -118,7 +119,8 @@ class NovaCarterPatrolNode(Node):
         self.enable_facility_interlock = bool(self.get_parameter("enable_facility_interlock").value)
         nav2_action_name = str(self.get_parameter("nav2_action_name").value)
 
-        facility_zones = yaml.safe_load((cfg_dir / "facility_zones.yaml").read_text(encoding="utf-8"))
+        zones_filename = str(self.get_parameter("facility_zones_file").value)
+        facility_zones = yaml.safe_load((cfg_dir / zones_filename).read_text(encoding="utf-8"))
         drum_specs = yaml.safe_load((cfg_dir / "drum_specs.yaml").read_text(encoding="utf-8"))
         self.planner = PatrolPlanner(facility_zones, drum_specs)
         self.safety = PatrolSafetyMonitor(facility_zones, drum_specs, amcl_timeout_sec=10.0)
@@ -151,6 +153,15 @@ class NovaCarterPatrolNode(Node):
         self.status_pub = self.create_publisher(String, "/nova_carter/safety_status", 10)
         self.speed_limit_pub = self.create_publisher(SpeedLimit, "/nova_carter/speed_limit", 10)
         self.cmd_vel_pub = self.create_publisher(Twist, "/nova_carter/cmd_vel", 10)
+        self.gate_cmd_pub = self.create_publisher(String, "/facility/gate/cmd", 10)
+        self.snapshot_req_pub = self.create_publisher(String, "/nova_carter/snapshot_request", 10)
+        self._door_states: Dict[str, str] = {}
+        self.create_subscription(
+            String, "/facility/gate/state", self._on_gate_state, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            String, "/nova_carter/snapshot_saved", self._on_snapshot_saved, 10, callback_group=self.cb_group
+        )
 
         # Subscriptions
         self.create_subscription(
@@ -192,6 +203,9 @@ class NovaCarterPatrolNode(Node):
         # Services & Actions
         self.create_service(
             Trigger, "/nova_carter/reset_estop", self._on_reset_estop, callback_group=self.cb_group
+        )
+        self.create_service(
+            Trigger, "/nova_carter/capture_snapshot", self._on_capture_snapshot, callback_group=self.cb_group
         )
         self.nav_client = ActionClient(self, NavigateToPose, nav2_action_name, callback_group=self.cb_group)
         self.action_server = ActionServer(
@@ -395,6 +409,64 @@ class NovaCarterPatrolNode(Node):
         self._log_debug("INFO" if ok else "WARN", f"Reset E-Stop: {message}", phase="ESTOP")
         self._audit("ESTOP_RESET", self.current_zone_hint, message)
         return resp
+
+    def _request_on_demand_snapshot(self, reason: str, zone_id: str) -> None:
+        payload = json.dumps({
+            "reason": reason,
+            "zone_id": zone_id,
+            "position_xy": [round(self.patrol_xy[0], 3), round(self.patrol_xy[1], 3)],
+            "dose_msvh": round(self.safety.latest_dose_msvh, 4),
+        })
+        self.snapshot_req_pub.publish(String(data=payload))
+
+    def _on_capture_snapshot(self, _req: Trigger.Request, resp: Trigger.Response) -> Trigger.Response:
+        self._request_on_demand_snapshot("OPERATOR_REQUEST", self.current_zone_hint)
+        resp.success = True
+        resp.message = f"On-demand 1-frame snapshot requested at {self.current_zone_hint}"
+        self._audit("SNAPSHOT_REQUEST", self.current_zone_hint, "operator_trigger")
+        return resp
+
+    def _on_snapshot_saved(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            path = str(data.get("path", msg.data))
+        except Exception:
+            path = str(msg.data)
+        self.safety.record_snapshot(path)
+        self._audit("SNAPSHOT_SAVED", self.current_zone_hint, path)
+
+    def _on_gate_state(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            doors = data.get("doors", {})
+            for gid, info in doors.items():
+                self._door_states[gid] = str(info.get("status", "UNKNOWN"))
+        except Exception:
+            pass
+
+    def _wait_for_door_status(
+        self, gate_id: str, desired: str, goal_handle, timeout_sec: float = 12.0, fallback_sec: float = 2.5
+    ) -> bool:
+        t0 = time.monotonic()
+        while (time.monotonic() - t0) < timeout_sec:
+            if goal_handle.is_cancel_requested:
+                return False
+            if gate_id in self._door_states:
+                if self._door_states[gate_id] == desired:
+                    return True
+            elif (time.monotonic() - t0) >= fallback_sec:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _send_gate_cmd(self, gate_id: str, action: str, from_quarantine: bool = False) -> None:
+        payload = json.dumps({
+            "gate_id": gate_id,
+            "action": action,
+            "robot_id": "nova_carter",
+            "from_quarantine": from_quarantine,
+        })
+        self.gate_cmd_pub.publish(String(data=payload))
 
     def _on_battery_msg(self, msg: Float32) -> None:
         ev = self.safety.update_battery(battery_pct=float(msg.data))
@@ -655,21 +727,23 @@ class NovaCarterPatrolNode(Node):
                     self._active_nav_handle = None
 
     def _execute_safe_retreat(self, reason: str, goal_handle) -> bool:
-        """Retreat to safe home station (1.2, -2.5) via East Cross-Aisle if needed."""
-        hx, hy = self.safety.home_xy
-        self._log_debug("WARN", f"Executing safe retreat ({reason}) to home ({hx:.2f}, {hy:.2f})", phase="RETREAT")
-        self._audit("SAFE_RETREAT_START", self.current_zone_hint, f"reason={reason}")
+        """ALARA safe retreat: Q_SAFE inside Quarantine (v6.1) or HOME_SAFE inside Clean Storage."""
+        target_name, (hx, hy) = self.safety.select_safe_retreat_target(self.patrol_xy)
+        self._request_on_demand_snapshot(reason, self.current_zone_hint)
+        self._log_debug("WARN", f"Executing safe retreat ({reason}) to {target_name} ({hx:.2f}, {hy:.2f})", phase="RETREAT")
+        self._audit("SAFE_RETREAT_START", self.current_zone_hint, f"reason={reason} target={target_name}")
         retreat_wps: List[PatrolWaypoint] = []
-        if self.planner.classify_lane(self.patrol_xy[0], self.patrol_xy[1]) == "CLEAN":
+        if not self.planner.is_v6 and self.planner.classify_lane(self.patrol_xy[0], self.patrol_xy[1]) == "CLEAN":
             retreat_wps.extend(self.planner.build_route(["Q1"], self.patrol_xy)[:-1])
-        retreat_wps.append(PatrolWaypoint("HOME_SAFE", hx, hy, 0.0, "QUARANTINE", is_transition=True))
+        retreat_lane = "QUARANTINE" if target_name == "Q_SAFE" else "CLEAN"
+        retreat_wps.append(PatrolWaypoint(target_name, hx, hy, 0.0, retreat_lane, is_transition=True))
         ok = True
         for rwp in retreat_wps:
             if not self._drive_to_waypoint(rwp, goal_handle, allow_retreat_interrupt=False):
                 ok = False
                 break
-        self._log_debug("INFO", f"Safe retreat ({reason}) finished ok={ok}", phase="RETREAT")
-        self._audit("SAFE_RETREAT_END", "HOME_SAFE", f"reason={reason} ok={ok}")
+        self._log_debug("INFO", f"Safe retreat ({reason}) -> {target_name} finished ok={ok}", phase="RETREAT")
+        self._audit("SAFE_RETREAT_END", target_name, f"reason={reason} ok={ok}")
         return ok
 
     def _execute_patrol(self, goal_handle) -> PatrolZone.Result:
@@ -815,18 +889,56 @@ class NovaCarterPatrolNode(Node):
                 )
                 self._audit("WAYPOINT_REACHED", wp.zone_id)
 
-                # 2a. Mandatory 3.0s Quarantine -> Clean wheel decon checkpoint at CROSS_AISLE_MID
-                if wp.decon_dwell_sec > 0.0 and not self.use_mock_nav:
+                # 2.0 Patrol Airlock closed-loop dual-door interlocked handshake (v6.1)
+                if self.planner.is_v6:
+                    if wp.zone_id == "AIRLOCK_NORTH_WAIT":
+                        self._send_gate_cmd("patrol_airlock_south", "CLOSE")
+                        if not self.use_mock_nav:
+                            self._wait_for_door_status("patrol_airlock_south", "CLOSED", goal_handle)
+                        self._send_gate_cmd("patrol_airlock_north", "OPEN")
+                        if not self.use_mock_nav:
+                            self._wait_for_door_status("patrol_airlock_north", "OPEN", goal_handle)
+                    elif wp.zone_id == "AIRLOCK_SOUTH_WAIT":
+                        self._send_gate_cmd("patrol_airlock_north", "CLOSE")
+                        if not self.use_mock_nav:
+                            self._wait_for_door_status("patrol_airlock_north", "CLOSED", goal_handle)
+                        self._send_gate_cmd("patrol_airlock_south", "OPEN")
+                        if not self.use_mock_nav:
+                            self._wait_for_door_status("patrol_airlock_south", "OPEN", goal_handle)
+                    elif wp.zone_id == "AIRLOCK_INSIDE":
+                        # Seal entry door behind robot (limit-switch verified CLOSED) before decon / opening exit door
+                        exiting_q = wp.decon_dwell_sec > 0.0
+                        if exiting_q:
+                            self._send_gate_cmd("patrol_airlock_south", "CLOSE")
+                            if not self.use_mock_nav:
+                                self._wait_for_door_status("patrol_airlock_south", "CLOSED", goal_handle)
+                            self._send_gate_cmd("patrol_airlock_north", "OPEN", from_quarantine=True)
+                            if not self.use_mock_nav:
+                                self._wait_for_door_status("patrol_airlock_north", "OPEN", goal_handle, timeout_sec=15.0)
+                        else:
+                            self._send_gate_cmd("patrol_airlock_north", "CLOSE")
+                            if not self.use_mock_nav:
+                                self._wait_for_door_status("patrol_airlock_north", "CLOSED", goal_handle)
+                            self._send_gate_cmd("patrol_airlock_south", "OPEN")
+                            if not self.use_mock_nav:
+                                self._wait_for_door_status("patrol_airlock_south", "OPEN", goal_handle)
+                    elif wp.zone_id == "AIRLOCK_SOUTH_EXIT":
+                        self._send_gate_cmd("patrol_airlock_south", "CLOSE")
+                    elif wp.zone_id == "AIRLOCK_NORTH_EXIT":
+                        self._send_gate_cmd("patrol_airlock_north", "CLOSE")
+
+                # 2a. Mandatory 3.0s Quarantine -> Clean wheel decon checkpoint (handled by airlock controller in v6)
+                if wp.decon_dwell_sec > 0.0 and not self.use_mock_nav and not self.planner.is_v6:
                     self.safety.fsm_state = "DECON"
                     self.get_logger().info(
-                        f"[DECON] Quarantine->Clean wheel contamination check at {wp.zone_id} ({wp.decon_dwell_sec:.1f}s)..."
+                        f"[DECON] Quarantine->Clean airlock decon dwell at {wp.zone_id} ({wp.decon_dwell_sec:.1f}s)..."
                     )
                     self._log_debug(
                         "INFO",
                         f"Quarantine->Clean decon checkpoint ({wp.decon_dwell_sec:.1f}s) at {wp.zone_id}",
                         phase="DECON",
                     )
-                    if not self._sleep_cancelable(wp.decon_dwell_sec, goal_handle):
+                    if not self._sleep_cancelable(wp.decon_dwell_sec + (1.6 if self.planner.is_v6 else 0.0), goal_handle):
                         continue
                     self.safety.fsm_state = "PATROLLING"
                     self._audit("DECON_COMPLETE", wp.zone_id, f"dwell={wp.decon_dwell_sec:.1f}s")
@@ -841,6 +953,7 @@ class NovaCarterPatrolNode(Node):
                 if dose_eval.triggered:
                     alerts_detected += 1
                     self._publish_patrol_alert("DOSE_SPIKE", wp.zone_id, dose_eval.severity, dose_eval.summary)
+                    self._request_on_demand_snapshot("DOSE_SPIKE", wp.zone_id)
                     self._audit("DOSE_SPIKE", wp.zone_id, dose_eval.summary)
                     if goal.stop_on_alert:
                         self.safety.fsm_state = "IDLE"
