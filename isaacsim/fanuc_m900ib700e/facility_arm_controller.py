@@ -57,6 +57,69 @@ ARM_JOINT_NAMES: Tuple[str, ...] = ("J1", "J2", "J3", "J4", "J5", "J6")
 HOOK_JOINT_NAMES: Tuple[str, ...] = ("hook_1_joint", "hook_2_joint", "hook_3_joint", "hook_4_joint")
 ARM_MOUNT_PLINTH_Z_M: float = 0.35
 GRID_ALIGNED_TOOL_YAW_DEG: float = 0.0  # Keeps 4 diagonal hooks at 45 deg to X/Y pallet grid (+35 mm C7 clearance)
+FANUC_ARM_YELLOW_RGB: Tuple[float, float, float] = (0.97, 0.78, 0.02)
+FANUC_JOINT_BLACK_RGB: Tuple[float, float, float] = (0.08, 0.08, 0.09)
+HIGH_CLEARANCE_EE_Z_WORLD_M: float = 2.38  # Drum bottom = 1.296m (> 1.194m standing drums + 102mm; > 0.65m conveyor + 646mm!)
+
+
+def sync_gripper_colors_to_fanuc_arm(
+    stage,
+    robot_path: str,
+    gripper_path: str,
+    fallback_yellow: Tuple[float, float, float] = FANUC_ARM_YELLOW_RGB,
+    fallback_black: Tuple[float, float, float] = FANUC_JOINT_BLACK_RGB,
+) -> Dict[str, Tuple[float, float, float]]:
+    """Match radial gripper body beige -> FANUC robot arm yellow & end-effector hooks -> FANUC joint black."""
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+
+    arm_yellow = fallback_yellow
+    joint_black = fallback_black
+
+    r_root = stage.GetPrimAtPath(robot_path)
+    if r_root and r_root.IsValid():
+        best_y_score = -1.0
+        best_b_luma = 999.0
+        for p in Usd.PrimRange(r_root):
+            if p.GetTypeName() != "Shader":
+                continue
+            for attr_name in ("inputs:diffuse_color_constant", "inputs:diffuseColor"):
+                attr = p.GetAttribute(attr_name)
+                if not attr or not attr.IsValid():
+                    continue
+                val = attr.Get()
+                if val is None or len(val) < 3:
+                    continue
+                r, g, b = float(val[0]), float(val[1]), float(val[2])
+                y_score = (r + g) * 0.5 - b
+                luma = 0.299 * r + 0.587 * g + 0.114 * b
+                if r > 0.65 and g > 0.45 and b < 0.25 and y_score > best_y_score:
+                    best_y_score = y_score
+                    arm_yellow = (round(r, 4), round(g, 4), round(b, 4))
+                if 0.01 <= luma < 0.22 and abs(r - b) < 0.06 and luma < best_b_luma:
+                    best_b_luma = luma
+                    joint_black = (round(r, 4), round(g, 4), round(b, 4))
+
+    g_root = stage.GetPrimAtPath(gripper_path)
+    if g_root and g_root.IsValid():
+        for p in Usd.PrimRange(g_root):
+            p_low = p.GetPath().pathString.lower()
+            if p.GetTypeName() == "Shader":
+                target_rgb = arm_yellow if "yellow" in p_low else (joint_black if "black" in p_low else None)
+                if target_rgb is not None:
+                    c3 = Gf.Vec3f(*target_rgb)
+                    for attr_name in ("inputs:diffuse_color_constant", "inputs:diffuseColor"):
+                        attr = p.GetAttribute(attr_name)
+                        if attr and attr.IsValid():
+                            attr.Set(c3)
+                    sh = UsdShade.Shader(p)
+                    if not p.GetAttribute("inputs:diffuse_color_constant") and not p.GetAttribute("inputs:diffuseColor"):
+                        sh.CreateInput("diffuse_color_constant", Sdf.ValueTypeNames.Color3f).Set(c3)
+            elif p.IsA(UsdGeom.Gprim):
+                is_black_part = ("/hook_" in p_low) or p.IsA(UsdGeom.Cylinder)
+                rgb = joint_black if is_black_part else arm_yellow
+                UsdGeom.Gprim(p).CreateDisplayColorAttr([Gf.Vec3f(*rgb)])
+
+    return {"arm_yellow_rgb": arm_yellow, "joint_black_rgb": joint_black}
 
 GRIPPER_SPEC_JSON = json.loads((FANUC_DIR / "assets" / "radial_gripper" / "radial_gripper.json").read_text())
 HOOK_TARGETS_M: Dict[str, float] = {k: float(v) for k, v in GRIPPER_SPEC_JSON["joint_targets_m"].items()}
@@ -340,26 +403,45 @@ class DualFanucSafetyPlanner:
         h_rel = HOOK_TARGETS_M[release_mode]
 
         z_contact_loc = z_contact_w - base_xyz[2]
+        q_up_end = _q_dict_to_arr(pick_up_2[-1])
+        q_place_start = _q_dict_to_arr(place_desc[0])
+
+        # Obstacle-free high-clearance overhead arch: if J1 swing > 60 deg, route via an elevated mid-azimuth waypoint
+        # so the suspended 200L drum stays at Z_ee >= 2.38m (drum bottom >= 1.296m) above all drums & conveyor frames!
+        swing_segs: List[ArmPhaseSegment] = []
+        dj1 = float(q_place_start[0] - q_up_end[0])
+        if abs(dj1) > 60.0:
+            r_pick = math.hypot(loc_pick_xy[0], loc_pick_xy[1])
+            r_place = math.hypot(loc_place_xy[0], loc_place_xy[1])
+            r_mid = max(1.45, min(1.95, 0.5 * (r_pick + r_place)))
+            ang_mid_deg = float(q_up_end[0]) + 0.5 * dj1
+            ang_mid_rad = math.radians(ang_mid_deg)
+            z_arc_w = max(float(pick_approach_z_world_m), float(place_approach_z_world_m))
+            mid_world = (
+                base_xyz[0] + r_mid * math.cos(ang_mid_rad),
+                base_xyz[1] + r_mid * math.sin(ang_mid_rad),
+                z_arc_w,
+            )
+            q_mid = _q_dict_to_arr(self._ik_local(base_xyz, mid_world, ang_mid_deg))
+            swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_1", q_up_end, q_mid, safe_transfer_sec * 0.5, h_grip))
+            swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_2", q_mid, q_place_start, safe_transfer_sec * 0.5, h_grip))
+        else:
+            swing_segs.append(_smoothstep_segment("SWING_TRANSFER", q_up_end, q_place_start, safe_transfer_sec, h_grip))
+
         segs: List[ArmPhaseSegment] = [
             _smoothstep_segment("APPROACH_PICK", q_zero, _q_dict_to_arr(pick_desc[0]), 2.4, h_open),
             _time_param_line_segment(
                 self.chain,
                 "DESCEND_PICK",
                 pick_desc,
-                lambda z: 0.05 if z < (z_close_loc + 0.05) else 0.12,
+                lambda z: 0.05 if z < (z_close_loc + 0.05) else 0.14,
                 h_open,
             ),
             _hold_segment("CLOSE_HOOKS", _q_dict_to_arr(pick_desc[-1]), 1.6, h_grip),
             _time_param_line_segment(self.chain, "TEST_LIFT_ASCENT", pick_up_1, lambda _z: 0.08, h_grip),
             _hold_segment("TEST_LIFT_VERIFY", _q_dict_to_arr(pick_up_1[-1]), 0.45, h_grip, is_test_lift_check=True),
-            _time_param_line_segment(self.chain, "ASCEND_PICK_CLEAR", pick_up_2, lambda _z: 0.14, h_grip),
-            _smoothstep_segment(
-                "SWING_TRANSFER",
-                _q_dict_to_arr(pick_up_2[-1]),
-                _q_dict_to_arr(place_desc[0]),
-                safe_transfer_sec,
-                h_grip,
-            ),
+            _time_param_line_segment(self.chain, "ASCEND_PICK_CLEAR", pick_up_2, lambda _z: 0.16, h_grip),
+            *swing_segs,
             _time_param_line_segment(
                 self.chain,
                 "DESCEND_PLACE_ZERO_DROP",
@@ -406,8 +488,6 @@ class DualFanucSafetyPlanner:
         if g not in ("A", "B"):
             raise ValueError(f"ARM #1 clean palletizer accepts grade 'A' or 'B', got {grade!r}")
         place_xy = self.pallet_slot_world_xy(g, slot_index)
-        # Outer South row (slots 0, 1) filled first -> approach Z=1.86m; Inner North row (slots 2, 3) -> Z=2.26m
-        place_app_z = 1.86 if slot_index in (0, 1) else 2.26
         return self._build_transfer_plan(
             arm_id="arm_1",
             task_type="PALLETIZE_CLEAN",
@@ -416,14 +496,14 @@ class DualFanucSafetyPlanner:
             target_name=f"Load{g}_Slot{slot_index}",
             pick_xy=self.clean_pickup_xy,
             pick_surface_z_m=pickup_surface_z_m,
-            pick_approach_z_world_m=2.05,
+            pick_approach_z_world_m=HIGH_CLEARANCE_EE_Z_WORLD_M,
             place_xy=place_xy,
             place_floor_z_m=pallet_surface_z_m,
-            place_approach_z_world_m=place_app_z,
+            place_approach_z_world_m=HIGH_CLEARANCE_EE_Z_WORLD_M,
             drum_mass_kg=drum_mass_kg,
             release_mode="open",
             transfer_sec=transfer_sec,
-            pick_j1_hint=-179.9,  # Stays in continuous [-180..-47 deg] quadrant toward Load A & Load B
+            pick_j1_hint=-179.05,  # Continuous Southward [-179..-40 deg] swing -> zero conveyor overflight!
             lid_seal_on_complete=False,
         )
 
@@ -433,11 +513,12 @@ class DualFanucSafetyPlanner:
         *,
         drum_mass_kg: float = 260.0,
         overpack_roller_z_m: float = 0.25,
+        overpack_pallet_height_m: float = 0.15,
         overpack_floor_thickness_m: float = 0.010,
         pickup_surface_z_m: float = 0.65,
         transfer_sec: float = 4.5,
     ) -> ArmTrajectoryPlan:
-        """Plan `ARM #2` Hot Cell encapsulation of a high-dose/failed 200L drum into a hollow 320L Overpack."""
+        """Plan `ARM #2` Hot Cell encapsulation of a high-dose/failed 200L drum into a 320L Overpack on a 1x1 pallet."""
         src = source.upper()
         if src == "BYPASS":
             pick_xy = self.bypass_handoff_xy
@@ -454,10 +535,10 @@ class DualFanucSafetyPlanner:
             target_name="HotCell_Overpack320L",
             pick_xy=pick_xy,
             pick_surface_z_m=pickup_surface_z_m,
-            pick_approach_z_world_m=2.12,
+            pick_approach_z_world_m=HIGH_CLEARANCE_EE_Z_WORLD_M,
             place_xy=self.overpack_load_xy,
-            place_floor_z_m=float(overpack_roller_z_m) + float(overpack_floor_thickness_m),
-            place_approach_z_world_m=2.38,  # Clears Z=1.205m 320L Overpack rim on Z=0.25m roller bed by >170 mm
+            place_floor_z_m=float(overpack_roller_z_m) + float(overpack_pallet_height_m) + float(overpack_floor_thickness_m),
+            place_approach_z_world_m=2.52,  # Clears Z=1.348m 320L Overpack rim (0.25m roller + 0.15m 1x1 pallet + 0.948m) by +88 mm!
             drum_mass_kg=drum_mass_kg,
             release_mode="release_in_overpack",  # CRITICAL: 14.0 mm stroke protects 3.9 mm inner-wall clearance!
             transfer_sec=transfer_sec,
@@ -519,6 +600,7 @@ class ArmTaskExecutor:
         *,
         estop_active: bool = False,
         forklift_in_dock_roi: bool = False,
+        pallet_seated_ok: bool = True,
         hotcell_containment_breach: bool = False,
         live_test_lift_feedback: Optional[Tuple[float, float]] = None,
     ) -> Tuple[np.ndarray, float, bool]:
@@ -533,6 +615,10 @@ class ArmTaskExecutor:
 
         if forklift_in_dock_roi:
             self.paused_reason = "ISO10218_FORKLIFT_DOCK_INTERLOCK"
+            return (self.current_q_deg.copy(), self.current_hook_m, False)
+
+        if not pallet_seated_ok and self.active_plan.task_type == "PALLETIZE_CLEAN":
+            self.paused_reason = "PALLET_SEATING_SENSOR_MISSING_INTERLOCK"
             return (self.current_q_deg.copy(), self.current_hook_m, False)
 
         if hotcell_containment_breach:
@@ -598,10 +684,13 @@ def spawn_team_band_drum(
     label: str = "intermediate",
     dented: bool = False,
     dent_seed: int = 7,
+    serial: Optional[str] = None,
+    yaw_deg: float = 0.0,
     kinematic: bool = False,
 ) -> Optional[str]:
     """Spawn `isaacsim/scene/assets/drum_overpack_band/assets_drums_packs.usd` before `world.reset()`.
 
+    Supports v3 Code128 10-digit serial barcode labeling (`drum_dent.apply_label`) + runtime denting (`dent_drum`).
     Returns the RigidBody prim path (or None if the USD file is missing).
     """
     usd_file = DRUM_BAND_DIR / "assets_drums_packs.usd"
@@ -613,23 +702,48 @@ def spawn_team_band_drum(
 
     add_reference_to_stage(str(usd_file), prim_path)
     prim = stage.GetPrimAtPath(prim_path)
-    api = UsdGeom.XformCommonAPI(prim)
-    if not api.SetTranslate(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2]))):
-        xf = UsdGeom.Xformable(prim)
-        xf.ClearXformOpOrder()
-        xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2])))
+    t_attr = prim.GetAttribute("xformOp:translate")
+    o_attr = prim.GetAttribute("xformOp:orient")
+    half_rad = math.radians(float(yaw_deg)) * 0.5
+    if t_attr and t_attr.IsValid() and o_attr and o_attr.IsValid():
+        t_attr.Set(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2])))
+        o_attr.Set(Gf.Quatd(math.cos(half_rad), 0.0, 0.0, math.sin(half_rad)))
+    else:
+        api = UsdGeom.XformCommonAPI(prim)
+        if not api.SetTranslate(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2]))):
+            xf = UsdGeom.Xformable(prim)
+            xf.ClearXformOpOrder()
+            xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(
+                Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2]))
+            )
+            if abs(float(yaw_deg)) > 1e-4:
+                xf.AddRotateZOp().Set(float(yaw_deg))
+        elif abs(float(yaw_deg)) > 1e-4:
+            api.SetRotate(Gf.Vec3f(0.0, 0.0, float(yaw_deg)), UsdGeom.XformCommonAPI.RotationOrderXYZ)
 
-    try:
-        vsets = prim.GetVariantSets()
-        if vsets.HasVariantSet("label"):
-            vsets.GetVariantSet("label").SetVariantSelection(label)
-    except Exception:
-        pass
+    if str(DRUM_BAND_DIR) not in sys.path:
+        sys.path.insert(0, str(DRUM_BAND_DIR))
+
+    applied_serial = False
+    if serial:
+        try:
+            import drum_dent
+
+            drum_dent.apply_label(stage, prim_path, label, str(serial))
+            applied_serial = True
+        except Exception as exc:
+            print(f"[facility_arm_controller] apply_label warning ({prim_path}): {exc}")
+
+    if not applied_serial:
+        try:
+            vsets = prim.GetVariantSets()
+            if vsets.HasVariantSet("label"):
+                vsets.GetVariantSet("label").SetVariantSelection(label)
+        except Exception:
+            pass
 
     if dented:
         try:
-            if str(DRUM_BAND_DIR) not in sys.path:
-                sys.path.insert(0, str(DRUM_BAND_DIR))
             import drum_dent
 
             drum_dent.dent_drum(stage, prim_path, seed=int(dent_seed))
@@ -640,17 +754,123 @@ def spawn_team_band_drum(
     for p in Usd.PrimRange(prim):
         if p.HasAPI(UsdPhysics.RigidBodyAPI):
             UsdPhysics.MassAPI.Apply(p).CreateMassAttr(float(mass_kg))
-            PhysxSchema.PhysxRigidBodyAPI.Apply(p).CreateSleepThresholdAttr(0.0)
+            prb = PhysxSchema.PhysxRigidBodyAPI.Apply(p)
+            prb.CreateSolverPositionIterationCountAttr(24)
+            prb.CreateSolverVelocityIterationCountAttr(8)
+            prb.CreateMaxDepenetrationVelocityAttr(0.5)
+            prb.CreateSleepThresholdAttr(0.004)
+            prb.CreateStabilizationThresholdAttr(0.002)
             if kinematic:
                 UsdPhysics.RigidBodyAPI(p).CreateKinematicEnabledAttr(True)
             rb_paths.append(p.GetPath().pathString)
     return rb_paths[0] if rb_paths else prim_path
 
 
+def spawn_overpack_on_1x1_pallet_unit(
+    stage,
+    unit_prim_path: str,
+    xyz: Tuple[float, float, float],
+    *,
+    pallet_size_xy_m: float = 1.14,
+    pallet_height_m: float = 0.15,
+    lid_variant: str = "none",
+    prepare_kinematic_fn=None,
+):
+    """Spawn a unified `[1x1 Slatted Pallet + 1 Empty 320L Overpack]` assembly for South Tunnel auto-supply.
+
+    Returns `(unit_translate_op, overpack_prim_path)` so the entire pallet+overpack assembly glides
+    kinematically along `SouthOverpack_In` rollers as one unit!
+    """
+    from pxr import Gf, Sdf, UsdGeom, UsdShade
+    from isaacsim.core.utils.stage import add_reference_to_stage
+
+    unit_xf = UsdGeom.Xform.Define(stage, unit_prim_path)
+    unit_xf.ClearXformOpOrder()
+    t_op = unit_xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble)
+    t_op.Set(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2])))
+
+    # Matte dark-steel/hardwood 1x1 pallet material (`collide=False` visual assembly while gliding on rollers)
+    mat_path = "/World/Facility/Looks/AutoSupplyOverpackPallet"
+    mat_prim = stage.GetPrimAtPath(mat_path)
+    if not (mat_prim and mat_prim.IsValid()):
+        mat = UsdShade.Material.Define(stage, mat_path)
+        sh = UsdShade.Shader.Define(stage, f"{mat_path}/Shader")
+        sh.CreateIdAttr("UsdPreviewSurface")
+        sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.24, 0.26, 0.29))
+        sh.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.08)
+        sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.86)
+        mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
+    else:
+        mat = UsdShade.Material(mat_prim)
+
+    plank_h = 0.026
+    blk_h = float(pallet_height_m) - plank_h
+    for idx, py in enumerate((-0.44, -0.22, 0.0, 0.22, 0.44)):
+        c = UsdGeom.Cube.Define(stage, f"{unit_prim_path}/Pallet1x1_TopSlat_{idx}")
+        c.CreateSizeAttr(1.0)
+        cxf = UsdGeom.Xformable(c)
+        cxf.AddTranslateOp().Set(Gf.Vec3d(0.0, py, float(pallet_height_m) - plank_h / 2.0))
+        cxf.AddScaleOp().Set(Gf.Vec3f(float(pallet_size_xy_m), 0.17, plank_h))
+        UsdShade.MaterialBindingAPI.Apply(c.GetPrim()).Bind(mat)
+
+    edge = float(pallet_size_xy_m) / 2.0 - 0.075
+    for ix, bx in enumerate((-edge, 0.0, edge)):
+        sk = UsdGeom.Cube.Define(stage, f"{unit_prim_path}/Pallet1x1_BottomSkid_{ix}")
+        sk.CreateSizeAttr(1.0)
+        sxf = UsdGeom.Xformable(sk)
+        sxf.AddTranslateOp().Set(Gf.Vec3d(bx, 0.0, 0.010))
+        sxf.AddScaleOp().Set(Gf.Vec3f(0.13, float(pallet_size_xy_m), 0.020))
+        UsdShade.MaterialBindingAPI.Apply(sk.GetPrim()).Bind(mat)
+        for iy, by in enumerate((-edge, 0.0, edge)):
+            bk = UsdGeom.Cube.Define(stage, f"{unit_prim_path}/Pallet1x1_Block_{ix}_{iy}")
+            bk.CreateSizeAttr(1.0)
+            bxf = UsdGeom.Xformable(bk)
+            bxf.AddTranslateOp().Set(Gf.Vec3d(bx, by, blk_h / 2.0 + 0.010))
+            bxf.AddScaleOp().Set(Gf.Vec3f(0.13, 0.13, blk_h - 0.010))
+            UsdShade.MaterialBindingAPI.Apply(bk.GetPrim()).Bind(mat)
+
+    op_prim_path = f"{unit_prim_path}/Overpack320L"
+    op_usd = DRUM_BAND_DIR / "overpack_320L.usd"
+    if op_usd.is_file():
+        add_reference_to_stage(str(op_usd), op_prim_path)
+        op_prim = stage.GetPrimAtPath(op_prim_path)
+        op_t_attr = op_prim.GetAttribute("xformOp:translate")
+        op_o_attr = op_prim.GetAttribute("xformOp:orient")
+        if op_t_attr and op_t_attr.IsValid():
+            op_t_attr.Set(Gf.Vec3d(0.0, 0.0, float(pallet_height_m)))
+            if op_o_attr and op_o_attr.IsValid():
+                op_o_attr.Set(Gf.Quatd(1.0, 0.0, 0.0, 0.0))
+        else:
+            api = UsdGeom.XformCommonAPI(op_prim)
+            if not api.SetTranslate(Gf.Vec3d(0.0, 0.0, float(pallet_height_m))):
+                xf = UsdGeom.Xformable(op_prim)
+                xf.ClearXformOpOrder()
+                xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(0.0, 0.0, float(pallet_height_m)))
+        try:
+            vsets = op_prim.GetVariantSets()
+            if vsets.HasVariantSet("lid"):
+                vsets.GetVariantSet("lid").SetVariantSelection(str(lid_variant))
+        except Exception:
+            pass
+        if prepare_kinematic_fn is not None:
+            prepare_kinematic_fn(stage, op_prim_path)
+
+    return t_op, op_prim_path
+
+
 class FacilityDualArmRig:
     """Live Isaac Sim 5.1 Articulation Manager for `ARM #1` (Clean Palletizer) & `ARM #2` (Hot Cell Overpack)."""
 
-    def __init__(self, world, stage, facility_cfg: Dict, *, spawn_workcell_drums: bool = True):
+    def __init__(
+        self,
+        world,
+        stage,
+        facility_cfg: Dict,
+        *,
+        spawn_workcell_drums: bool = True,
+        enable_arm1: bool = True,
+        enable_arm2: bool = True,
+    ):
         import gripper_rig as grig
         from isaacsim.core.prims import SingleArticulation
 
@@ -658,33 +878,49 @@ class FacilityDualArmRig:
         self.stage = stage
         self.cfg = facility_cfg
         self.grig = grig
+        self.enable_arm1 = bool(enable_arm1)
+        self.enable_arm2 = bool(enable_arm2)
         self.planner = DualFanucSafetyPlanner(facility_cfg)
         self.exec_arm1 = ArmTaskExecutor("arm_1")
         self.exec_arm2 = ArmTaskExecutor("arm_2")
 
         grig.import_gripper(force=False)
 
-        # Deactivate static Hot Cell overpack sample so real hollow Overpack320L occupies (10.30, 4.80, 0.25)
         static_op = stage.GetPrimAtPath("/World/Facility/Pallets/ActiveOverpackInCell")
-        if static_op and static_op.IsValid():
+        if static_op and static_op.IsValid() and self.enable_arm2:
             static_op.SetActive(False)
 
-        self.root1, self.info1 = grig.build(
-            robot_path="/World/Robots/ARM1_Fanuc700E",
-            gripper_path="/World/Robots/ARM1_RadialGripper",
-            base_xyz=self.planner.arm1_base_xyz,
-        )
-        self.root2, self.info2 = grig.build(
-            robot_path="/World/Robots/ARM2_Fanuc700E",
-            gripper_path="/World/Robots/ARM2_RadialGripper",
-            base_xyz=self.planner.arm2_base_xyz,
-        )
+        self.root1 = self.root2 = None
+        self.art1 = self.art2 = None
 
-        self.art1 = world.scene.add(SingleArticulation(prim_path=self.root1, name="arm1_fanuc_700e"))
-        self.art2 = world.scene.add(SingleArticulation(prim_path=self.root2, name="arm2_fanuc_700e"))
+        if self.enable_arm1:
+            self.root1, self.info1 = grig.build(
+                robot_path="/World/Robots/ARM1_Fanuc700E",
+                gripper_path="/World/Robots/ARM1_RadialGripper",
+                base_xyz=self.planner.arm1_base_xyz,
+            )
+            sync_gripper_colors_to_fanuc_arm(stage, "/World/Robots/ARM1_Fanuc700E", "/World/Robots/ARM1_RadialGripper")
+            self.art1 = world.scene.add(SingleArticulation(prim_path=self.root1, name="arm1_fanuc_700e"))
+
+        if self.enable_arm2:
+            self.root2, self.info2 = grig.build(
+                robot_path="/World/Robots/ARM2_Fanuc700E",
+                gripper_path="/World/Robots/ARM2_RadialGripper",
+                base_xyz=self.planner.arm2_base_xyz,
+            )
+            sync_gripper_colors_to_fanuc_arm(stage, "/World/Robots/ARM2_Fanuc700E", "/World/Robots/ARM2_RadialGripper")
+            self.art2 = world.scene.add(SingleArticulation(prim_path=self.root2, name="arm2_fanuc_700e"))
+
         self._fa = grig.fanuc_asset.select([])[0]
         self._arm_handles = {}
-        self.hotcell_overpack_prim_path = "/World/Robots/WorkcellObjects/HotCell_Overpack320L"
+        self.hotcell_overpack_unit_path = "/World/Robots/WorkcellObjects/HotCell_OverpackUnit_001"
+        self.hotcell_overpack_prim_path = f"{self.hotcell_overpack_unit_path}/Overpack320L"
+        self._active_overpack_t_op = None
+        self._exiting_overpack_t_op = None
+        self._exiting_overpack_xy: Optional[List[float]] = None
+        self._supplying_overpack_xy: Optional[List[float]] = None
+        self._overpack_unit_seq: int = 1
+        self._arm2_prev_completed: int = 0
 
         if spawn_workcell_drums:
             self._spawn_workcell_drums_and_overpack()
@@ -697,64 +933,70 @@ class FacilityDualArmRig:
         UsdGeom.Xform.Define(self.stage, "/World/Robots/WorkcellObjects")
         conv_z = float(self.cfg["conveyors"]["surface_z_m"])
 
-        # Rigid support stands inside conveyor pickup zones so dynamic 200L band drums rest stably at Z=0.65m
-        for sname, sxy in (
-            ("CleanPickupStand", self.planner.clean_pickup_xy),
-            ("HotCellBypassStand", self.planner.bypass_handoff_xy),
-            ("HotCellFailStand", self.planner.decon_fail_handoff_xy),
-        ):
+        if self.enable_arm1:
             self.world.scene.add(
                 FixedCuboid(
-                    f"/World/Robots/WorkcellObjects/{sname}",
-                    name=sname.lower(),
-                    position=np.array([sxy[0], sxy[1], conv_z / 2.0]),
+                    "/World/Robots/WorkcellObjects/CleanPickupStand",
+                    name="cleanpickupstand",
+                    position=np.array([self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z / 2.0]),
                     scale=np.array([0.62, 0.62, conv_z]),
                     size=1.0,
                     visible=False,
                 )
             )
+            spawn_team_band_drum(
+                self.stage,
+                "/World/Robots/WorkcellObjects/CleanPickup_Drum200L",
+                (self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z + 0.002),
+                mass_kg=240.0,
+                label="intermediate",
+                dented=False,
+                serial="2026000801",
+                yaw_deg=90.0,  # Faces +Y directly toward Cam2_CleanPickupVerifier (1.25m close-range barcode read!)
+            )
 
-        spawn_team_band_drum(
-            self.stage,
-            "/World/Robots/WorkcellObjects/CleanPickup_Drum200L",
-            (self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z + 0.002),
-            mass_kg=240.0,
-            label="intermediate",
-            dented=False,
-        )
-        spawn_team_band_drum(
-            self.stage,
-            "/World/Robots/WorkcellObjects/HotCellBypass_DamagedDrum200L",
-            (self.planner.bypass_handoff_xy[0], self.planner.bypass_handoff_xy[1], conv_z + 0.002),
-            mass_kg=260.0,
-            label="intermediate",
-            dented=True,
-            dent_seed=11,
-        )
-
-        # Hollow 320L Overpack at Hot Cell load station (10.30, 4.80, Z=0.25m) with open top (`lid="none"`)
-        op_usd = DRUM_BAND_DIR / "overpack_320L.usd"
-        if op_usd.is_file():
+        if self.enable_arm2:
+            for sname, sxy in (
+                ("HotCellBypassStand", self.planner.bypass_handoff_xy),
+                ("HotCellFailStand", self.planner.decon_fail_handoff_xy),
+            ):
+                self.world.scene.add(
+                    FixedCuboid(
+                        f"/World/Robots/WorkcellObjects/{sname}",
+                        name=sname.lower(),
+                        position=np.array([sxy[0], sxy[1], conv_z / 2.0]),
+                        scale=np.array([0.62, 0.62, conv_z]),
+                        size=1.0,
+                        visible=False,
+                    )
+                )
+            spawn_team_band_drum(
+                self.stage,
+                "/World/Robots/WorkcellObjects/HotCellBypass_DamagedDrum200L",
+                (self.planner.bypass_handoff_xy[0], self.planner.bypass_handoff_xy[1], conv_z + 0.002),
+                mass_kg=260.0,
+                label="intermediate",
+                dented=True,
+                dent_seed=11,
+                serial="2026000802",
+            )
             op_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"])
-            add_reference_to_stage(str(op_usd), self.hotcell_overpack_prim_path)
-            op_prim = self.stage.GetPrimAtPath(self.hotcell_overpack_prim_path)
-            api = UsdGeom.XformCommonAPI(op_prim)
             ox, oy = self.planner.overpack_load_xy
-            if not api.SetTranslate(Gf.Vec3d(ox, oy, op_z)):
-                xf = UsdGeom.Xformable(op_prim)
-                xf.ClearXformOpOrder()
-                xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(ox, oy, op_z))
-            try:
-                vsets = op_prim.GetVariantSets()
-                if vsets.HasVariantSet("lid"):
-                    vsets.GetVariantSet("lid").SetVariantSelection("none")
-            except Exception:
-                pass
-            self.grig.prepare_overpack_kinematic(self.stage, self.hotcell_overpack_prim_path)
+            self._active_overpack_t_op, self.hotcell_overpack_prim_path = spawn_overpack_on_1x1_pallet_unit(
+                self.stage,
+                self.hotcell_overpack_unit_path,
+                (ox, oy, op_z),
+                pallet_size_xy_m=1.14,
+                pallet_height_m=0.15,
+                lid_variant="none",
+                prepare_kinematic_fn=self.grig.prepare_overpack_kinematic,
+            )
 
     def initialize_after_reset(self) -> None:
-        """Initialize articulations and apply stiff FANUC + radial hook gains (call once after `world.reset()`)."""
+        """Initialize active articulations and apply stiff FANUC + radial hook gains."""
         for key, art in (("arm_1", self.art1), ("arm_2", self.art2)):
+            if art is None:
+                continue
             art.initialize()
             names = list(art.dof_names)
             idx = {n: i for i, n in enumerate(names)}
@@ -773,15 +1015,17 @@ class FacilityDualArmRig:
                 "prev_full": None,
             }
         print(
-            f"[FacilityDualArmRig] ARM #1 {self.planner.arm1_base_xyz} & ARM #2 {self.planner.arm2_base_xyz} "
-            f"(FANUC M-900iB/700E + 4-Hook Radial Gripper) initialized"
+            f"[FacilityDualArmRig] Initialized active arms={list(self._arm_handles.keys())} "
+            f"(ARM #1 {self.planner.arm1_base_xyz}, ARM #2 {self.planner.arm2_base_xyz})"
         )
 
     def start_demo_cycles(self) -> None:
         """Start `ARM #1` Clean Palletizing (Load A Slot 3) & `ARM #2` Hot Cell 320L Overpack insertion."""
-        self.exec_arm1.start_plan(self.planner.plan_arm1_palletize(grade="A", slot_index=3, drum_mass_kg=240.0))
-        self.exec_arm2.start_plan(self.planner.plan_arm2_overpack(source="BYPASS", drum_mass_kg=260.0))
-        print("[FacilityDualArmRig] Started live pick-and-place (ARM #1 -> LoadA[3]) & overpack (ARM #2 -> 320L)")
+        if self.enable_arm1:
+            self.exec_arm1.start_plan(self.planner.plan_arm1_palletize(grade="A", slot_index=3, drum_mass_kg=240.0))
+        if self.enable_arm2:
+            self.exec_arm2.start_plan(self.planner.plan_arm2_overpack(source="BYPASS", drum_mass_kg=260.0))
+        print("[FacilityDualArmRig] Started live collision-free arch demo cycles")
 
     def handle_json_command(self, arm_id: str, payload: str) -> Dict:
         """Handle ROS 2 `/arm_1/cmd` or `/arm_2/cmd` JSON trigger."""
@@ -843,6 +1087,7 @@ class FacilityDualArmRig:
         door_ctrl=None,
         forklift_handoff_arm1: bool = False,
         forklift_handoff_arm2: bool = False,
+        pallet_seated_arm1: bool = True,
     ) -> Tuple[Dict, Dict]:
         estop = bool(getattr(door_ctrl, "estop_active", False)) if door_ctrl is not None else False
         hotcell_breach = False
@@ -856,6 +1101,7 @@ class FacilityDualArmRig:
             dt,
             estop_active=estop,
             forklift_in_dock_roi=forklift_handoff_arm1,
+            pallet_seated_ok=pallet_seated_arm1,
         )
         q2, hk2, mv2 = self.exec_arm2.step(
             dt,
@@ -865,4 +1111,78 @@ class FacilityDualArmRig:
         )
         self._drive_arm("arm_1", q1, hk1, mv1, dt)
         self._drive_arm("arm_2", q2, hk2, mv2, dt)
+        self._step_hotcell_overpack_auto_supply(dt, door_ctrl=door_ctrl)
         return (self.exec_arm1.get_status_dict(), self.exec_arm2.get_status_dict())
+
+    def _step_hotcell_overpack_auto_supply(self, dt: float, door_ctrl=None) -> None:
+        """Auto-feed a fresh `[1x1 Pallet + Empty 320L Overpack]` from South Tunnel whenever ARM #2 finishes one."""
+        from pxr import Gf
+
+        pl = self.cfg["pallet_lanes"]
+        op_z = float(pl["pallet_surface_z_m"])
+        spawn_xy = tuple(map(float, pl["south_overpack_lane"]["spawn_xy"]))
+        load_xy = self.planner.overpack_load_xy
+        exit_xy = tuple(map(float, pl["south_overpack_lane"]["exit_dock_xy"]))
+        spd = 1.15
+
+        # Trigger outfeed + automatic South Tunnel supply as soon as ARM #2 completes an encapsulation cycle
+        if self.enable_arm2 and self.exec_arm2.completed_count > self._arm2_prev_completed:
+            self._arm2_prev_completed = self.exec_arm2.completed_count
+            if self._active_overpack_t_op is not None:
+                # Visually close lid on the filled 320L overpack before sliding out through Hot Cell Exit Airlock
+                op_prim = self.stage.GetPrimAtPath(self.hotcell_overpack_prim_path)
+                if op_prim and op_prim.IsValid():
+                    try:
+                        vsets = op_prim.GetVariantSets()
+                        if vsets.HasVariantSet("lid"):
+                            vsets.GetVariantSet("lid").SetVariantSelection("on")
+                    except Exception:
+                        pass
+                if door_ctrl is not None:
+                    door_ctrl.request_open("hotcell_exit_airlock", "arm_2", lid_sealed=True)
+                self._exiting_overpack_t_op = self._active_overpack_t_op
+                self._exiting_overpack_xy = [float(load_xy[0]), float(load_xy[1])]
+
+                # Spawn next [1x1 Pallet + 1 Empty 320L Overpack] at South Overpack Supply Tunnel!
+                self._overpack_unit_seq += 1
+                next_unit_path = f"/World/Robots/WorkcellObjects/HotCell_OverpackUnit_{self._overpack_unit_seq:03d}"
+                self._active_overpack_t_op, self.hotcell_overpack_prim_path = spawn_overpack_on_1x1_pallet_unit(
+                    self.stage,
+                    next_unit_path,
+                    (spawn_xy[0], spawn_xy[1], op_z),
+                    pallet_size_xy_m=1.14,
+                    pallet_height_m=0.15,
+                    lid_variant="none",
+                    prepare_kinematic_fn=self.grig.prepare_overpack_kinematic,
+                )
+                self._supplying_overpack_xy = [float(spawn_xy[0]), float(spawn_xy[1])]
+
+        if self._exiting_overpack_t_op is not None and self._exiting_overpack_xy is not None:
+            dx = float(exit_xy[0]) - self._exiting_overpack_xy[0]
+            dy = float(exit_xy[1]) - self._exiting_overpack_xy[1]
+            dist = math.hypot(dx, dy)
+            step_d = spd * float(dt)
+            if dist <= step_d + 1e-5:
+                self._exiting_overpack_xy = [float(exit_xy[0]), float(exit_xy[1])]
+                self._exiting_overpack_t_op.Set(Gf.Vec3d(exit_xy[0], exit_xy[1], op_z))
+                self._exiting_overpack_t_op = None
+                self._exiting_overpack_xy = None
+                if door_ctrl is not None:
+                    door_ctrl.request_close("hotcell_exit_airlock", "arm_2")
+            else:
+                self._exiting_overpack_xy[0] += dx / dist * step_d
+                self._exiting_overpack_xy[1] += dy / dist * step_d
+                self._exiting_overpack_t_op.Set(Gf.Vec3d(self._exiting_overpack_xy[0], self._exiting_overpack_xy[1], op_z))
+
+        if self._active_overpack_t_op is not None and self._supplying_overpack_xy is not None:
+            dx = float(load_xy[0]) - self._supplying_overpack_xy[0]
+            dy = float(load_xy[1]) - self._supplying_overpack_xy[1]
+            dist = math.hypot(dx, dy)
+            step_d = spd * float(dt)
+            if dist <= step_d + 1e-5:
+                self._active_overpack_t_op.Set(Gf.Vec3d(load_xy[0], load_xy[1], op_z))
+                self._supplying_overpack_xy = None
+            else:
+                self._supplying_overpack_xy[0] += dx / dist * step_d
+                self._supplying_overpack_xy[1] += dy / dist * step_d
+                self._active_overpack_t_op.Set(Gf.Vec3d(self._supplying_overpack_xy[0], self._supplying_overpack_xy[1], op_z))

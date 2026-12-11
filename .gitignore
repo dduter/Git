@@ -17,6 +17,12 @@ isaacsim/*/artifacts/*
 # 다운로드 가능한 대용량 NVIDIA 공식 에셋 캐시 및 런타임 익스포트 USD
 isaacsim/scene/assets/*/nvidia_*/
 isaacsim/scene/assets/nvidia_*/
+isaacsim/scene/assets/drum_overpack_band/generated_labels/
+isaacsim/scene/assets/drum_overpack_band/rep_output/
+isaacsim/scene/assets/drum_overpack_band/yolo_dataset/
+isaacsim/scene/assets/drum_overpack_band/runs_drum/
+isaacsim/scene/assets/drum_overpack_band/ground_truth.csv
+runs_drum/
 isaacsim/scene/facility/*.usd
 
 # Omniverse collect 결과

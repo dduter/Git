@@ -11,22 +11,22 @@
 
 ## 실행
 ```bash
-cd ~/isaacsim                                       # Isaac Sim 설치 폴더
-./python.sh "drum_assets 경로/run_drum_scene.py"     # 바닥·조명 + 드럼 10개(30% 찌그러짐) 자동 배치
+env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
+  ~/isaacsim/python.sh isaacsim/scene/assets/drum_overpack_band/run_drum_scene.py
 ```
 옵션: `--overpacks 2` 오버팩 수(기본 1), `--overpack-lid none|side|on` 오버팩 덮개(기본 side), `--count 12` 드럼 수, `--defect-ratio 0.25` 불량 비율, `--low-ratio 0.5` 저준위 비율, `--seed 3`,
 `--scene 팀씬.usd` 기존 씬에 추가, `--origin x y z` 첫 드럼 위치(m), `--save 결과.usd` 씬 저장, `--headless`
 
-이미 Isaac Sim을 켜 둔 경우: Window > Script Editor 에 `isaac_spawn_drums.py`(FOLDER 수정) 또는
+이미 Isaac Sim을 켜 둔 경우: Window > Script Editor 에 `isaac_spawn_drums.py`(기본 경로 `isaacsim/scene/assets/drum_overpack_band` 또는 환경변수 `TEAM_DRUM_DIR`) 또는
 `isaac_test_dent.py`(선택한 드럼 찌그러뜨리기/되돌리기)를 붙여 넣고 Run.
 
 ## 팀 코드에서 쓰기
 ```python
-import sys; sys.path.insert(0, "/경로/drum_assets")
+import sys; sys.path.insert(0, "isaacsim/scene/assets/drum_overpack_band")
 import omni.usd
 from drum_dent import spawn_drums, dent_drum, reset_drum, set_label, randomize_drum, get_defect
 stage = omni.usd.get_context().get_stage()
-truth = spawn_drums(stage, "/경로/drum_assets/assets_drums_packs.usd", count=10, defect_ratio=0.3, seed=0)
+truth = spawn_drums(stage, "isaacsim/scene/assets/drum_overpack_band/assets_drums_packs.usd", count=10, defect_ratio=0.3, seed=0)
 ```
 
 ## 에셋 구조 (`/Drum200L`, 단위 m, Z 위, 원점 = 바닥면 중심)
@@ -37,11 +37,31 @@ truth = spawn_drums(stage, "/경로/drum_assets/assets_drums_packs.usd", count=1
 | `Visual/Bottom` | 바닥 이음부(외경 585, 높이 21) + 바닥면 |
 | `Visual/Top` | 밴드 V 단면(최대 외경 615, z 856~884) + 덮개(가운데 판 25 mm 오목) |
 | `Visual/Lug` | 밴드 볼트 체결부. 각도는 배치할 때 랜덤 |
-| `Label` | 분류 라벨 240×160 mm, 중심 z 0.44 m, +X 방향 (보강 링 #1·#2 사이) |
+| `Label` | 분류 라벨 **180×120 mm**, 중심 z 0.44 m, +X 방향 (보강 링 #1·#2 사이). 중준위/저준위 글자 + **Code128 바코드** + **일련번호** |
 | `Collision/*` | 볼록 조각 6개: 몸체 r283.5, 윗부분 회전체, 바닥 원판 r292.5, 보강 링 원판 r291.5 ×3 (보이지 않음) |
 
 Variant `label`: `intermediate`(중준위) / `low`(저준위). 바꾸면 semantic class 라벨(`semantics:labels:class`)도
 `drum_intermediate` / `drum_low` 로 같이 바뀜 (Replicator에서 YOLO 정답 박스용).
+
+## 라벨과 일련번호
+- 일련번호: 숫자 10자리 (예: `2026000101`), 라벨에는 `2026-000101` 로 표시. 바코드(Code128)에 같은 번호가 들어 있음
+- `spawn_drums(..., serial_start=2026000001)` / `run_drum_scene.py --serial-start 2026000001`: 드럼마다 1씩 증가
+- 드럼마다 라벨 그림이 에셋 폴더의 `generated_labels/` 에 만들어져 그 드럼에만 붙음 (`apply_label` 함수)
+- 정답(`ground_truth.csv`)에 일련번호가 같이 저장됨 → DB 매칭 시험용으로 쓸 수 있음
+- 라벨 그림은 `label_tex.py` 가 만듦 (Isaac Sim 컴퓨터에 한글 글꼴이 없어도 동작)
+- 근거: 「중·저준위 방사성폐기물 인도규정」 제5조 (고유번호·분류 등 표시). 크기·배치는 공개 규격이 없어 프로젝트 가정
+
+### 바코드 읽기 시험 결과 (간이 렌더, 1920×1080, 초점거리 24 mm)
+| 카메라 거리 | 라벨 가로 | 바코드 인식 |
+|---|---|---|
+| 1.0 m | 약 300 px | 성공 |
+| 1.5 m | 약 180 px | 성공 |
+| 2.0 m | 약 130 px | 실패 |
+- 바코드 막대 한 칸이 화면에서 약 2 px 이상이어야 읽힘. 사진을 확대(업스케일)해도 해상도 부족은 해결되지 않음
+- 디코더: `pip install zxing-cpp` 추천 (`pyzbar` 도 가능, `sudo apt install libzbar0` 필요). 시험한 OpenCV 5.0의 내장 바코드 검출기는 이 바코드를 읽지 못했음
+
+## 320L 오버팩 스티커
+- 200L 라벨과 같은 180×120 mm, "재검출 필요" 글자, 몸통 +X 방향 중심 z 0.47 m (보강 링 #1·#2 사이). 몸통 강체의 일부라 떨어지지 않음
 
 ## 물리 (제원서 값)
 - 질량: 에셋 기본 240 kg, 배치할 때 **100~380 kg 균일 랜덤** (`randomize_drum`)

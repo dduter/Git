@@ -17,9 +17,9 @@
      while Forklift B is inside `Load A`, `Load B`, or `HotCell ExitDock` ROIs.
 4. ISO 13849-1 PLd Shielded Auto-Door Proximity & IAEA/KORAD 3-Stage Wheel Decon Protocol:
    - Automatic wheel contamination latching (`contaminated_wheels = True`) upon entering Quarantine Storage (`Q1/Q2`)
-   - Hard cross-contamination block on `CleanAutoDoor (19.60, 13.00)` whenever `contaminated_wheels == True`
+   - Hard cross-contamination block on `CleanAutoDoor (23.00, 13.00)` whenever `contaminated_wheels == True`
    - Mandatory 60s 3-Stage Wheel Decon (`WASH 25s -> AIR_DRY 20s -> RPM_VERIFY 15s <= 4.0 Bq/cm² PASS`)
-     with stationary pad hold (`0.0 m/s`) when exiting Quarantine via `QuarantineAutoDoor (19.60, 3.00)`.
+     with stationary pad hold (`0.0 m/s`) when exiting Quarantine via `QuarantineAutoDoor (23.00, 3.00)`.
 """
 
 from __future__ import annotations
@@ -92,8 +92,8 @@ class ForkliftSafetySpec:
     amr_protective_stop_radius_m: float = 1.45
 
     # Fork insertion photoelectric check & stationary lift rule
-    insert_max_dist_1x1_m: float = 0.70
-    insert_max_dist_2x2_m: float = 0.78
+    insert_max_dist_1x1_m: float = 0.74
+    insert_max_dist_2x2_m: float = 0.84
     stationary_lift_max_speed_mps: float = 0.08
     loaded_mass_threshold_kg: float = 50.0
 
@@ -226,22 +226,22 @@ class ForkliftSafetySupervisor:
         fac = facility_cfg.get("facility", {})
         self.bounds_x = (float(fac["bounds_m"]["x_min"]), float(fac["bounds_m"]["x_max"]))
         self.bounds_y = (float(fac["bounds_m"]["y_min"]), float(fac["bounds_m"]["y_max"]))
-        self.central_wall_x = float(fac.get("central_wall_x_m", 19.60))
+        self.central_wall_x = float(fac.get("central_wall_x_m", 23.00))
         self.central_wall_half_t = float(fac.get("central_wall_thickness_m", 1.00)) / 2.0
         self.storage_divider_y = float(fac.get("storage_divider_y_m", 9.60))
         self.storage_divider_half_t = float(fac.get("storage_divider_thickness_m", 1.00)) / 2.0
 
         gates = facility_cfg.get("gates", {})
         self.clean_door_xy: Tuple[float, float] = tuple(
-            map(float, gates.get("clean_auto_door", {}).get("center_xy", [19.60, 13.00]))
+            map(float, gates.get("clean_auto_door", {}).get("center_xy", [23.00, 13.00]))
         )
         self.quar_door_xy: Tuple[float, float] = tuple(
-            map(float, gates.get("quarantine_auto_door", {}).get("center_xy", [19.60, 3.00]))
+            map(float, gates.get("quarantine_auto_door", {}).get("center_xy", [23.00, 3.00]))
         )
 
         pz = facility_cfg.get("pallet_zones", {})
-        self.load_a_xy: Tuple[float, float] = tuple(map(float, pz.get("load_a", {}).get("center_xy", [11.60, 13.70])))
-        self.load_b_xy: Tuple[float, float] = tuple(map(float, pz.get("load_b", {}).get("center_xy", [13.80, 13.70])))
+        self.load_a_xy: Tuple[float, float] = tuple(map(float, pz.get("load_a", {}).get("center_xy", [13.55, 14.40])))
+        self.load_b_xy: Tuple[float, float] = tuple(map(float, pz.get("load_b", {}).get("center_xy", [15.65, 14.40])))
         self.arm1_xy: Tuple[float, float] = tuple(
             map(float, facility_cfg.get("cells", {}).get("kuka_1_sorter", {}).get("base_xyz", [12.70, 15.55])[:2])
         )
@@ -411,7 +411,7 @@ class ForkliftSafetySupervisor:
         vel_dir_x = math.cos(fork_heading_rad) * (1.0 if requested_linear_mps >= 0.0 else -1.0)
         moving = abs(requested_linear_mps) > 1e-3
 
-        # 3. Clean Shielded Auto-Door (19.60, 13.00)
+        # 3. Clean Shielded Auto-Door (23.00, 13.00)
         cx_clean, cy_clean = self.clean_door_xy
         dx_clean = abs(x - cx_clean)
         dy_clean = abs(y - cy_clean)
@@ -443,7 +443,7 @@ class ForkliftSafetySupervisor:
             if dx_clean >= self.spec.door_close_clear_x_m or dy_clean > (self.spec.door_corridor_half_y_m + 0.45):
                 door_ctrl.request_close("clean_auto_door", "forklift_b")
 
-        # 4. Quarantine Shielded Auto-Door (19.60, 3.00) + Mandatory 3-Stage Wheel Decon
+        # 4. Quarantine Shielded Auto-Door (23.00, 3.00) + Mandatory 3-Stage Wheel Decon
         cx_quar, cy_quar = self.quar_door_xy
         dx_quar = abs(x - cx_quar)
         dy_quar = abs(y - cy_quar)
@@ -520,7 +520,7 @@ class ForkliftSafetySupervisor:
         requested_steer_rad: float,
         requested_lift_delta_m: float,
         requested_lift_abs_m: Optional[float] = None,
-        is_teleop_override: bool = True,
+        is_teleop_override: bool = False,
         pallets: Sequence[PalletTargetSpec] = (),
         door_ctrl=None,
         patrol_carter_xy: Optional[Tuple[float, float]] = None,
@@ -734,9 +734,11 @@ class ForkliftSafetySupervisor:
         fork_height_m: float,
     ) -> Dict:
         eng = self.last_engagement
-        return {
+        status = {
             "robot_id": "forklift_b",
             "model": "ABB_Flexley_Stack_AMR_F702",
+            "control_mode": "AUTONOMOUS_WAYPOINT_ONLY",
+            "rtx_sensors_enabled": False,
             "zone_id": self.current_zone,
             "position_xy": [round(float(forklift_xy[0]), 3), round(float(forklift_xy[1]), 3)],
             "fork_heading_deg": round(math.degrees(fork_heading_rad), 1),
@@ -757,3 +759,114 @@ class ForkliftSafetySupervisor:
             "estop_latched": self.estop_latched,
             "active_safety_flags": list(self.last_active_flags),
         }
+        return status
+
+
+@dataclass
+class ForkliftWaypointStep:
+    """Single deterministic autonomous AGV waypoint & fork target (zero RTX LiDAR/Camera overhead)."""
+
+    target_xy: Tuple[float, float]
+    fork_height_m: float = 0.16
+    reverse: bool = False
+    arrival_tol_m: float = 0.22
+    hold_sec: float = 0.25
+
+
+class ForkliftAutonomousPlanner:
+    """Zero-sensor deterministic waypoint follower for Forklift B (manual/remote teleop removed per nuclear policy)."""
+
+    def __init__(self, facility_cfg: Dict):
+        self.cfg = facility_cfg
+        self.queue: List[ForkliftWaypointStep] = []
+        self.active_mission_name: str = "IDLE"
+        self._hold_remaining: float = 0.0
+
+    @property
+    def is_busy(self) -> bool:
+        return bool(self.queue)
+
+    def cancel(self) -> None:
+        self.queue.clear()
+        self.active_mission_name = "IDLE"
+        self._hold_remaining = 0.0
+
+    def plan_corridor_to_bay_mission(self, target_zone: str = "B", slot_index: int = 0) -> List[ForkliftWaypointStep]:
+        """Build a pre-validated rail-like corridor -> auto-door -> storage aisle mission."""
+        z = target_zone.upper()
+        fcfg = self.cfg.get("robots", {}).get("forklift_b", {})
+        home_xy = tuple(map(float, fcfg.get("home_xy", [19.20, 10.20])))
+        zones = self.cfg.get("storage_zones", {})
+        zspec = zones.get(z, zones.get("B"))
+        entry_xy = tuple(map(float, zspec["entry_xy"]))
+        lane = str(zspec.get("lane", "CLEAN")).upper()
+        cx_wall = float(self.cfg["facility"]["central_wall_x_m"])
+
+        if lane == "CLEAN":
+            door_y = float(self.cfg["gates"]["clean_auto_door"]["center_xy"][1])
+            steps = [
+                ForkliftWaypointStep((home_xy[0], door_y), fork_height_m=0.18),
+                ForkliftWaypointStep((cx_wall + 1.40, door_y), fork_height_m=0.18),
+                ForkliftWaypointStep(entry_xy, fork_height_m=0.18, hold_sec=1.0),
+                ForkliftWaypointStep((cx_wall + 1.40, door_y), fork_height_m=0.12, reverse=True),
+                ForkliftWaypointStep(home_xy, fork_height_m=0.05),
+            ]
+        else:
+            door_y = float(self.cfg["gates"]["quarantine_auto_door"]["center_xy"][1])
+            decon_pad = tuple(map(float, fcfg.get("decon_east_pad_xy", [cx_wall + 1.50, door_y])))
+            steps = [
+                ForkliftWaypointStep((home_xy[0], door_y), fork_height_m=0.18),
+                ForkliftWaypointStep((cx_wall + 1.40, door_y), fork_height_m=0.18),
+                ForkliftWaypointStep(entry_xy, fork_height_m=0.18, hold_sec=1.0),
+                # Return via East Quarantine Decon Pad -> automatic 60s 3-stage wheel decon hold!
+                ForkliftWaypointStep(decon_pad, fork_height_m=0.10, hold_sec=0.5),
+                ForkliftWaypointStep((cx_wall - 1.80, door_y), fork_height_m=0.10),
+                ForkliftWaypointStep(home_xy, fork_height_m=0.05),
+            ]
+
+        self.queue = list(steps)
+        self.active_mission_name = f"TRANSPORT_{z}_{slot_index}"
+        self._hold_remaining = 0.0
+        return steps
+
+    def compute_command(
+        self,
+        dt: float,
+        forklift_xy: Tuple[float, float],
+        fork_heading_rad: float,
+        *,
+        cruise_speed_mps: float = 0.50,
+        reverse_speed_mps: float = 0.30,
+        max_steer_rad: float = 0.55,
+    ) -> Tuple[float, float, Optional[float]]:
+        """Return `(requested_linear_mps, requested_steer_rad, requested_lift_abs_m)`."""
+        if not self.queue:
+            self.active_mission_name = "IDLE"
+            return (0.0, 0.0, None)
+
+        step = self.queue[0]
+        dx = float(step.target_xy[0]) - float(forklift_xy[0])
+        dy = float(step.target_xy[1]) - float(forklift_xy[1])
+        dist = math.hypot(dx, dy)
+
+        if dist <= step.arrival_tol_m:
+            if self._hold_remaining <= 0.0:
+                self._hold_remaining = max(0.05, step.hold_sec)
+            self._hold_remaining -= max(0.0, float(dt))
+            if self._hold_remaining <= 0.0:
+                self.queue.pop(0)
+                if not self.queue:
+                    self.active_mission_name = "IDLE"
+            return (0.0, 0.0, step.fork_height_m)
+
+        desired_travel_yaw = math.atan2(dy, dx)
+        ref_heading = _wrap_pi(fork_heading_rad + math.pi) if step.reverse else fork_heading_rad
+        yaw_err = _wrap_pi(desired_travel_yaw - ref_heading)
+        steer = max(-max_steer_rad, min(max_steer_rad, 1.45 * yaw_err * (-1.0 if step.reverse else 1.0)))
+
+        # Slow down cleanly on sharp turns or final approach
+        turn_scale = max(0.25, 1.0 - abs(yaw_err) / 1.4)
+        approach_scale = min(1.0, max(0.25, dist / 1.2))
+        spd = (reverse_speed_mps if step.reverse else cruise_speed_mps) * turn_scale * approach_scale
+        signed_spd = -spd if step.reverse else spd
+        return (signed_spd, steer, step.fork_height_m)

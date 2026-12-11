@@ -197,8 +197,54 @@ def find_drum_root(stage, path):
 
 
 def set_label(stage, drum_path, label):
-    """라벨 바꾸기: "intermediate"(중준위) / "low"(저준위)"""
+    """라벨 종류만 바꾸기: "intermediate"(중준위) / "low"(저준위). 일련번호는 에셋 기본값(2026-000000)"""
     stage.GetPrimAtPath(drum_path).GetVariantSets().GetVariantSet("label").SetVariantSelection(label)
+
+
+SERIAL_ATTR = "drum:serial"
+
+
+def _asset_dir(prim):
+    """이 드럼이 불러온 assets_drums_packs.usd 가 있는 폴더"""
+    import os
+    for spec in prim.GetPrimStack():
+        ident = spec.layer.realPath or spec.layer.identifier
+        if ident.endswith("assets_drums_packs.usd"):
+            return os.path.dirname(ident)
+    return None
+
+
+def apply_label(stage, drum_path, label, serial):
+    """
+    라벨 종류 + 드럼 고유 일련번호(숫자 10자리) 적용.
+    일련번호와 같은 번호를 담은 Code128 바코드가 들어간 라벨 그림을 만들어 이 드럼에만 붙임.
+    그림은 에셋 폴더의 generated_labels/ 에 저장됨 (같은 번호면 다시 만들지 않음).
+    """
+    import os
+    import sys
+    prim = stage.GetPrimAtPath(drum_path)
+    set_label(stage, drum_path, label)
+    adir = _asset_dir(prim)
+    if adir is None:
+        raise ValueError(f"{drum_path}: assets_drums_packs.usd 를 불러온 드럼이 아님")
+    if adir not in sys.path:
+        sys.path.insert(0, adir)
+    import label_tex
+    out_dir = os.path.join(adir, "generated_labels")
+    os.makedirs(out_dir, exist_ok=True)
+    serial = str(serial).zfill(label_tex.SERIAL_DIGITS)
+    png = os.path.join(out_dir, f"label_{label}_{serial}.png")
+    if not os.path.exists(png):
+        label_tex.compose_label(label, serial, os.path.join(adir, "textures")).save(png)
+    tex = stage.GetPrimAtPath(f"{drum_path}/Looks/Label_{label}/AlbedoTex")
+    tex.GetAttribute("inputs:file").Set(Sdf.AssetPath(png))
+    prim.CreateAttribute(SERIAL_ATTR, Sdf.ValueTypeNames.String, custom=True).Set(serial)
+    return serial
+
+
+def get_serial(stage, drum_path):
+    attr = stage.GetPrimAtPath(drum_path).GetAttribute(SERIAL_ATTR)
+    return attr.Get() if attr and attr.HasValue() else None
 
 
 def randomize_drum(stage, drum_path, rng=None):
@@ -215,7 +261,7 @@ def randomize_drum(stage, drum_path, rng=None):
 
 
 def spawn_drums(stage, asset_path, parent="/World/Drums", count=10, defect_ratio=0.3,
-                low_ratio=0.5, cols=5, spacing=0.9, origin=(0.0, 0.0, 0.0), seed=0):
+                low_ratio=0.5, cols=5, spacing=0.9, origin=(0.0, 0.0, 0.0), seed=0, serial_start=2026000001):
     """
     드럼 여러 개를 격자로 배치하고, 일부는 저준위 라벨로, 일부는 찌그러뜨림.
       defect_ratio : 찌그러진 드럼 비율 (0.3 = 30%)
@@ -246,7 +292,7 @@ def spawn_drums(stage, asset_path, parent="/World/Drums", count=10, defect_ratio
         prim.GetAttribute("xformOp:translate").Set(Gf.Vec3d(x, y, origin[2] + 0.002))   # 바닥에 파묻히지 않게 2mm 띄움
         mass, lug = randomize_drum(stage, path, rng)
         label = "low" if i in low_ids else "intermediate"
-        set_label(stage, path, label)
+        serial = apply_label(stage, path, label, serial_start + i)       # 드럼마다 다른 일련번호·바코드
         if i in defect_ids:
             dseed = rng.randrange(1_000_000)
             dent_drum(stage, path, seed=dseed)
@@ -255,7 +301,7 @@ def spawn_drums(stage, asset_path, parent="/World/Drums", count=10, defect_ratio
             dseed = -1
             _record(prim, "none", -1)
             defect = "none"
-        truth.append(dict(path=path, label=label, defect=defect, dent_seed=dseed, x=x, y=y,
+        truth.append(dict(path=path, serial=serial, label=label, defect=defect, dent_seed=dseed, x=x, y=y,
                           mass_kg=round(mass, 1), lug_deg=round(lug, 1)))
     return truth
 

@@ -55,11 +55,13 @@ DRUM_SRGB = (209, 174, 67)       # #D1AE43 (실물 사진 중앙값)
 METALLIC_BASE, ROUGH_BASE = 0.2, 0.5
 
 # 라벨 (제원서: 위치·크기 미정 → 보강 링 #1과 #2 사이 빈 구간 303~574 mm에 배치)
-LABEL_W, LABEL_H = 0.24, 0.16
+LABEL_W, LABEL_H = 0.18, 0.12      # 180 x 120 mm (이전 240 x 160 에서 축소)
 LABEL_CENTER_Z = 0.44
 LABEL_FACE_DEG = 0.0             # +X 방향
 LABEL_TEXT = {"intermediate": "중준위", "low": "저준위"}
-LABEL_ID = {"intermediate": "KR-ILW-2026-0001", "low": "KR-LLW-2026-0001"}
+DEFAULT_SERIAL = 2026000000         # 에셋 기본 라벨의 일련번호 (배치할 때 드럼마다 새 번호로 바뀜)
+OP_STICKER_TEXT = "재검출 필요"      # 320L 오버팩 스티커 (200L 라벨과 같은 크기)
+OP_LABEL_CENTER_Z = 0.47            # 오버팩 보강 링 #1(309)과 #2(639) 사이
 LABEL_CLASS = {"intermediate": "drum_intermediate", "low": "drum_low"}
 LABEL_HEADER = "방사성폐기물"
 FONT_PATHS = [("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 1),
@@ -201,29 +203,22 @@ def draw_trefoil(d, cx, cy, r, color):
 
 
 def make_label_textures(rng_np):
+    """라벨 바탕·숫자 그림 + 기본 라벨 + 오버팩 '재검출 필요' 스티커 (label_tex.py 사용)"""
+    import sys
+    sys.path.insert(0, HERE)
+    import label_tex
     path, idx = find_font()
     if path is None:
-        if all(os.path.exists(os.path.join(TEX_DIR, f"label_{k}_albedo.png")) for k in LABEL_TEXT):
-            print("⚠ 한글 글꼴이 없어서 기존 라벨 그림을 그대로 씀 (설치: sudo apt install fonts-noto-cjk)")
-            return
-        raise SystemExit("한글 글꼴이 없음 → sudo apt install fonts-noto-cjk")
-    W, H = LABEL_TEX_W, LABEL_TEX_H
-    for key, text in LABEL_TEXT.items():
-        paper = 0.93 + 0.05 * noise(H, W, rng_np, (40, 6), (0.7, 0.3))
-        img = Image.fromarray((np.stack([paper] * 3, -1) * 255).astype(np.uint8), "RGB")
-        d = ImageDraw.Draw(img)
-        black = (20, 20, 20)
-        m = int(0.04 * H)
-        d.rectangle([m, m, W - m, H - m], outline=black, width=int(0.012 * H))
-        draw_trefoil(d, int(0.13 * W), int(0.17 * H), int(0.09 * H), black)
-        f_head = fit_font(d, LABEL_HEADER, path, idx, 0.62 * W, 0.13 * H)
-        d.text((int(0.56 * W), int(0.17 * H)), LABEL_HEADER, font=f_head, fill=black, anchor="mm")
-        d.line([m, int(0.30 * H), W - m, int(0.30 * H)], fill=black, width=int(0.008 * H))
-        f_main = fit_font(d, text, path, idx, 0.84 * W, 0.42 * H)
-        d.text((W // 2, int(0.56 * H)), text, font=f_main, fill=black, anchor="mm")
-        f_id = fit_font(d, LABEL_ID[key], path, idx, 0.80 * W, 0.10 * H)
-        d.text((W // 2, int(0.86 * H)), LABEL_ID[key], font=f_id, fill=black, anchor="mm")
-        img.save(os.path.join(TEX_DIR, f"label_{key}_albedo.png"))
+        need = ["label_base_intermediate.png", "label_base_low.png", "label_digits.png", "op320_sticker_albedo.png"]
+        if all(os.path.exists(os.path.join(TEX_DIR, n)) for n in need):
+            print("⚠ 한글 글꼴이 없어서 기존 라벨 바탕 그림을 그대로 씀 (설치: sudo apt install fonts-noto-cjk)")
+        else:
+            raise SystemExit("한글 글꼴이 없음 → sudo apt install fonts-noto-cjk")
+    else:
+        label_tex.make_bases(TEX_DIR, path, idx)
+        label_tex.make_text_sticker(os.path.join(TEX_DIR, "op320_sticker_albedo.png"), [(OP_STICKER_TEXT, 0.95)], path, idx)
+    for k in LABEL_TEXT:
+        label_tex.compose_label(k, DEFAULT_SERIAL, TEX_DIR).save(os.path.join(TEX_DIR, f"label_{k}_albedo.png"))
 
 
 def make_textures():
@@ -336,17 +331,19 @@ def ring_profile(zc):
     return pts
 
 
-def label_patch():
+def label_patch(radius=None, center_z=None):
     mb = MeshBuilder()
-    rr = R_BODY + 0.0008
-    half = (LABEL_W / 2) / R_BODY
+    radius = radius or R_BODY
+    center_z = LABEL_CENTER_Z if center_z is None else center_z
+    rr = radius + 0.0008
+    half = (LABEL_W / 2) / radius
     th0 = math.radians(LABEL_FACE_DEG) - half
     cols, rows = 32, 16
     g = []
     for i in range(cols + 1):
         t = th0 + 2 * half * i / cols
         c, s = math.cos(t), math.sin(t)
-        g.append([mb._v((rr * c, rr * s, LABEL_CENTER_Z - LABEL_H / 2 + LABEL_H * j / rows), (c, s, 0),
+        g.append([mb._v((rr * c, rr * s, center_z - LABEL_H / 2 + LABEL_H * j / rows), (c, s, 0),
                         (i / cols, j / rows), False) for j in range(rows + 1)])
     for i in range(cols):
         for j in range(rows):
@@ -597,6 +594,10 @@ def build_overpack(stage, root_path="/Overpack320L"):
     shell.disc(OP_R_CHIME - 0.004, 0.0, up=False, uv_r=OP_R_BODY)                            # 바닥면
     shell_mesh = shell.define(stage, root_path + "/Body/Visual/Shell")
     UsdShade.MaterialBindingAPI(shell_mesh.GetPrim()).Bind(m_body)
+    # '재검출 필요' 스티커 (몸통 강체의 일부 → 떨어지지 않음)
+    m_sticker = pbr_material(stage, looks + "/Sticker", "op320_sticker", maps=False)
+    st_mesh = label_patch(OP_R_BODY, OP_LABEL_CENTER_Z).define(stage, root_path + "/Body/Visual/Sticker")
+    UsdShade.MaterialBindingAPI(st_mesh.GetPrim()).Bind(m_sticker)
 
     UsdGeom.Xform.Define(stage, root_path + "/Body/Collision")
     convex_revolve(stage, root_path + "/Body/Collision/Floor", [(OP_R_CHIME, 0.0), (OP_R_CHIME, OP_FLOOR_Z)])

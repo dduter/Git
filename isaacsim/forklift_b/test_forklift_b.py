@@ -31,6 +31,7 @@ from facility.auto_door_controller import AutoDoorController  # noqa: E402
 from facility.facility_builder import build_facility_scene  # noqa: E402
 from facility.layout_spec import load_facility_config  # noqa: E402
 from forklift_b import (  # noqa: E402
+    ForkliftAutonomousPlanner,
     ForkliftSafetySpec,
     ForkliftSafetySupervisor,
     PalletTargetSpec,
@@ -269,14 +270,14 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     door_ctrl = AutoDoorController(cfg, decon_time_scale=15.0)  # 60s spec -> 4.0s demo dwell
     sup = ForkliftSafetySupervisor(cfg)
 
-    # 1. ISO 10218-2 Workcell Handoff Lock at Load A (11.60, 13.70) & ExitDock (12.90, 4.80)
+    # 1. ISO 10218-2 Workcell Handoff Lock at Load A (13.55, 14.40) & ExitDock (15.95, 5.20)
     sup.step_safety(
         dt=0.1,
-        forklift_xy=(12.20, 13.70),
+        forklift_xy=(14.10, 14.40),
         fork_heading_rad=math.pi,
         measured_speed_mps=0.0,
         current_fork_height_m=0.0,
-        lift_link_xy=(11.75, 13.70),
+        lift_link_xy=(13.70, 14.40),
         lift_joint_upper_m=4.0,
         requested_linear_mps=0.0,
         requested_steer_rad=0.0,
@@ -286,14 +287,14 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     assert sup.handoff_interlock_arm1 is True
     assert sup.handoff_interlock_arm2 is False
 
-    # 2. Clean Forklift B approaches CleanAutoDoor (19.60, 13.00) -> opens automatically
+    # 2. Clean Forklift B approaches CleanAutoDoor (23.00, 13.00) -> opens automatically
     sup.step_safety(
         dt=0.1,
-        forklift_xy=(17.20, 13.00),
+        forklift_xy=(20.60, 13.00),
         fork_heading_rad=0.0,
         measured_speed_mps=0.20,
         current_fork_height_m=0.18,
-        lift_link_xy=(17.60, 13.00),
+        lift_link_xy=(21.00, 13.00),
         lift_joint_upper_m=4.0,
         requested_linear_mps=0.40,
         requested_steer_rad=0.0,
@@ -303,14 +304,14 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     door_ctrl.step(2.5)
     assert door_ctrl.doors["clean_auto_door"].is_open
 
-    # Clears past X=24.0 -> CleanAutoDoor auto-closes
+    # Clears past X=27.5 -> CleanAutoDoor auto-closes
     sup.step_safety(
         dt=0.1,
-        forklift_xy=(24.00, 13.00),
+        forklift_xy=(27.50, 13.00),
         fork_heading_rad=0.0,
         measured_speed_mps=0.30,
         current_fork_height_m=0.18,
-        lift_link_xy=(24.40, 13.00),
+        lift_link_xy=(27.90, 13.00),
         lift_joint_upper_m=4.0,
         requested_linear_mps=0.30,
         requested_steer_rad=0.0,
@@ -320,14 +321,14 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     door_ctrl.step(2.5)
     assert door_ctrl.doors["clean_auto_door"].is_closed
 
-    # 3. Forklift B enters Quarantine Storage Q1 (23.22, 2.50) -> wheels latched CONTAMINATED!
+    # 3. Forklift B enters Quarantine Storage Q1 (25.72, 2.50) -> wheels latched CONTAMINATED!
     sup.step_safety(
         dt=0.1,
-        forklift_xy=(23.22, 2.50),
+        forklift_xy=(25.72, 2.50),
         fork_heading_rad=0.0,
         measured_speed_mps=0.20,
         current_fork_height_m=0.15,
-        lift_link_xy=(23.60, 2.50),
+        lift_link_xy=(26.10, 2.50),
         lift_joint_upper_m=4.0,
         requested_linear_mps=0.0,
         requested_steer_rad=0.0,
@@ -336,14 +337,14 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     )
     assert sup.contaminated_wheels is True
 
-    # 4. Attempting to exit via CleanAutoDoor (21.30, 13.00) while contaminated -> HARD BLOCKED!
+    # 4. Attempting to exit via CleanAutoDoor (24.70, 13.00) while contaminated -> HARD BLOCKED!
     cmd_blocked = sup.step_safety(
         dt=0.1,
-        forklift_xy=(21.30, 13.00),
+        forklift_xy=(24.70, 13.00),
         fork_heading_rad=math.pi,  # Driving West toward CleanAutoDoor
         measured_speed_mps=0.20,
         current_fork_height_m=0.15,
-        lift_link_xy=(20.90, 13.00),
+        lift_link_xy=(24.30, 13.00),
         lift_joint_upper_m=4.0,
         requested_linear_mps=0.40,
         requested_steer_rad=0.0,
@@ -354,15 +355,15 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     assert cmd_blocked.protective_stop is True
     assert "CONTAMINATED_CLEAN_DOOR_BLOCKED" in cmd_blocked.active_safety_flags
 
-    # 5. Proper exit via QuarantineAutoDoor East Decon Pad (21.10, 3.00):
+    # 5. Proper exit via QuarantineAutoDoor East Decon Pad (24.50, 3.00):
     #    Triggers 3-Stage Wheel Decon (WASH -> AIR_DRY -> RPM_VERIFY -> PASS) and holds vehicle stationary!
     cmd_decon = sup.step_safety(
         dt=0.1,
-        forklift_xy=(21.10, 3.00),
+        forklift_xy=(24.50, 3.00),
         fork_heading_rad=math.pi,
         measured_speed_mps=0.0,
         current_fork_height_m=0.15,
-        lift_link_xy=(20.70, 3.00),
+        lift_link_xy=(24.10, 3.00),
         lift_joint_upper_m=4.0,
         requested_linear_mps=0.40,
         requested_steer_rad=0.0,
@@ -379,14 +380,14 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
         door_ctrl.step(0.5)
     assert q_door.is_open and q_door.decon_completed_pass is True
 
-    # Now drive West out of Quarantine into West Corridor (18.00, 3.00) -> wheel contamination CLEARED!
+    # Now drive West out of Quarantine into West Corridor (21.20, 3.00) -> wheel contamination CLEARED!
     cmd_cleared = sup.step_safety(
         dt=0.1,
-        forklift_xy=(18.00, 3.00),
+        forklift_xy=(21.20, 3.00),
         fork_heading_rad=math.pi,
         measured_speed_mps=0.25,
         current_fork_height_m=0.15,
-        lift_link_xy=(17.60, 3.00),
+        lift_link_xy=(20.80, 3.00),
         lift_joint_upper_m=4.0,
         requested_linear_mps=0.40,
         requested_steer_rad=0.0,
@@ -581,10 +582,34 @@ def test_4way_dynamic_pallet_usd_and_no_forklift_placeholder_overlap(monkeypatch
     build_facility_scene(stage, include_teammate_robots=True, spawn_forklift_placeholder=False)
     assert "/World/Facility/TeammateRobots/ForkliftMockup" not in stage.prims
 
-    deck_z = build_4way_dynamic_pallet_usd(stage, "/World/Robots/ForkliftPallets/LoadA", (11.60, 13.70), size_xy_m=1.30)
+    deck_z = build_4way_dynamic_pallet_usd(stage, "/World/Robots/ForkliftPallets/LoadA", (13.55, 14.40), size_xy_m=1.36)
     assert deck_z == pytest.approx(0.31, abs=1e-6)
     assert "/World/Robots/ForkliftPallets/LoadA/deck" in stage.prims
+    for idx in range(7):
+        assert f"/World/Robots/ForkliftPallets/LoadA/top_slat_{idx}" in stage.prims
     for idx in range(4):
         assert f"/World/Robots/ForkliftPallets/LoadA/corner_block_{idx}" in stage.prims
+    for side in ("sw", "nw", "se", "ne"):
+        assert f"/World/Robots/ForkliftPallets/LoadA/corner_chock_{side}" in stage.prims
+    # Old inner perimeter retention lips that overlapped 200L drum chimes MUST NOT exist
     for side in ("north", "south", "east", "west"):
-        assert f"/World/Robots/ForkliftPallets/LoadA/lip_{side}" in stage.prims
+        assert f"/World/Robots/ForkliftPallets/LoadA/lip_{side}" not in stage.prims
+
+
+def test_autonomous_zero_sensor_forklift_planner_and_no_manual_teleop():
+    # Per nuclear waste transport policy, manual/remote teleop is strictly prohibited on heavy drum carriers
+    assert not (Path(__file__).resolve().parent / "forklift_teleop.py").exists()
+
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    assert not planner.is_busy
+
+    steps_clean = planner.plan_corridor_to_bay_mission("B", 0)
+    assert len(steps_clean) >= 5 and planner.is_busy
+    lin, steer, lift_abs = planner.compute_command(0.1, (19.20, 10.20), math.pi / 2.0)
+    assert lin > 0.0 and abs(steer) <= 0.55 and lift_abs == pytest.approx(0.18)
+
+    steps_quar = planner.plan_corridor_to_bay_mission("Q1", 0)
+    assert any(abs(s.target_xy[0] - 24.50) < 0.01 and abs(s.target_xy[1] - 3.00) < 0.01 for s in steps_quar)
+    planner.cancel()
+    assert not planner.is_busy

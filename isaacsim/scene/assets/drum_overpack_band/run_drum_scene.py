@@ -31,6 +31,7 @@ def parse_args():
     p.add_argument("--spacing", type=float, default=0.9, help="드럼 간격 (m)")
     p.add_argument("--origin", type=float, nargs=3, default=[0.0, 0.0, 0.0], help="첫 드럼 위치 x y z (m)")
     p.add_argument("--seed", type=int, default=0, help="같은 숫자면 같은 배치·같은 불량")
+    p.add_argument("--serial-start", type=int, default=2026000001, help="첫 드럼 일련번호 (숫자 10자리, 드럼마다 1씩 증가)")
     p.add_argument("--overpacks", type=int, default=1, help="320L 오버팩 개수 (0이면 안 놓음)")
     p.add_argument("--overpack-lid", default="side", choices=["none", "side", "on"],
                    help="오버팩 덮개: none(없음) / side(옆 바닥에 뒤집어 둠) / on(닫힘)")
@@ -75,13 +76,16 @@ def build(stage, args, new_stage):
     truth = drum_dent.spawn_drums(
         stage, ASSET, parent="/World/Drums", count=args.count,
         defect_ratio=args.defect_ratio, low_ratio=args.low_ratio,
-        cols=args.cols, spacing=args.spacing, origin=tuple(args.origin), seed=args.seed)
+        cols=args.cols, spacing=args.spacing, origin=tuple(args.origin), seed=args.seed,
+        serial_start=getattr(args, "serial_start", 2026000001))
     if getattr(args, "overpacks", 0) > 0:
         ox = args.origin[0] - 1.3                       # 드럼 줄의 왼쪽(-X)에 한 줄로
         drum_dent.spawn_overpacks(stage, ASSET, count=args.overpacks, lid=getattr(args, "overpack_lid", "side"),
                                   origin=(ox, args.origin[1], args.origin[2]))
         print(f"[drum_scene] 320L 오버팩 {args.overpacks}개 배치 (덮개: {getattr(args, 'overpack_lid', 'side')})")
-    csv_path = os.path.join(HERE, "ground_truth.csv")
+    artifacts_dir = os.path.normpath(os.path.join(HERE, "..", "..", "artifacts"))
+    os.makedirs(artifacts_dir, exist_ok=True)
+    csv_path = os.path.join(artifacts_dir, "ground_truth.csv")
     drum_dent.save_truth_csv(truth, csv_path)
     n_bad = sum(t["defect"] == "dented" for t in truth)
     print(f"[drum_scene] 드럼 {len(truth)}개 배치 (정상 {len(truth) - n_bad} / 찌그러짐 {n_bad}) → 정답: {csv_path}")

@@ -50,13 +50,13 @@ def test_latching_estop_and_facility_interlock(configs):
 
 def test_workcell_keepout_zone_on_36x20m_facility(configs):
     zones, specs = configs
-    mon = PatrolSafetyMonitor(zones, specs)  # auto-computes central_wall_x (19.60) + 1.00/2 = 20.10m
+    mon = PatrolSafetyMonitor(zones, specs)  # auto-computes central_wall_x (23.00) + 1.00/2 = 23.50m
 
-    assert mon.keepout_x_max_m == pytest.approx(20.10)
-    assert mon.check_position_keepout(23.22, 12.35) is None
+    assert mon.keepout_x_max_m == pytest.approx(23.50)
+    assert mon.check_position_keepout(25.72, 12.35) is None
     assert mon.in_keepout is False
 
-    ev = mon.check_position_keepout(19.40, 12.35)
+    ev = mon.check_position_keepout(22.80, 12.35)
     assert ev is not None
     assert ev.event_type == "KEEPOUT_VIOLATION"
     assert ev.requires_stop is True
@@ -159,17 +159,38 @@ def test_zone_based_dynamic_speed_limit_36x20m(configs):
     zones, specs = configs
     mon = PatrolSafetyMonitor(zones, specs, corner_speed_mps=0.45, cruise_speed_mps=1.10)
 
-    # Open straight East Clean Lane middle (26.0, 12.35) -> cruise speed 1.10 m/s
-    assert mon.compute_zone_speed_limit(26.0, 12.35, in_transition=False) == pytest.approx(1.10)
+    # Open straight East Clean Lane middle (28.0, 12.35) -> cruise speed 1.10 m/s
+    assert mon.compute_zone_speed_limit(28.0, 12.35, in_transition=False) == pytest.approx(1.10)
     # Near Patrol Airlock (x >= 32.60) -> 0.45 m/s
     assert mon.compute_zone_speed_limit(33.0, 12.35, in_transition=False) == pytest.approx(0.45)
-    # Near Central Shielding Auto-Door (x <= 21.10) -> 0.45 m/s
-    assert mon.compute_zone_speed_limit(20.5, 12.35, in_transition=False) == pytest.approx(0.45)
+    # Near Central Shielding Auto-Door (x <= 24.50) -> 0.45 m/s
+    assert mon.compute_zone_speed_limit(23.9, 12.35, in_transition=False) == pytest.approx(0.45)
     # Deviation into Bay Entry (|y - 12.35| >= 0.6) -> 0.45 m/s
-    assert mon.compute_zone_speed_limit(26.0, 13.10, in_transition=False) == pytest.approx(0.45)
+    assert mon.compute_zone_speed_limit(28.0, 13.10, in_transition=False) == pytest.approx(0.45)
     # Elevated ambient dose (>= 1.0 mSv/h) even in straight aisle -> 0.45 m/s
     mon.update_dose(1.2, now_sec=10.0)
-    assert mon.compute_zone_speed_limit(26.0, 12.35, in_transition=False) == pytest.approx(0.45)
+    assert mon.compute_zone_speed_limit(28.0, 12.35, in_transition=False) == pytest.approx(0.45)
+
+
+def test_mcr_emergency_remote_teleop_override_clamps_and_keepout(configs):
+    zones, specs = configs
+    mon = PatrolSafetyMonitor(zones, specs)
+
+    # Disabled override -> zero velocity
+    assert mon.clamp_remote_teleop_cmd(0.8, 0.5, (28.0, 12.35), manual_override_enabled=False) == (0.0, 0.0)
+
+    # Enabled override in safe East lane -> clamped to <= 0.45 m/s and <= 0.80 rad/s
+    lin, ang = mon.clamp_remote_teleop_cmd(1.20, -1.50, (28.0, 12.35), manual_override_enabled=True)
+    assert lin == pytest.approx(0.45)
+    assert ang == pytest.approx(-0.80)
+
+    # Near Central Shielding Wall keepout (23.50 + 0.45 = 23.95m): westward reverse blocked, eastward escape allowed
+    assert mon.clamp_remote_teleop_cmd(-0.30, 0.0, (23.80, 12.35), manual_override_enabled=True) == (0.0, 0.0)
+    assert mon.clamp_remote_teleop_cmd(0.30, 0.0, (23.80, 12.35), manual_override_enabled=True)[0] == pytest.approx(0.30)
+
+    # E-Stop overrides even MCR manual teleop
+    mon.trigger_estop("MCR_BUTTON")
+    assert mon.clamp_remote_teleop_cmd(0.30, 0.20, (28.0, 12.35), manual_override_enabled=True) == (0.0, 0.0)
 
 
 def test_low_battery_rtb_and_audit_logger(configs, tmp_path):

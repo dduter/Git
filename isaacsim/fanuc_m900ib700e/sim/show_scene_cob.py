@@ -1,6 +1,6 @@
 """팀 공용 환경 (isaacsim/scene) 위에 로봇 + 그리퍼와 드럼 · 받침대 · 팔레트 · 오버팩을 임의로 놓아 Isaac Sim 창에 보여 준다. 작업 동작은 없다.
 실행 (저장소 루트에서): ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/show_scene_cob.py [scene_usd] [hold_minutes=30]
-기본 scene_usd = isaacsim/scene/usd/radwaste_lineup.usda. 드럼 · 오버팩 에셋은 기본으로 isaacsim/scene/assets/drum_overpack_band/ (TEAM_DRUM_DIR 로 바꿀 수 있다).
+scene_usd 를 생략하면 기본 바닥 · 조명 스테이지를 새로 만든다. 드럼 · 오버팩 에셋은 기본으로 isaacsim/scene/assets/drum_overpack_band/ (TEAM_DRUM_DIR 로 바꿀 수 있다).
 순서: import_gripper (stage 를 만들고 지운다) -> 팀원 scene 열기 -> World (scene 의 /World/PhysicsScene 재사용, 바닥은 /World/Ground 가 이미 있음)
       -> 로봇 · 드럼 · 받침대 · 팔레트 · 오버팩을 USD 변환으로 최종 자세에 놓기 -> world.reset() 한 번 -> 로봇을 드럼 위 자세로 부드럽게 이동 -> 물리 정지 후 화면 유지.
 규칙 (G11 시험과 같음): reset 은 한 번, 물체는 reset 전에 USD 변환으로 놓는다 (원점에 만들지 않음), 관절은 순간이동 없이 apply_action.
@@ -19,10 +19,9 @@ sys.path.insert(0, str(rig.MOTION_DIR))
 import kinematics as K  # noqa: E402
 
 USAGE = "usage: show_scene_cob.py [scene_usd] [hold_minutes=30]"
-DEFAULT_SCENE = HERE.parents[1] / "scene/usd/radwaste_lineup.usda"   # isaacsim/scene/usd/
-SCENE_USD = str(Path(sys.argv[1]).expanduser()) if len(sys.argv) > 1 else str(DEFAULT_SCENE)
+SCENE_USD = str(Path(sys.argv[1]).expanduser()) if len(sys.argv) > 1 else ""
 HOLD_MIN = float(sys.argv[2]) if len(sys.argv) > 2 else 30.0
-if not Path(SCENE_USD).exists():
+if SCENE_USD and not Path(SCENE_USD).exists():
     print("scene 파일이 없다:", SCENE_USD)
     sys.exit(2)
 
@@ -54,16 +53,22 @@ rig.import_gripper()                                  # stage 를 만들고 지�
 
 import omni.usd  # noqa: E402
 ctx = omni.usd.get_context()
-ctx.open_stage(SCENE_USD)
-for k in range(600):                                  # 로딩이 끝날 때까지 (최소 30 번, 최대 600 번 update)
-    app.update()
-    try:
-        if k >= 30 and ctx.get_stage_loading_status()[2] == 0:
-            break
-    except Exception:  # noqa: BLE001
-        if k >= 60:
-            break
-print("[show] scene opened:", SCENE_USD)
+if SCENE_USD:
+    ctx.open_stage(SCENE_USD)
+    for k in range(600):                              # 로딩이 끝날 때까지 (최소 30 번, 최대 600 번 update)
+        app.update()
+        try:
+            if k >= 30 and ctx.get_stage_loading_status()[2] == 0:
+                break
+        except Exception:  # noqa: BLE001
+            if k >= 60:
+                break
+    print("[show] scene opened:", SCENE_USD)
+else:
+    ctx.new_stage()
+    for _ in range(10):
+        app.update()
+    print("[show] created standalone workcell stage (no scene_usd argument)")
 
 from isaacsim.core.api import World  # noqa: E402
 from isaacsim.core.api.objects import FixedCuboid  # noqa: E402
@@ -71,11 +76,17 @@ from isaacsim.core.prims import SingleArticulation, SingleRigidPrim  # noqa: E40
 from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage  # noqa: E402
 from isaacsim.core.utils.types import ArticulationAction  # noqa: E402
 from isaacsim.core.utils.viewports import set_camera_view  # noqa: E402
-from pxr import Gf, UsdGeom  # noqa: E402
+from pxr import Gf, UsdGeom, UsdLux  # noqa: E402
 
 DT = 1.0 / 120.0
 world = World(stage_units_in_meters=1.0, physics_dt=DT, rendering_dt=1.0 / 60.0, physics_prim_path="/World/PhysicsScene")
-stage = get_current_stage()                           # open_stage 로 바뀐 stage
+stage = get_current_stage()
+if not SCENE_USD:
+    world.scene.add_default_ground_plane()
+    UsdLux.DomeLight.Define(stage, "/World/DomeLight").CreateIntensityAttr(1200.0)
+    sun = UsdLux.DistantLight.Define(stage, "/World/SunLight")
+    sun.CreateIntensityAttr(2400.0)
+    UsdGeom.XformCommonAPI(sun).SetRotate((-45.0, 0.0, 30.0))
 print("[show] drum asset:", rig.asset_label())
 
 

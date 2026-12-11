@@ -1,41 +1,26 @@
-# Forklift B (`ABB Flexley Stack AMR F702` 물리 · 안전 규격 통합 모듈)
+# Forklift B (`ABB Flexley Stack AMR F702` 자율 AGV · 안전 인터록 모듈)
 
-NVIDIA Isaac Sim 5.1 공식 `ForkliftB/forklift_b.usd` 아티큘레이션에 **ABB Flexley Stack AMR F702 제조사 하중/마찰 스펙**과 **ISO 3691-4 · ISO 13849-1 PLd · ISO 10218-2 · IAEA/KORAD 방사선 교차오염 방지 규정**을 통합한 모듈입니다. (`src/` ROS 2 패키지와 100% 물리 분리되어 단독 실행 및 ROS 2 하이브리드 실행을 모두 지원합니다.)
+방사성폐기물 처리장 실무 안전 기준에 따라 **중량 드럼 이송용 무인 지게차(`Forklift B`)에서는 수동 원격 조종(Teleop)과 무거운 RTX 센서(LiDAR/카메라 RenderProduct)를 완전히 배제**하고, **사전 검증된 자율 웨이포인트 주행(`ForkliftAutonomousPlanner`) + `/forklift_b/odom` 기반 통로 우선권(Zone Lock) + 산업·원자력 안전 인터록**만으로 구동하는 경량·고정밀 모듈입니다. *(비상 원격 수동 조종 기능은 이상 징후 육안 점검용 순찰로봇 `Nova Carter`에만 유지됩니다.)*
 
-## 1. 파일 구성
+## 1. 핵심 구성 및 특징
 
 | 파일 | 역할 |
 | :--- | :--- |
-| `forklift_safety.py` | CPU 단독 검증 가능한 산업·원자력 안전 감독 엔진 (잔여 하중표, 포크 삽입 센서, 정차 중 리프트 인터록, 마스트 상승 시 저속 크립, 순찰로봇 레이저 보호정지, 로봇팔 작업구역 핸드오프 잠금, 오염 바퀴 청정문 진입 차단 및 격리문 3단계 바퀴 제염 대기) |
-| `forklift_rig.py` | `ForkliftB` 물리 스폰(`/World/Robots/ForkliftB`, `(16.60, 10.20, 0.05)`), 4방향 진입(ISO 6780) + 40mm 이탈방지 턱 동적 물리 팔레트(`Load A`, `Load B`, `ExitDock`), 키보드 + ROS 2 하이브리드 입력 중재기 |
-| `forklift_teleop.py` | `36.0m × 20.0m` 전체 시설 연동 실행(기본) 및 `--minimal-bench` 1팔레트 단독 물리 시험 실행기 |
-| `test_forklift_b.py` | 안전 규정·하중표·자동문/제염 인터록·4방향 팔레트 USD 생성 CPU `pytest` 스위트 |
+| `forklift_safety.py` | ABB F702 잔여 하중표(`2000/1183/564 kg`), 포크 삽입·정차 인양 인터록, ISO 3691-4 속도·마스트 크립 제한, 순찰로봇 근접 가상 보호정지(`1.45m`), ISO 10218-2 로봇팔 도크 잠금, 오염 바퀴 청정문 차단 및 격리문 60초 3단계 바퀴 제염 홀드, 무센서 웨이포인트 플래너(`ForkliftAutonomousPlanner`) |
+| `forklift_rig.py` | `/World/Robots/ForkliftB` `(19.20, 10.20, 0.05)` 스폰 및 **떨림(Jitter) 제로 `1.36m × 1.36m` 실물형 7슬랫 목재+강철 코너 초크 4방향 물리 팔레트** 생성 |
+| `test_forklift_b.py` | 자율 미션, 하중표, 3단계 제염 홀드, 실물형 4방향 팔레트 CPU 단위 테스트 |
 
-## 2. 적용된 산업 · 원자력 안전 규정
+## 2. 4드럼 팔레트 떨림(Jitter) 해결 및 실물 외형 적용
 
-1. **ABB Flexley Stack AMR F702 & ISO 22915**:
-   - 정격 하중 `2,000 kg` (리프트 힘 `24,525 N`, 차체 `2,500 kg`), 높이별 잔여 하중표(`≤4.5m: 2000kg`, `≤6.0m: 1183kg`, `≤8.5m: 564kg`) 초과 시 상승 거부.
-   - 코드 고정(Fake Joint) 없이 **포크 끝 삽입 거리 확인(`1.30m 팔레트 ≤0.78m`, `1.10m 팔레트 ≤0.70m`) + 정차 상태(`≤0.08 m/s`) 확인 + 미끄럼 방지 패드 마찰(`0.85 / 0.75`)** 로 실제 지게차와 동일하게 인양.
-2. **ISO 3691-4 무인 산업차량 동적 속도·안정성 제한**:
-   - 방사성 드럼 적재 주행 시 전진 `≤ 0.50 m/s`, 후진 `≤ 0.30 m/s` 및 고속 조향각 제한(`±0.35 rad`, 전도 방지).
-   - 포크 상승 상태(`> 0.35 m`) 주행 시 **`≤ 0.15 m/s` 크립(Creep)**, 고소 인양(`> 1.20 m`) 시 **`≤ 0.05 m/s`** 자동 감속.
-   - 순찰로봇(Nova Carter) 접근 시 `≤ 3.0 m` 감속(`0.30 m/s`), `≤ 1.45 m` 레이저 보호필드 즉시 정지(`0.0 m/s`).
-   - 비상정지(E-Stop) 시 주행 즉시 제동 + **유압 마스트 위치 홀드(매달린 방사성 드럼 낙하 방지)**.
-3. **ISO 10218-2 로봇팔 작업셀 핸드오프 인터록**:
-   - 지게차가 `Load A/B` 또는 `HotCell ExitDock` 반경(`≤ 2.35 m`) 진입 시 `handoff_interlock_arm1 / arm2 = True`를 발행해 매니퓰레이터 충돌을 방지.
-4. **ISO 13849-1 PLd 자동문 & KORAD 3단계 바퀴 제염**:
-   - 격리 저장고(`Q1/Q2`) 진입 시 `contaminated_wheels = True` 자동 래칭 → **제염 전 `CleanAutoDoor (19.60, 13.00)` 개방 및 통과 원천 차단**.
-   - `QuarantineAutoDoor (19.60, 3.00)` 퇴출 시 자동으로 **60초 3단계 바퀴 제염(`[1/3 WASH 25s] → [2/3 AIR_DRY 20s] → [3/3 RPM_VERIFY 15s ≤ 4.0 Bq/cm² PASS]`)** 을 수행하며 제염 완료·문 개방 전까지 바퀴 주행을 인터록 홀드.
+- **원인 해결**: 기존 `1.30m` 팔레트 안쪽 테두리 턱 콜라이더(`±0.615m`)와 2×2 200L 드럼 하단 차임 콜라이더(`±0.605m + contactOffset`) 간 미세 간섭 및 경량 팔레트(`28kg`) 대비 고중량 드럼(`720kg`) 질량비를 해결하기 위해:
+  1. 팔레트 규격을 표준 화학·방폐물 4드럼 규격 **`1.36m × 1.36m` (`55 kg`)** 로 확장하고 상판 충돌면을 **단일 평면 가이드 콜라이더**로 단순화(모서리 강철 초크는 드럼 외곽 바깥에 시각 전용 배치),
+  2. PhysX TGS 솔버 반복수(`24 pos / 8 vel`), `contactOffset = 0.004m`, `maxDepenetrationVelocity = 0.5 m/s`, 정지 슬립(`sleepThreshold = 0.005`)을 적용했습니다.
+- **실물 외형**: 상판 7개 원목 슬랫(`wood_albedo.jpg` 무광 텍스처) + 3개 가로 멍에(Stringer) + `3×3` 9개 포크 블록 + 하부 스키드 러너 + 4개 흑철 코너 브래킷 + 등급 식별 명판으로 구현했습니다.
 
-## 3. 실행 방법 (GPU PC)
+## 3. 빠른 단독 디버깅 실행 (GPU PC)
 
 ```bash
-# 1) 36.0m x 20.0m 전체 시설에서 키보드 조종 단독 실행 (ROS 2 불필요)
+# 지게차만 단독 활성화하여 빠른 디버깅 (--only forklift --demo-forklift)
 env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
-  ~/isaacsim/python.sh isaacsim/forklift_b/forklift_teleop.py --no-ros2
-
-# 2) ROS 2 브리지 활성화 (/forklift_b/odom, /forklift_b/state 발행 + /forklift_b/cmd_vel, /forklift_b/lift_cmd 구독)
-env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
-  ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py --enable-ros2
+  ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py --no-ros2 --only forklift --demo-forklift
 ```
-- **조작키**: `↑/↓` 전진/후진, `←/→` 조향, `I/K` 포크 올림/내림, `Space` 정지, `E` 비상정지(E-Stop) 토글
