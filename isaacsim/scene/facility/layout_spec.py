@@ -1,11 +1,15 @@
-"""CPU-safe Revised Facility Layout Specification, Geometry Computation & Validation.
+"""CPU-safe Realistic Mid-Scale Facility Layout Specification & Validation (36.0m x 20.0m, Option B).
 
 Pure Python (zero ROS 2 / zero Isaac Sim pxr imports at module top-level).
-Single Source of Truth for the 29.5m x 17.8m facility:
+Single Source of Truth for the 36.0m x 20.0m nuclear waste facility:
+- Zone-graded concrete radiation shielding:
+  * Outer reinforced concrete perimeter walls: 0.80m
+  * Central primary shielding wall (X=19.60m) & Quarantine divider (Y=9.60m): 1.00m heavy concrete
+  * Sealed Overpack Hot Cell (-40 Pa): 0.60m heavy concrete + Lead-Glass viewing windows
 - Solid North wall (no north empty-pallet tunnels or cross-transfer conveyors)
-- ARM #1 at (12.50, 14.55) with 7 o'clock Load A (11.40, 12.70) & 5 o'clock Load B (13.60, 12.70)
-- Immediate south Buffer A (11.40, 10.70) & Buffer B (13.60, 10.70) (0.70m edge gap, >2.80m from ARM #1)
-- Unobstructed side-entry empty pallet refill (Load A West 3.90m, Load B East 4.15m)
+- ARM #1 at (12.70, 15.55) with 7 o'clock Load A (11.60, 13.70) & 5 o'clock Load B (13.80, 13.70)
+- Immediate south Buffer A (11.60, 11.70) & Buffer B (13.80, 11.70) (0.70m edge gap, >2.80m from ARM #1)
+- Expanded 32-slot East Storage (8 pallets per zone A, B, Q1, Q2)
 """
 
 from __future__ import annotations
@@ -50,8 +54,15 @@ class WallBox:
 
 
 def _wall_segment_x(
-    name: str, x0: float, x1: float, cy: float, thickness: float, height: float,
-    z0: float = 0.0, material: str = "concrete_formed",
+    name: str,
+    x0: float,
+    x1: float,
+    cy: float,
+    thickness: float,
+    height: float,
+    z0: float = 0.0,
+    material: str = "concrete_formed",
+    collide: bool = True,
 ) -> WallBox:
     return WallBox(
         name=name,
@@ -62,12 +73,20 @@ def _wall_segment_x(
         sy=thickness,
         sz=height,
         material=material,
+        collide=collide,
     )
 
 
 def _wall_segment_y(
-    name: str, cx: float, y0: float, y1: float, thickness: float, height: float,
-    z0: float = 0.0, material: str = "concrete_formed",
+    name: str,
+    cx: float,
+    y0: float,
+    y1: float,
+    thickness: float,
+    height: float,
+    z0: float = 0.0,
+    material: str = "concrete_formed",
+    collide: bool = True,
 ) -> WallBox:
     return WallBox(
         name=name,
@@ -78,108 +97,200 @@ def _wall_segment_y(
         sy=abs(y1 - y0),
         sz=height,
         material=material,
+        collide=collide,
     )
 
 
 def compute_facility_walls(cfg: Dict) -> List[WallBox]:
-    """Compute exact 3D wall boxes with solid North wall and door/tunnel cutouts."""
+    """Compute exact 3D wall boxes with zone-graded shielding thicknesses, solid North wall, and Lead-Glass Hot Cell."""
     fac = cfg["facility"]
     b = fac["bounds_m"]
     x_min, x_max = float(b["x_min"]), float(b["x_max"])
     y_min, y_max = float(b["y_min"]), float(b["y_max"])
-    t = float(fac["shielding_wall_thickness_m"])
+    t_outer = float(fac["shielding_wall_thickness_m"])
+    t_central = float(fac.get("central_wall_thickness_m", t_outer))
+    t_divider = float(fac.get("storage_divider_thickness_m", t_outer))
     h = float(fac["wall_height_m"])
     cx_central = float(fac["central_wall_x_m"])
     cy_div = float(fac["storage_divider_y_m"])
 
     gates = cfg["gates"]
     enc = cfg["enclosures"]
+    conv = cfg["conveyors"]
     pl = cfg["pallet_lanes"]
 
     walls: List[WallBox] = []
 
-    # 1. West Exterior Wall (cutout for Intake Conveyor at Y in [13.95, 15.15], Z < 1.85)
-    intake_y0, intake_y1, intake_h = 13.95, 15.15, 1.85
-    walls.append(_wall_segment_y("WestWall_South", x_min + t / 2, y_min, intake_y0, t, h))
-    walls.append(_wall_segment_y("WestWall_North", x_min + t / 2, intake_y1, y_max, t, h))
-    walls.append(_wall_segment_y("WestWall_IntakeLintel", x_min + t / 2, intake_y0, intake_y1, t, h - intake_h, z0=intake_h))
+    # 1. West Exterior Wall (0.80m concrete, cutout for Intake Conveyor tunnel)
+    it_rect = conv["intake_mainline"]["tunnel_rect_xy"]
+    intake_y0, intake_y1, intake_h = float(it_rect[1]), float(it_rect[3]), 1.85
+    walls.append(_wall_segment_y("WestWall_South", x_min + t_outer / 2, y_min, intake_y0, t_outer, h))
+    walls.append(_wall_segment_y("WestWall_North", x_min + t_outer / 2, intake_y1, y_max, t_outer, h))
+    walls.append(
+        _wall_segment_y("WestWall_IntakeLintel", x_min + t_outer / 2, intake_y0, intake_y1, t_outer, h - intake_h, z0=intake_h)
+    )
 
-    # 2. East Exterior Wall (solid)
-    walls.append(_wall_segment_y("EastWall", x_max - t / 2, y_min, y_max, t, h))
+    # 2. East Exterior Wall (0.80m solid reinforced concrete)
+    walls.append(_wall_segment_y("EastWall", x_max - t_outer / 2, y_min, y_max, t_outer, h))
 
-    # 3. North Exterior Wall (SOLID — north empty-pallet tunnels removed!)
-    walls.append(_wall_segment_x("NorthWall_Solid", x_min, x_max, y_max - t / 2, t, h))
+    # 3. North Exterior Wall (0.80m SOLID — north empty-pallet tunnels removed!)
+    walls.append(_wall_segment_x("NorthWall_Solid", x_min, x_max, y_max - t_outer / 2, t_outer, h))
 
-    # 4. South Exterior Wall (cutout for South 320L Overpack supply tunnel, Z < 1.85)
+    # 4. South Exterior Wall (0.80m concrete, cutout for South 320L Overpack supply tunnel, Z < 1.85)
     so_t = pl["south_overpack_lane"]["tunnel_rect_xy"]
-    so_h = 1.85
-    walls.append(_wall_segment_x("SouthWall_West", x_min, so_t[0], y_min + t / 2, t, h))
-    walls.append(_wall_segment_x("SouthWall_LintelOverpack", so_t[0], so_t[2], y_min + t / 2, t, h - so_h, z0=so_h))
-    walls.append(_wall_segment_x("SouthWall_East", so_t[2], x_max, y_min + t / 2, t, h))
+    so_x0, so_x1, so_h = float(so_t[0]), float(so_t[2]), 1.85
+    walls.append(_wall_segment_x("SouthWall_West", x_min, so_x0, y_min + t_outer / 2, t_outer, h))
+    walls.append(
+        _wall_segment_x("SouthWall_LintelOverpack", so_x0, so_x1, y_min + t_outer / 2, t_outer, h - so_h, z0=so_h)
+    )
+    walls.append(_wall_segment_x("SouthWall_East", so_x1, x_max, y_min + t_outer / 2, t_outer, h))
 
-    # 5. Central Vertical Shielding Wall (Clean Auto-Door + Quarantine Auto-Door cutouts)
+    # 5. Central Primary Shielding Wall (1.00m heavy concrete, Clean + Quarantine Auto-Door cutouts)
     cd = gates["clean_auto_door"]
     qd = gates["quarantine_auto_door"]
-    cd_y0, cd_y1, cd_h = cd["center_xy"][1] - cd["width_m"] / 2, cd["center_xy"][1] + cd["width_m"] / 2, cd["height_m"]
-    qd_y0, qd_y1, qd_h = qd["center_xy"][1] - qd["width_m"] / 2, qd["center_xy"][1] + qd["width_m"] / 2, qd["height_m"]
-    walls.append(_wall_segment_y("CentralWall_South", cx_central, y_min, qd_y0, t, h))
-    walls.append(_wall_segment_y("CentralWall_QuarantineLintel", cx_central, qd_y0, qd_y1, t, h - qd_h, z0=qd_h))
-    walls.append(_wall_segment_y("CentralWall_Mid", cx_central, qd_y1, cd_y0, t, h))
-    walls.append(_wall_segment_y("CentralWall_CleanLintel", cx_central, cd_y0, cd_y1, t, h - cd_h, z0=cd_h))
-    walls.append(_wall_segment_y("CentralWall_North", cx_central, cd_y1, y_max, t, h))
+    cd_y0 = float(cd["center_xy"][1]) - float(cd["width_m"]) / 2.0
+    cd_y1 = float(cd["center_xy"][1]) + float(cd["width_m"]) / 2.0
+    cd_h = float(cd["height_m"])
+    qd_y0 = float(qd["center_xy"][1]) - float(qd["width_m"]) / 2.0
+    qd_y1 = float(qd["center_xy"][1]) + float(qd["width_m"]) / 2.0
+    qd_h = float(qd["height_m"])
+    y_inner_min = y_min + t_outer
+    y_inner_max = y_max - t_outer
+    walls.append(_wall_segment_y("CentralWall_South", cx_central, y_inner_min, qd_y0, t_central, h, material="concrete_heavy"))
+    walls.append(
+        _wall_segment_y(
+            "CentralWall_QuarantineLintel", cx_central, qd_y0, qd_y1, t_central, h - qd_h, z0=qd_h, material="concrete_heavy"
+        )
+    )
+    walls.append(_wall_segment_y("CentralWall_Mid", cx_central, qd_y1, cd_y0, t_central, h, material="concrete_heavy"))
+    walls.append(
+        _wall_segment_y(
+            "CentralWall_CleanLintel", cx_central, cd_y0, cd_y1, t_central, h - cd_h, z0=cd_h, material="concrete_heavy"
+        )
+    )
+    walls.append(_wall_segment_y("CentralWall_North", cx_central, cd_y1, y_inner_max, t_central, h, material="concrete_heavy"))
 
-    # 6. East Storage Horizontal Shielding Divider
-    pa = enc["patrol_airlock"]["rect_xy"]
-    walls.append(_wall_segment_x("StorageDivider_Main", cx_central + t / 2, pa[0], cy_div, t, h))
-    walls.append(_wall_segment_x("StorageDivider_EastStub", pa[2], x_max, cy_div, t, h))
+    # 6. East Storage Horizontal Heavy-Concrete Divider (1.00m heavy concrete)
+    pa = [float(v) for v in enc["patrol_airlock"]["rect_xy"]]
+    walls.append(
+        _wall_segment_x("StorageDivider_Main", cx_central + t_central / 2.0, pa[0], cy_div, t_divider, h, material="concrete_heavy")
+    )
+    walls.append(
+        _wall_segment_x("StorageDivider_EastStub", pa[2], x_max - t_outer, cy_div, t_divider, h, material="concrete_heavy")
+    )
 
-    # 7. Patrol Airlock Enclosure
+    # 7. Patrol Airlock Enclosure (3-Stage 60s Decon Chamber)
     pa_h = float(enc["patrol_airlock"]["height_m"])
     pa_t = 0.22
     pan = gates["patrol_airlock_north"]
     pas = gates["patrol_airlock_south"]
     walls.append(_wall_segment_y("PatrolAirlock_WestWall", pa[0], pa[1], pa[3], pa_t, pa_h, material="steel_carbon"))
     walls.append(_wall_segment_y("PatrolAirlock_EastWall", pa[2], pa[1], pa[3], pa_t, pa_h, material="steel_carbon"))
-    walls.append(_wall_segment_x("PatrolAirlock_NorthLintel", pa[0], pa[2], pa[3], pa_t, pa_h - float(pan["height_m"]), z0=float(pan["height_m"]), material="steel_carbon"))
-    walls.append(_wall_segment_x("PatrolAirlock_SouthLintel", pa[0], pa[2], pa[1], pa_t, pa_h - float(pas["height_m"]), z0=float(pas["height_m"]), material="steel_carbon"))
+    walls.append(
+        _wall_segment_x(
+            "PatrolAirlock_NorthLintel", pa[0], pa[2], pa[3], pa_t, pa_h - float(pan["height_m"]), z0=float(pan["height_m"]), material="steel_carbon"
+        )
+    )
+    walls.append(
+        _wall_segment_x(
+            "PatrolAirlock_SouthLintel", pa[0], pa[2], pa[1], pa_t, pa_h - float(pas["height_m"]), z0=float(pas["height_m"]), material="steel_carbon"
+        )
+    )
 
-    # 8. Negative-Pressure Decon Booth Enclosure
-    db = enc["decon_booth"]["rect_xy"]
+    # 8. Negative-Pressure Decon Booth Enclosure (-25 Pa)
+    db = [float(v) for v in enc["decon_booth"]["rect_xy"]]
     db_h = float(enc["decon_booth"]["height_m"])
     db_t = 0.14
+    di_sh = gates["decon_intake_shutter"]
+    dp_sh = gates["decon_pass_shutter"]
+    di_x0 = float(di_sh["center_xy"][0]) - float(di_sh["width_m"]) / 2.0
+    di_x1 = float(di_sh["center_xy"][0]) + float(di_sh["width_m"]) / 2.0
+    dp_x0 = float(dp_sh["center_xy"][0]) - float(dp_sh["width_m"]) / 2.0
+    dp_x1 = float(dp_sh["center_xy"][0]) + float(dp_sh["width_m"]) / 2.0
+    sh_lintel_z = 1.95
     walls.append(_wall_segment_y("DeconBooth_West", db[0], db[1], db[3], db_t, db_h, material="glass_booth"))
     walls.append(_wall_segment_x("DeconBooth_South", db[0], db[2], db[1], db_t, db_h, material="glass_booth"))
-    walls.append(_wall_segment_x("DeconBooth_North_W", db[0], 4.52, db[3], db_t, db_h, material="glass_booth"))
-    walls.append(_wall_segment_x("DeconBooth_North_Mid", 5.58, 5.92, db[3], db_t, db_h, material="glass_booth"))
-    walls.append(_wall_segment_x("DeconBooth_North_E", 6.98, db[2], db[3], db_t, db_h, material="glass_booth"))
-    walls.append(_wall_segment_x("DeconBooth_North_Lintel1", 4.52, 5.58, db[3], db_t, db_h - 1.35, z0=1.35, material="steel_stainless"))
-    walls.append(_wall_segment_x("DeconBooth_North_Lintel2", 5.92, 6.98, db[3], db_t, db_h - 1.35, z0=1.35, material="steel_stainless"))
+    walls.append(_wall_segment_x("DeconBooth_North_W", db[0], di_x0, db[3], db_t, db_h, material="glass_booth"))
+    walls.append(_wall_segment_x("DeconBooth_North_Mid", di_x1, dp_x0, db[3], db_t, db_h, material="glass_booth"))
+    walls.append(_wall_segment_x("DeconBooth_North_E", dp_x1, db[2], db[3], db_t, db_h, material="glass_booth"))
+    walls.append(
+        _wall_segment_x("DeconBooth_North_Lintel1", di_x0, di_x1, db[3], db_t, db_h - sh_lintel_z, z0=sh_lintel_z, material="steel_stainless")
+    )
+    walls.append(
+        _wall_segment_x("DeconBooth_North_Lintel2", dp_x0, dp_x1, db[3], db_t, db_h - sh_lintel_z, z0=sh_lintel_z, material="steel_stainless")
+    )
 
-    # 9. Sealed Overpack Hot Cell (shares X=7.20 wall with Decon Booth)
-    hc = enc["overpack_hot_cell"]["rect_xy"]
-    hc_h = float(enc["overpack_hot_cell"]["height_m"])
-    hc_t = 0.20
-    walls.append(_wall_segment_y("HotCell_West_S", hc[0], hc[1], 1.97, hc_t, hc_h, material="steel_carbon"))
-    walls.append(_wall_segment_y("HotCell_West_BypassLintel", hc[0], 1.97, 3.03, hc_t, hc_h - 1.35, z0=1.35, material="steel_carbon"))
-    walls.append(_wall_segment_y("HotCell_West_Mid", hc[0], 3.03, 5.07, hc_t, hc_h, material="steel_carbon"))
-    walls.append(_wall_segment_y("HotCell_West_FailLintel", hc[0], 5.07, 6.13, hc_t, hc_h - 1.35, z0=1.35, material="steel_carbon"))
-    walls.append(_wall_segment_y("HotCell_West_N", hc[0], 6.13, max(hc[3], db[3]), hc_t, hc_h, material="steel_carbon"))
-    walls.append(_wall_segment_x("HotCell_North", hc[0], hc[2], hc[3], hc_t, hc_h, material="steel_carbon"))
-    walls.append(_wall_segment_x("HotCell_South_W", hc[0], 9.45, hc[1], hc_t, hc_h, material="steel_carbon"))
-    walls.append(_wall_segment_x("HotCell_South_Lintel", 9.45, 10.95, hc[1], hc_t, hc_h - 1.80, z0=1.80, material="steel_carbon"))
-    walls.append(_wall_segment_x("HotCell_South_E", 10.95, hc[2], hc[1], hc_t, hc_h, material="steel_carbon"))
+    # 9. Sealed Overpack Hot Cell (-40 Pa, 0.60m heavy concrete + yellow Lead-Glass viewing windows)
+    hc_spec = enc["overpack_hot_cell"]
+    hc = [float(v) for v in hc_spec["rect_xy"]]
+    hc_h = float(hc_spec["height_m"])
+    hc_t = float(hc_spec.get("wall_thickness_m", fac.get("hotcell_wall_thickness_m", 0.60)))
+    has_lead_glass = bool(hc_spec.get("lead_glass_windows", True))
 
+    by_sh = gates["bypass_entry_shutter"]
+    fl_sh = gates["decon_fail_shutter"]
+    by_y0 = float(by_sh["center_xy"][1]) - float(by_sh["width_m"]) / 2.0
+    by_y1 = float(by_sh["center_xy"][1]) + float(by_sh["width_m"]) / 2.0
+    fl_y0 = float(fl_sh["center_xy"][1]) - float(fl_sh["width_m"]) / 2.0
+    fl_y1 = float(fl_sh["center_xy"][1]) + float(fl_sh["width_m"]) / 2.0
+
+    walls.append(_wall_segment_y("HotCell_West_S", hc[0], hc[1], by_y0, hc_t, hc_h, material="concrete_heavy"))
+    walls.append(
+        _wall_segment_y("HotCell_West_BypassLintel", hc[0], by_y0, by_y1, hc_t, hc_h - sh_lintel_z, z0=sh_lintel_z, material="concrete_heavy")
+    )
+    walls.append(_wall_segment_y("HotCell_West_Mid", hc[0], by_y1, fl_y0, hc_t, hc_h, material="concrete_heavy"))
+    walls.append(
+        _wall_segment_y("HotCell_West_FailLintel", hc[0], fl_y0, fl_y1, hc_t, hc_h - sh_lintel_z, z0=sh_lintel_z, material="concrete_heavy")
+    )
+    walls.append(_wall_segment_y("HotCell_West_N", hc[0], fl_y1, max(hc[3], db[3]), hc_t, hc_h, material="concrete_heavy"))
+
+    # Hot Cell North wall (with optional Lead-Glass viewing window at Z=[1.15, 2.30])
+    if has_lead_glass and (hc[2] - hc[0]) >= 4.0:
+        win_nx0, win_nx1 = hc[0] + 1.15, hc[2] - 1.15
+        walls.append(_wall_segment_x("HotCell_North_W", hc[0], win_nx0, hc[3], hc_t, hc_h, material="concrete_heavy"))
+        walls.append(_wall_segment_x("HotCell_North_WinSill", win_nx0, win_nx1, hc[3], hc_t, 1.15, z0=0.0, material="concrete_heavy"))
+        walls.append(_wall_segment_x("HotCell_North_WinLintel", win_nx0, win_nx1, hc[3], hc_t, hc_h - 2.30, z0=2.30, material="concrete_heavy"))
+        walls.append(
+            _wall_segment_x("HotCell_North_LeadGlass", win_nx0, win_nx1, hc[3], 0.18, 1.15, z0=1.15, material="lead_glass", collide=False)
+        )
+        walls.append(_wall_segment_x("HotCell_North_E", win_nx1, hc[2], hc[3], hc_t, hc_h, material="concrete_heavy"))
+    else:
+        walls.append(_wall_segment_x("HotCell_North", hc[0], hc[2], hc[3], hc_t, hc_h, material="concrete_heavy"))
+
+    # Hot Cell South wall (cutout for South 320L Overpack supply lane)
+    walls.append(_wall_segment_x("HotCell_South_W", hc[0], so_x0, hc[1], hc_t, hc_h, material="concrete_heavy"))
+    walls.append(_wall_segment_x("HotCell_South_Lintel", so_x0, so_x1, hc[1], hc_t, hc_h - 1.80, z0=1.80, material="concrete_heavy"))
+    walls.append(_wall_segment_x("HotCell_South_E", so_x1, hc[2], hc[1], hc_t, hc_h, material="concrete_heavy"))
+
+    # Hot Cell East wall (Sealed Exit Airlock + optional Lead-Glass viewing window facing corridor)
     hx = gates["hotcell_exit_airlock"]
-    hx_y0, hx_y1, hx_h = hx["center_xy"][1] - hx["width_m"] / 2, hx["center_xy"][1] + hx["width_m"] / 2, hx["height_m"]
-    walls.append(_wall_segment_y("HotCell_East_S", hc[2], hc[1], hx_y0, hc_t, hc_h, material="steel_carbon"))
-    walls.append(_wall_segment_y("HotCell_East_Lintel", hc[2], hx_y0, hx_y1, hc_t, hc_h - hx_h, z0=hx_h, material="steel_carbon"))
-    walls.append(_wall_segment_y("HotCell_East_N", hc[2], hx_y1, hc[3], hc_t, hc_h, material="steel_carbon"))
+    hx_y0 = float(hx["center_xy"][1]) - float(hx["width_m"]) / 2.0
+    hx_y1 = float(hx["center_xy"][1]) + float(hx["width_m"]) / 2.0
+    hx_h = float(hx["height_m"])
+    walls.append(_wall_segment_y("HotCell_East_S", hc[2], hc[1], hx_y0, hc_t, hc_h, material="concrete_heavy"))
+    walls.append(_wall_segment_y("HotCell_East_Lintel", hc[2], hx_y0, hx_y1, hc_t, hc_h - hx_h, z0=hx_h, material="concrete_heavy"))
+    if has_lead_glass and (hc[3] - hx_y1) >= 2.6:
+        win_ey0, win_ey1 = hx_y1 + 0.50, hc[3] - 0.55
+        walls.append(_wall_segment_y("HotCell_East_Mid", hc[2], hx_y1, win_ey0, hc_t, hc_h, material="concrete_heavy"))
+        walls.append(_wall_segment_y("HotCell_East_WinSill", hc[2], win_ey0, win_ey1, hc_t, 1.15, z0=0.0, material="concrete_heavy"))
+        walls.append(_wall_segment_y("HotCell_East_WinLintel", hc[2], win_ey0, win_ey1, hc_t, hc_h - 2.30, z0=2.30, material="concrete_heavy"))
+        walls.append(
+            _wall_segment_y("HotCell_East_LeadGlass", hc[2], win_ey0, win_ey1, 0.18, 1.15, z0=1.15, material="lead_glass", collide=False)
+        )
+        walls.append(_wall_segment_y("HotCell_East_N", hc[2], win_ey1, hc[3], hc_t, hc_h, material="concrete_heavy"))
+    else:
+        walls.append(_wall_segment_y("HotCell_East_N", hc[2], hx_y1, hc[3], hc_t, hc_h, material="concrete_heavy"))
 
     return walls
 
 
 def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
-    """Verify industrial safety, robot reach, minimal-reverse buffer & side-entry clearances."""
+    """Verify industrial safety, zone-graded shielding, robot reach, minimal-reverse buffer & 32-slot storage."""
+    fac = cfg["facility"]
+    t_outer = float(fac["shielding_wall_thickness_m"])
+    t_central = float(fac.get("central_wall_thickness_m", t_outer))
+    t_divider = float(fac.get("storage_divider_thickness_m", t_outer))
+
     arm1 = cfg["cells"]["kuka_1_sorter"]
     a1x, a1y = float(arm1["base_xyz"][0]), float(arm1["base_xyz"][1])
     reach1 = float(arm1["reach_m"])
@@ -204,14 +315,16 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     d_buf_a_nearest = math.hypot((ba_xy[0] + pw / 2.0) - a1x, (ba_xy[1] + ph / 2.0) - a1y)
     d_buf_b_nearest = math.hypot((bb_xy[0] - pw / 2.0) - a1x, (bb_xy[1] + ph / 2.0) - a1y)
 
-    # Side-entry refill clearances (Load A West to Decon return belt X=6.85; Load B East to Central Wall inner face)
-    cx_central = float(cfg["facility"]["central_wall_x_m"])
-    wall_t = float(cfg["facility"]["shielding_wall_thickness_m"])
-    load_a_west_clearance = (la_xy[0] - pw / 2.0) - 6.85
-    load_b_east_clearance = (cx_central - wall_t / 2.0) - (lb_xy[0] + pw / 2.0)
+    # Side-entry refill clearances (Load A West to Decon return belt east edge; Load B East to Central Wall West face)
+    cx_central = float(fac["central_wall_x_m"])
+    conv = cfg["conveyors"]["intake_mainline"]
+    return_belt_east_x = float(conv["return_merge_xy"][0]) + float(cfg["conveyors"]["belt_width_m"]) / 2.0
+    load_a_west_clearance = (la_xy[0] - pw / 2.0) - return_belt_east_x
+    load_b_east_clearance = (cx_central - t_central / 2.0) - (lb_xy[0] + pw / 2.0)
     load_ab_gap = (lb_xy[0] - pw / 2.0) - (la_xy[0] + pw / 2.0)
 
     hc = cfg["enclosures"]["overpack_hot_cell"]
+    hc_t = float(hc.get("wall_thickness_m", fac.get("hotcell_wall_thickness_m", 0.60)))
     a2x, a2y = float(hc["arm2_base_xyz"][0]), float(hc["arm2_base_xyz"][1])
     reach2 = float(cfg["cells"]["kuka_2_overpack"]["reach_m"])
     d_lid = math.hypot(hc["lid_magazine_xy"][0] - a2x, hc["lid_magazine_xy"][1] - a2y)
@@ -219,17 +332,19 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     d_fail = math.hypot(hc["decon_fail_handoff_xy"][0] - a2x, hc["decon_fail_handoff_xy"][1] - a2y)
     d_bypass = math.hypot(hc["bypass_handoff_xy"][0] - a2x, hc["bypass_handoff_xy"][1] - a2y)
 
-    corridor_w = cx_central - float(hc["rect_xy"][2])
+    corridor_w = (cx_central - t_central / 2.0) - float(hc["rect_xy"][2])
     pa = cfg["enclosures"]["patrol_airlock"]["rect_xy"]
     airlock_w = pa[2] - pa[0]
     airlock_l = pa[3] - pa[1]
 
+    total_storage_slots = sum(len(z["slots_xy"]) for z in cfg["storage_zones"].values())
+
     # Radiation order check along intake (+X: highest -> lowest)
-    conv = cfg["conveyors"]["intake_mainline"]
     x1 = float(conv["diverter_1_high_dose_xy"][0])
     x2 = float(conv["diverter_2_surface_decon_xy"][0])
     x3 = float(conv["clean_pickup_xy"][0])
     assert x1 < x2 < x3, f"Radiation order violated: {x1}, {x2}, {x3}"
+    assert t_outer >= 0.60 and t_central >= 0.80 and t_divider >= 0.80 and hc_t >= 0.50, "Shielding thickness below realistic spec"
     assert max(d_pickup, d_load_a_max_drum, d_load_b_max_drum) < reach1, "ARM #1 reach exceeded"
     assert max(d_lid, d_op, d_fail, d_bypass) < reach2, "ARM #2 reach exceeded"
     assert 0.50 <= buf_edge_gap_a <= 1.00 and 0.50 <= buf_edge_gap_b <= 1.00, "Buffer gap out of minimal-reverse spec"
@@ -238,8 +353,13 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     assert load_ab_gap >= 0.70, "Load A/B spacing too tight"
     assert corridor_w >= 5.0, f"Forklift corridor too narrow: {corridor_w:.2f}m"
     assert airlock_w >= 1.5 and airlock_l >= 2.2, "Patrol airlock too tight"
+    assert total_storage_slots >= 32, f"Expected >= 32 mid-scale storage slots, got {total_storage_slots}"
 
     return {
+        "outer_wall_t_m": round(t_outer, 3),
+        "central_wall_t_m": round(t_central, 3),
+        "hotcell_wall_t_m": round(hc_t, 3),
+        "total_storage_slots": total_storage_slots,
         "arm1_pickup_m": round(d_pickup, 3),
         "arm1_load_a_m": round(d_load_a, 3),
         "arm1_load_b_m": round(d_load_b, 3),

@@ -1,6 +1,6 @@
 # Nova Carter 순찰로봇 (`isaacsim/nova_carter`)
 
-Isaac Sim 5.1.0 내장 `Nova_Carter_ROS.usd`를 시설 씬(`HOME_SAFE: 27.55, 12.20`)에 소환할 때 불필요한 카메라·3D LiDAR 그래프를 비활성화하여 FPS를 확보하고, `/nova_carter` ROS 2 네임스페이스 및 On-Demand 1프레임 스냅샷 카메라를 설정하는 모듈입니다.
+Isaac Sim 5.1.0 내장 `Nova_Carter_ROS.usd`를 시설 씬(`HOME_SAFE: 33.60, 13.20`)에 소환할 때 불필요한 카메라·3D LiDAR 그래프를 비활성화하여 FPS를 확보하고, `/nova_carter` ROS 2 네임스페이스 및 On-Demand 1프레임 스냅샷 카메라를 설정하는 모듈입니다.
 
 ## 구성
 - `carter_usd_setup.py`: CPU Import-Safe USD/OmniGraph 패치 헬퍼 (`SimulationApp` 자동 실행 없음)

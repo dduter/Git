@@ -95,7 +95,7 @@ class FacilityMapGrid:
 def build_facility_map(facility_zones: dict, resolution: float = 0.05) -> FacilityMapGrid:
     """Rasterize walls, gates, and static cell equipment from facility_zones.yaml.
 
-    Auto-detects the canonical 29.5m x 17.8m layout vs the legacy 2-lane 18m x 13m PoC.
+    Auto-detects the canonical 36.0m x 20.0m layout vs the legacy 2-lane 18m x 13m PoC.
     """
     if "central_wall_x_m" in facility_zones.get("facility", {}) or "patrol_airlock" in facility_zones.get("enclosures", {}):
         return _build_canonical_facility_map(facility_zones, resolution=resolution)
@@ -167,60 +167,89 @@ def build_facility_2lane_map(facility_zones: dict, resolution: float = 0.05) -> 
 
 
 def _build_canonical_facility_map(facility_zones: dict, resolution: float = 0.05) -> FacilityMapGrid:
-    """Rasterize the canonical locked architectural layout into a 2D Nav2 occupancy map.
+    """Rasterize the canonical 36.0m x 20.0m shielded architectural layout into a 2D Nav2 occupancy map.
 
     Auto-doors and Patrol Airlock openings are left FREE in the static map so Nav2
     can plan through them while dynamic LiDAR + PatrolAirlock handshake enforce closed-door stops.
     """
-    b = facility_zones["facility"]["bounds_m"]
-    t = float(facility_zones["facility"]["shielding_wall_thickness_m"])
+    fac = facility_zones["facility"]
+    b = fac["bounds_m"]
+    t_outer = float(fac["shielding_wall_thickness_m"])
+    t_central = float(fac.get("central_wall_thickness_m", t_outer))
+    t_divider = float(fac.get("storage_divider_thickness_m", t_outer))
     x_min, x_max = float(b["x_min"]), float(b["x_max"])
     y_min, y_max = float(b["y_min"]), float(b["y_max"])
-    cx_central = float(facility_zones["facility"]["central_wall_x_m"])
-    cy_div = float(facility_zones["facility"]["storage_divider_y_m"])
+    cx_central = float(fac["central_wall_x_m"])
+    cy_div = float(fac["storage_divider_y_m"])
 
     grid = FacilityMapGrid(x_min, x_max, y_min, y_max, resolution=resolution)
 
-    # Outer perimeter walls
-    grid.fill_rect_bounds(x_min, x_max, y_max - t, y_max)
-    grid.fill_rect_bounds(x_min, x_max, y_min, y_min + t)
-    grid.fill_rect_bounds(x_min, x_min + t, y_min, y_max)
-    grid.fill_rect_bounds(x_max - t, x_max, y_min, y_max)
+    # Outer 0.80m reinforced concrete perimeter walls
+    grid.fill_rect_bounds(x_min, x_max, y_max - t_outer, y_max)
+    grid.fill_rect_bounds(x_min, x_max, y_min, y_min + t_outer)
+    grid.fill_rect_bounds(x_min, x_min + t_outer, y_min, y_max)
+    grid.fill_rect_bounds(x_max - t_outer, x_max, y_min, y_max)
 
-    # Central vertical shielding wall (leaving Clean Auto-Door & Quarantine Auto-Door open)
+    # Central 1.00m heavy concrete shielding wall (leaving Clean Auto-Door & Quarantine Auto-Door open)
     cd = facility_zones["gates"]["clean_auto_door"]
     qd = facility_zones["gates"]["quarantine_auto_door"]
-    cd_y0, cd_y1 = float(cd["center_xy"][1]) - float(cd["width_m"]) / 2.0, float(cd["center_xy"][1]) + float(cd["width_m"]) / 2.0
-    qd_y0, qd_y1 = float(qd["center_xy"][1]) - float(qd["width_m"]) / 2.0, float(qd["center_xy"][1]) + float(qd["width_m"]) / 2.0
-    grid.fill_rect_bounds(cx_central - t / 2.0, cx_central + t / 2.0, y_min, qd_y0)
-    grid.fill_rect_bounds(cx_central - t / 2.0, cx_central + t / 2.0, qd_y1, cd_y0)
-    grid.fill_rect_bounds(cx_central - t / 2.0, cx_central + t / 2.0, cd_y1, y_max)
+    cd_y0 = float(cd["center_xy"][1]) - float(cd["width_m"]) / 2.0
+    cd_y1 = float(cd["center_xy"][1]) + float(cd["width_m"]) / 2.0
+    qd_y0 = float(qd["center_xy"][1]) - float(qd["width_m"]) / 2.0
+    qd_y1 = float(qd["center_xy"][1]) + float(qd["width_m"]) / 2.0
+    grid.fill_rect_bounds(cx_central - t_central / 2.0, cx_central + t_central / 2.0, y_min, qd_y0)
+    grid.fill_rect_bounds(cx_central - t_central / 2.0, cx_central + t_central / 2.0, qd_y1, cd_y0)
+    grid.fill_rect_bounds(cx_central - t_central / 2.0, cx_central + t_central / 2.0, cd_y1, y_max)
 
-    # East Storage horizontal shielding wall + Patrol Airlock side walls (leaving North & South airlock doors open)
+    # East Storage 1.00m horizontal shielding divider + Patrol Airlock side walls (leaving North & South doors open)
     pa = facility_zones["enclosures"]["patrol_airlock"]["rect_xy"]
-    grid.fill_rect_bounds(cx_central, float(pa[0]), cy_div - t / 2.0, cy_div + t / 2.0)
-    grid.fill_rect_bounds(float(pa[2]), x_max, cy_div - t / 2.0, cy_div + t / 2.0)
+    grid.fill_rect_bounds(cx_central + t_central / 2.0, float(pa[0]), cy_div - t_divider / 2.0, cy_div + t_divider / 2.0)
+    grid.fill_rect_bounds(float(pa[2]), x_max - t_outer, cy_div - t_divider / 2.0, cy_div + t_divider / 2.0)
     grid.fill_rect_bounds(float(pa[0]) - 0.11, float(pa[0]) + 0.11, float(pa[1]), float(pa[3]))
     grid.fill_rect_bounds(float(pa[2]) - 0.11, float(pa[2]) + 0.11, float(pa[1]), float(pa[3]))
 
-    # West reception hall fixed equipment (Decon Booth, Hot Cell, Intake Mainline, Bypass Tunnel, Decon Belts, ARM #1)
+    # West reception hall fixed equipment (Decon Booth, 0.60m-walled Hot Cell, dynamic conveyors, ARM #1)
     db = facility_zones["enclosures"]["decon_booth"]["rect_xy"]
-    hc = facility_zones["enclosures"]["overpack_hot_cell"]["rect_xy"]
+    hc_spec = facility_zones["enclosures"]["overpack_hot_cell"]
+    hc = hc_spec["rect_xy"]
+    hc_t = float(hc_spec.get("wall_thickness_m", fac.get("hotcell_wall_thickness_m", 0.60)))
     grid.fill_rect_bounds(float(db[0]), float(db[2]), float(db[1]), float(db[3]))
-    grid.fill_rect_bounds(float(hc[0]), float(hc[2]), float(hc[1]), float(hc[3]))
-    pickup_x = float(facility_zones["conveyors"]["intake_mainline"]["clean_pickup_xy"][0])
-    grid.fill_rect_bounds(0.4, pickup_x + 0.45, 14.05, 15.05)  # Extended intake mainline
-    grid.fill_rect_bounds(2.65, 3.65, 2.0, 14.55)             # Enclosed bypass tunnel
-    grid.fill_rect_bounds(4.60, 6.90, 8.50, 14.10)            # Decon intake & PASS return belts
+    grid.fill_rect_bounds(
+        float(hc[0]) - hc_t / 2.0,
+        float(hc[2]) + hc_t / 2.0,
+        float(hc[1]) - hc_t / 2.0,
+        float(hc[3]) + hc_t / 2.0,
+    )
+
+    conv = facility_zones["conveyors"]
+    im = conv["intake_mainline"]
+    bw = float(conv.get("belt_width_m", 0.88))
+    mainline_y = float(im["scanner_xy"][1])
+    pickup_x = float(im["clean_pickup_xy"][0])
+    grid.fill_rect_bounds(t_outer, pickup_x + 0.45, mainline_y - bw / 2.0 - 0.06, mainline_y + bw / 2.0 + 0.06)
+
+    by_wps = conv["enclosed_bypass_tunnel"]["waypoints_xy"]
+    by_x, by_y = float(by_wps[0][0]), float(by_wps[1][1])
+    grid.fill_rect_bounds(by_x - 0.50, by_x + 0.50, by_y - 0.50, mainline_y)
+    grid.fill_rect_bounds(by_x - 0.50, float(hc[0]), by_y - 0.50, by_y + 0.50)
+
+    di_x, di_y = map(float, facility_zones["gates"]["decon_intake_shutter"]["center_xy"])
+    dp_x, _ = map(float, facility_zones["gates"]["decon_pass_shutter"]["center_xy"])
+    grid.fill_rect_bounds(di_x - 0.45, dp_x + 0.45, di_y, mainline_y - bw / 2.0)
+
     a1 = facility_zones["cells"]["kuka_1_sorter"]["base_xyz"]
     grid.fill_rect_center(float(a1[0]), float(a1[1]), 1.0, 1.0)
     # Note: Floor-marked Load A/B, Buffer A/B & Empty Stack remain FREE for Forklift access!
 
-    # Storage bay mockup pallets (keepout footprints matching 3D colliders)
+    # 32-Slot Storage bay consolidated block keepouts (matching 4 consolidated 3D BlockColliders)
     for zone_id, zspec in facility_zones["storage_zones"].items():
-        sz = 1.32 if zone_id in ("A", "B") else 1.12
-        for sxy in zspec["slots_xy"]:
-            grid.fill_rect_center(float(sxy[0]), float(sxy[1]), sz, sz)
+        slots = zspec.get("slots_xy", [])
+        if not slots:
+            continue
+        half_pad = 0.66 if zone_id in ("A", "B") else 0.56
+        xs = [float(s[0]) for s in slots]
+        ys = [float(s[1]) for s in slots]
+        grid.fill_rect_bounds(min(xs) - half_pad, max(xs) + half_pad, min(ys) - half_pad, max(ys) + half_pad)
 
     return grid
 

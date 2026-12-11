@@ -1,4 +1,4 @@
-"""CPU-only unit tests for Nova Carter industrial safety features on the 29.5m x 17.8m facility."""
+"""CPU-only unit tests for Nova Carter industrial safety features on the 36.0m x 20.0m facility."""
 
 import json
 from pathlib import Path
@@ -48,15 +48,15 @@ def test_latching_estop_and_facility_interlock(configs):
     assert mon.is_motion_blocked() == (False, "OK")
 
 
-def test_workcell_keepout_zone_on_29_5m_facility(configs):
+def test_workcell_keepout_zone_on_36x20m_facility(configs):
     zones, specs = configs
-    mon = PatrolSafetyMonitor(zones, specs)  # auto-computes central_wall_x (18.60) + 0.35 = 18.95m
+    mon = PatrolSafetyMonitor(zones, specs)  # auto-computes central_wall_x (19.60) + 1.00/2 = 20.10m
 
-    assert mon.keepout_x_max_m == pytest.approx(18.95)
-    assert mon.check_position_keepout(21.35, 11.40) is None
+    assert mon.keepout_x_max_m == pytest.approx(20.10)
+    assert mon.check_position_keepout(23.22, 12.35) is None
     assert mon.in_keepout is False
 
-    ev = mon.check_position_keepout(18.20, 11.40)
+    ev = mon.check_position_keepout(19.40, 12.35)
     assert ev is not None
     assert ev.event_type == "KEEPOUT_VIOLATION"
     assert ev.requires_stop is True
@@ -145,31 +145,31 @@ def test_fleet_nav_package_is_pure_ros2_and_synced_with_scene_config():
             ), f"{fname} drifted between src/nuclear_fleet_nav and isaacsim/scene/facility!"
 
 
-def test_patrol_airlock_3s_decon_dwell_on_quarantine_exit(configs):
+def test_patrol_airlock_3stage_decon_dwell_on_quarantine_exit(configs):
     zones, specs = configs
     planner = PatrolPlanner(zones, specs)
-    route = planner.build_route(["A", "Q2", "B"], start_xy=(27.55, 12.20))
+    route = planner.build_route(["A", "Q2", "B"], start_xy=(33.60, 13.20))
     inside_wps = [w for w in route if w.zone_id == "AIRLOCK_INSIDE"]
     assert len(inside_wps) == 2
     assert inside_wps[0].decon_dwell_sec == pytest.approx(0.0)   # Clean -> Quarantine
-    assert inside_wps[1].decon_dwell_sec == pytest.approx(3.0)   # Quarantine -> Clean (3.0s decon!)
+    assert inside_wps[1].decon_dwell_sec == pytest.approx(4.0)   # Quarantine -> Clean (60s @ 15x = 4.0s!)
 
 
-def test_zone_based_dynamic_speed_limit_29_5m(configs):
+def test_zone_based_dynamic_speed_limit_36x20m(configs):
     zones, specs = configs
     mon = PatrolSafetyMonitor(zones, specs, corner_speed_mps=0.45, cruise_speed_mps=1.10)
 
-    # Open straight East Clean Lane middle (23.0, 11.40) -> cruise speed 1.10 m/s
-    assert mon.compute_zone_speed_limit(23.0, 11.40, in_transition=False) == pytest.approx(1.10)
-    # Near Patrol Airlock (x >= 26.55) -> 0.45 m/s
-    assert mon.compute_zone_speed_limit(27.0, 11.40, in_transition=False) == pytest.approx(0.45)
-    # Near Central Shielding Auto-Door (x <= 20.10) -> 0.45 m/s
-    assert mon.compute_zone_speed_limit(19.5, 11.40, in_transition=False) == pytest.approx(0.45)
-    # Deviation into Bay Entry (|y - 11.40| >= 0.6) -> 0.45 m/s
-    assert mon.compute_zone_speed_limit(23.0, 12.20, in_transition=False) == pytest.approx(0.45)
+    # Open straight East Clean Lane middle (26.0, 12.35) -> cruise speed 1.10 m/s
+    assert mon.compute_zone_speed_limit(26.0, 12.35, in_transition=False) == pytest.approx(1.10)
+    # Near Patrol Airlock (x >= 32.60) -> 0.45 m/s
+    assert mon.compute_zone_speed_limit(33.0, 12.35, in_transition=False) == pytest.approx(0.45)
+    # Near Central Shielding Auto-Door (x <= 21.10) -> 0.45 m/s
+    assert mon.compute_zone_speed_limit(20.5, 12.35, in_transition=False) == pytest.approx(0.45)
+    # Deviation into Bay Entry (|y - 12.35| >= 0.6) -> 0.45 m/s
+    assert mon.compute_zone_speed_limit(26.0, 13.10, in_transition=False) == pytest.approx(0.45)
     # Elevated ambient dose (>= 1.0 mSv/h) even in straight aisle -> 0.45 m/s
     mon.update_dose(1.2, now_sec=10.0)
-    assert mon.compute_zone_speed_limit(23.0, 11.40, in_transition=False) == pytest.approx(0.45)
+    assert mon.compute_zone_speed_limit(26.0, 12.35, in_transition=False) == pytest.approx(0.45)
 
 
 def test_low_battery_rtb_and_audit_logger(configs, tmp_path):
@@ -188,12 +188,12 @@ def test_low_battery_rtb_and_audit_logger(configs, tmp_path):
     audit.record(
         event="DECON_COMPLETE",
         zone_id="AIRLOCK_INSIDE",
-        position_xy=(27.55, 8.40),
+        position_xy=(33.60, 9.60),
         dose_msvh=0.12,
         cumulative_msv=0.0005,
         battery_pct=80.0,
         fsm_state="PATROLLING",
-        detail="3.0s airlock decon verified",
+        detail="3-stage airlock decon verified (60s @ 15x = 4s)",
     )
     lines = audit.audit_path.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 1
@@ -201,7 +201,7 @@ def test_low_battery_rtb_and_audit_logger(configs, tmp_path):
     assert row["event"] == "DECON_COMPLETE"
     assert row["zone_id"] == "AIRLOCK_INSIDE"
 
-    status = mon.to_status_dict((23.0, 11.40), alerts_total=2)
+    status = mon.to_status_dict((26.0, 12.35), alerts_total=2)
     assert status["robot_id"] == "nova_carter"
-    assert status["home_safe_xy"] == [27.55, 12.2]
-    assert status["q_safe_xy"] == [27.55, 2.2]
+    assert status["home_safe_xy"] == [33.6, 13.2]
+    assert status["q_safe_xy"] == [33.6, 2.5]

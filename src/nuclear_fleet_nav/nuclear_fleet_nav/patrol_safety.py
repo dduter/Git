@@ -100,10 +100,16 @@ class PatrolSafetyMonitor:
         self.has_patrol_airlock: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or central_wall_x is not None
         self.cross_aisle_x: float = float(lanes["cross_aisle_east"]["x_center_m"])
         if self.has_patrol_airlock:
-            pa_dwell = float(facility_zones.get("enclosures", {}).get("patrol_airlock", {}).get("decon_dwell_sec", 3.0))
+            pa_dwell = float(facility_zones.get("enclosures", {}).get("patrol_airlock", {}).get("decon_dwell_sec", 4.0))
             self.decon_dwell_sec = max(self.decon_dwell_sec, pa_dwell)
             if abs(keepout_x_max_m - 0.35) < 1e-6 and central_wall_x is not None:
-                keepout_x_max_m = float(central_wall_x) + 0.35
+                t_central = float(
+                    facility_zones.get("facility", {}).get(
+                        "central_wall_thickness_m",
+                        facility_zones.get("facility", {}).get("shielding_wall_thickness_m", 0.70),
+                    )
+                )
+                keepout_x_max_m = float(central_wall_x) + t_central / 2.0
 
         self.camera_mode: str = str(pcfg.get("camera_mode", "off"))
         self.last_snapshot_path: str = ""

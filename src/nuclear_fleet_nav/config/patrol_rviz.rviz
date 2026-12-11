@@ -187,10 +187,10 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.01
-      Scale: 34
+      Scale: 28
       Target Frame: <Fixed Frame>
-      X: 14.75
-      Y: 8.9
+      X: 18.0
+      Y: 10.0
 Window Geometry:
   Height: 820
   Width: 1200

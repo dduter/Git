@@ -6,7 +6,7 @@ Isaac Sim 프로젝트에서 실제로 사용하는 것만 모은 저장소입�
 
 ```
 isaacsim/            Isaac Sim 에셋·USD·실행 코드
-├── scene/           공용 환경 (방사성폐기물 용기 에셋 및 29.5m×17.8m 시설 씬)
+├── scene/           공용 환경 (방사성폐기물 용기 에셋 및 36.0m×20.0m 중형 차폐 시설 씬)
 └── nova_carter/     순찰로봇 (Nova Carter 센서 프루닝 · ROS 2 OmniGraph 설정)
 src/                 ROS 2 패키지
 ├── nuclear_interfaces/
@@ -29,10 +29,10 @@ USD끼리는 상대 경로로 참조하므로 `assets/`와 `usd/`의 상대 위�
 | 경로 | 내용 | 문서 |
 | --- | --- | --- |
 | `isaacsim/scene` | 200L 드럼, 손상 드럼 4종, 320L 오버팩, HIC, 16-pack 콘크리트 용기, 목재 팔레트와 배치 씬 2개. 생성 도구 포함 | [README](isaacsim/scene/README.md) |
-| `isaacsim/scene/facility` | `29.5m × 17.8m` 차폐 시설 3D 빌더, 산업안전 자동문·이중 에어락, 3분기 컨베이어, 3단계 지게차 교환 및 `sim_runner.py` | [README](isaacsim/scene/facility/README.md) |
+| `isaacsim/scene/facility` | `36.0m × 20.0m` 차폐 시설 3D 빌더(0.8~1.0m 차폐벽·납유리 핫셀·32슬롯 `PointInstancer`), 3단계 제염 자동문·에어락(`--decon-time-scale`), 3분기 컨베이어 및 `sim_runner.py` | [README](isaacsim/scene/facility/README.md) |
 | `isaacsim/nova_carter` | Nova Carter 순찰로봇 미사용 센서 프루닝(FPS 최적화), `/nova_carter` OmniGraph 설정, On-Demand 스냅샷 카메라 헬퍼 | [README](isaacsim/nova_carter/README.md) |
 | `src/nuclear_interfaces` | 프로젝트 공용 ROS 2 메시지·서비스·액션 인터페이스 | - |
-| `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰(`590×356` 정적 맵), 이중 에어락 핸드셰이크, 지게차 양보, ALARA 방사선 안전 대피 패키지 | - |
+| `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰(`720×400` 정적 맵), 이중 에어락 3단계 제염 핸드셰이크, 지게차 양보, ALARA 방사선 안전 대피 패키지 | - |
 | `src/nuclear_manager` | 중앙 시설 오케스트레이터, 산업안전 인터록 및 실시간 SCADA 웹 관제 대시보드(`8090`) | - |
 
 ## 원본에서 가져오지 않은 것

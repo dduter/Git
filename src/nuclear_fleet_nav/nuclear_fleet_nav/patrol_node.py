@@ -170,7 +170,8 @@ class NovaCarterPatrolNode(Node):
         self.cmd_vel_pub = self.create_publisher(Twist, "/nova_carter/cmd_vel", 10)
         self.gate_cmd_pub = self.create_publisher(String, "/facility/gate/cmd", 10)
         self.snapshot_req_pub = self.create_publisher(String, "/nova_carter/snapshot_request", 10)
-        self._door_states: Dict[str, str] = {}
+        self._door_states: dict[str, str] = {}
+        self._door_decon_info: dict[str, tuple[str, str]] = {}
         self.create_subscription(
             String, "/facility/gate/state", self._on_gate_state, 10, callback_group=self.cb_group
         )
@@ -456,6 +457,10 @@ class NovaCarterPatrolNode(Node):
             doors = data.get("doors", {})
             for gid, info in doors.items():
                 self._door_states[gid] = str(info.get("status", "UNKNOWN"))
+                self._door_decon_info[gid] = (
+                    str(info.get("decon_substage", "IDLE")),
+                    str(info.get("decon_progress_str", "")),
+                )
         except Exception:
             pass
 
@@ -463,15 +468,28 @@ class NovaCarterPatrolNode(Node):
         self, gate_id: str, desired: str, goal_handle, timeout_sec: float = 12.0, fallback_sec: float = 2.5
     ) -> bool:
         t0 = time.monotonic()
+        last_logged_substage = ""
         while (time.monotonic() - t0) < timeout_sec:
             if goal_handle.is_cancel_requested:
                 return False
             if gate_id in self._door_states:
+                substage, prog_str = self._door_decon_info.get(gate_id, ("IDLE", ""))
+                if substage != "IDLE" and substage != last_logged_substage:
+                    last_logged_substage = substage
+                    if substage in ("WASH", "AIR_DRY", "RPM_VERIFY"):
+                        self.safety.fsm_state = "DECON"
+                    if prog_str:
+                        self.get_logger().info(f"[3-STAGE DECON] {gate_id}: {prog_str}")
+                        self._log_debug("INFO", f"[3-STAGE DECON] {gate_id}: {prog_str}", phase="DECON")
                 if self._door_states[gate_id] == desired:
+                    if self.safety.fsm_state == "DECON":
+                        self.safety.fsm_state = "PATROLLING"
                     return True
             elif (time.monotonic() - t0) >= fallback_sec:
                 return True
             time.sleep(0.1)
+        if self.safety.fsm_state == "DECON":
+            self.safety.fsm_state = "PATROLLING"
         return False
 
     def _send_gate_cmd(self, gate_id: str, action: str, from_quarantine: bool = False) -> None:
@@ -929,7 +947,11 @@ class NovaCarterPatrolNode(Node):
                                 self._wait_for_door_status("patrol_airlock_south", "CLOSED", goal_handle)
                             self._send_gate_cmd("patrol_airlock_north", "OPEN", from_quarantine=True)
                             if not self.use_mock_nav:
-                                self._wait_for_door_status("patrol_airlock_north", "OPEN", goal_handle, timeout_sec=15.0)
+                                # Supports both 15.0x demo dwell (4.0s) and 1.0x real-time dwell (60.0s)
+                                self._wait_for_door_status(
+                                    "patrol_airlock_north", "OPEN", goal_handle, timeout_sec=75.0, fallback_sec=4.5
+                                )
+                            self._audit("DECON_COMPLETE", wp.zone_id, "3stage_wash_dry_rpm_pass")
                         else:
                             self._send_gate_cmd("patrol_airlock_north", "CLOSE")
                             if not self.use_mock_nav:

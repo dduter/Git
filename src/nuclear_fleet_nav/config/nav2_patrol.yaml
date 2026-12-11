@@ -24,8 +24,8 @@ amcl:
     robot_model_type: "nav2_amcl::DifferentialMotionModel"
     set_initial_pose: True
     initial_pose:
-      x: 27.55
-      y: 12.2
+      x: 33.60
+      y: 13.20
       z: 0.0
       yaw: 3.14159
     transform_tolerance: 0.5

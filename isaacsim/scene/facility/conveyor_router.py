@@ -1,17 +1,17 @@
 """3-Branch Radiation-Ordered Conveyor Router & Single-Forklift 3-Step Clean Pallet Exchange.
 
 Pure Python (zero ROS 2 / zero Isaac Sim pxr imports).
-Matches the revised 29.5m x 17.8m facility:
+Matches the realistic mid-scale 36.0m x 20.0m facility (Option B):
 - Intake ordering along +X (HIGHEST -> LOWEST):
   [1] Diverter #1 (>2.0 mSv/h or Damaged) -> Enclosed Shielded Bypass -> Hot Cell
   [2] Diverter #2 (>4.0 Bq/cm^2) -> Decon Booth (In-Booth Sensor)
       - PASS (<=4.0 Bq/cm^2) -> Clean PASS Auto Shutter -> Clean Return Belt -> [3] Clean Pickup -> Original Grade (A or B)
       - FAIL (>4.0 Bq/cm^2)  -> Sealed Direct FAIL Shutter -> Hot Cell (Zero Open-Air Exposure!)
-  [3] Clean Direct (MID A / LOW B) -> [3] Clean Pickup (10.65, 14.55) -> ARM #1 (12.50, 14.55)
-      -> 7 o'clock Load A (11.40, 12.70) or 5 o'clock Load B (13.60, 12.70)
+  [3] Clean Direct (MID A / LOW B) -> [3] Clean Pickup (10.85, 15.55) -> ARM #1 (12.70, 15.55)
+      -> 7 o'clock Load A (11.60, 13.70) or 5 o'clock Load B (13.80, 13.70)
 - Single-Forklift 3-Step Clean Pallet Exchange (replaces North pallet tunnels & outfeed rails):
-  Step 1: Full 4-drum pallet reverses 0.70m straight South -> Buffer A (11.40, 10.70) / Buffer B (13.60, 10.70)
-  Step 2: Empty pallet from NE Empty Stack (17.20, 16.20) refills Load A (from West) / Load B (from East) FIRST
+  Step 1: Full 4-drum pallet reverses 0.70m straight South -> Buffer A (11.60, 11.70) / Buffer B (13.80, 11.70)
+  Step 2: Empty pallet from NE Empty Stack (17.60, 17.60) refills Load A (from West) / Load B (from East) FIRST
   Step 3: Full 4-drum pallet at Buffer A/B is picked up & delivered via Clean Auto-Door -> Bay A / Bay B
 - South Empty 320L Overpack + 1x1 Pallet Auto-Supply + Internal 320L Lid Magazine + Sealed Exit Airlock
 """
@@ -53,7 +53,7 @@ class ActiveDrum:
     route: str                     # HIGH_DOSE_BYPASS | DECON_PASS | DECON_FAIL | CLEAN_DIRECT
     waypoints: List[Tuple[float, float]]
     wp_index: int = 0
-    xy: Tuple[float, float] = (-1.10, 14.55)
+    xy: Tuple[float, float] = (-1.20, 15.55)
     z: float = 0.65
     state: str = "MOVING"          # MOVING | DECON_PROCESSING | DELIVERED
     dwell_remaining: float = 0.0
@@ -112,6 +112,15 @@ class FacilityConveyorRouter:
             "DECON_FAIL": 0,
             "CLEAN_DIRECT": 0,
         }
+
+        gates = self.cfg["gates"]
+        im = self.cfg["conveyors"]["intake_mainline"]
+        self._xy_decon_intake = (round(float(gates["decon_intake_shutter"]["center_xy"][0]), 2), round(float(gates["decon_intake_shutter"]["center_xy"][1]), 2))
+        self._xy_turntable = (round(float(self.cfg["enclosures"]["decon_booth"]["turntable_xy"][0]), 2), round(float(self.cfg["enclosures"]["decon_booth"]["turntable_xy"][1]), 2))
+        self._xy_decon_pass = (round(float(gates["decon_pass_shutter"]["center_xy"][0]), 2), round(float(gates["decon_pass_shutter"]["center_xy"][1]), 2))
+        self._xy_return_merge = (round(float(im["return_merge_xy"][0]), 2), round(float(im["return_merge_xy"][1]), 2))
+        self._xy_decon_fail = (round(float(gates["decon_fail_shutter"]["center_xy"][0]), 2), round(float(gates["decon_fail_shutter"]["center_xy"][1]), 2))
+        self._xy_bypass_shutter = (round(float(gates["bypass_entry_shutter"]["center_xy"][0]), 2), round(float(gates["bypass_entry_shutter"]["center_xy"][1]), 2))
 
     def _spawn_pallet(self, kind: str, lane: str, xy: Tuple[float, float], z: float) -> MockupPalletState:
         self._pallet_seq += 1
@@ -299,20 +308,21 @@ class FacilityConveyorRouter:
 
             if dist <= step_d + 1e-6:
                 drum.xy = (tx, ty)
-                if (round(tx, 2), round(ty, 2)) == (5.05, 8.50):
+                rxy = (round(tx, 2), round(ty, 2))
+                if rxy == self._xy_decon_intake:
                     self.doors.request_open("decon_intake_shutter", drum.spec.drum_id)
-                elif (round(tx, 2), round(ty, 2)) == (5.55, 5.80):
+                elif rxy == self._xy_turntable:
                     self.doors.request_close("decon_intake_shutter", drum.spec.drum_id)
                     drum.dwell_remaining = 0.5
-                elif (round(tx, 2), round(ty, 2)) == (6.45, 8.50) and drum.route == "DECON_PASS":
+                elif rxy == self._xy_decon_pass and drum.route == "DECON_PASS":
                     self.doors.request_close("decon_intake_shutter", drum.spec.drum_id)
                     self.doors.step(2.0)
                     self.doors.request_open("decon_pass_shutter", drum.spec.drum_id, decon_pass=True)
-                elif (round(tx, 2), round(ty, 2)) == (6.45, 14.55) and drum.route == "DECON_PASS":
+                elif rxy == self._xy_return_merge and drum.route == "DECON_PASS":
                     self.doors.request_close("decon_pass_shutter", drum.spec.drum_id)
-                elif (round(tx, 2), round(ty, 2)) == (7.20, 5.60) and drum.route == "DECON_FAIL":
+                elif rxy == self._xy_decon_fail and drum.route == "DECON_FAIL":
                     self.doors.request_open("decon_fail_shutter", drum.spec.drum_id, decon_fail=True)
-                elif (round(tx, 2), round(ty, 2)) == (7.20, 2.50) and drum.route == "HIGH_DOSE_BYPASS":
+                elif rxy == self._xy_bypass_shutter and drum.route == "HIGH_DOSE_BYPASS":
                     self.doors.request_open("bypass_entry_shutter", drum.spec.drum_id)
 
                 drum.wp_index += 1
