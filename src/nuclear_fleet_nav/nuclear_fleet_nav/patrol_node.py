@@ -52,9 +52,24 @@ except ImportError:
 
 def _find_workspace_root() -> Path:
     for candidate in [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]:
-        if (candidate / "config" / "facility_zones.yaml").is_file():
+        if (candidate / "src" / "nuclear_fleet_nav").is_dir() or (candidate / ".git").exists():
             return candidate
-    return Path(__file__).resolve().parents[4]
+    return Path.cwd()
+
+
+def _default_config_dir() -> Path:
+    src_cfg = Path(__file__).resolve().parents[1] / "config"
+    if (src_cfg / "facility_zones.yaml").is_file():
+        return src_cfg
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        share_cfg = Path(get_package_share_directory("nuclear_fleet_nav")) / "config"
+        if (share_cfg / "facility_zones.yaml").is_file():
+            return share_cfg
+    except Exception:
+        pass
+    return src_cfg
 
 
 def _yaw_to_quat_zw(yaw_rad: float) -> Tuple[float, float]:
@@ -88,7 +103,7 @@ class NovaCarterPatrolNode(Node):
         super().__init__("nova_carter_patrol_node")
 
         default_root = _find_workspace_root()
-        self.declare_parameter("config_dir", str(default_root / "config"))
+        self.declare_parameter("config_dir", str(_default_config_dir()))
         self.declare_parameter("facility_zones_file", "facility_zones.yaml")
         self.declare_parameter("log_dir", str(default_root / "logs"))
         self.declare_parameter("use_mock_nav", False)
@@ -100,7 +115,7 @@ class NovaCarterPatrolNode(Node):
         self.declare_parameter("max_detour_attempts", 3)
         self.declare_parameter("continuous_patrol", False)
         self.declare_parameter("continuous_interval_sec", 5.0)
-        self.declare_parameter("continuous_zones", ["A", "B", "C", "Q2", "Q1"])
+        self.declare_parameter("continuous_zones", ["B", "A", "Q2", "Q1"])
         self.declare_parameter("enable_facility_interlock", False)
         self.declare_parameter("nav2_action_name", "/nova_carter/navigate_to_pose")
 

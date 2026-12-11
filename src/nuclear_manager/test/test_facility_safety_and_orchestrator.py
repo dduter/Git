@@ -11,13 +11,13 @@ from nuclear_manager.facility_safety import FacilitySafetyEngine
 from nuclear_manager.rule_validator import InspectionInput, RuleValidator
 from nuclear_manager.safety_guard import SafetyGuard
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+PKG_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
 def safety_setup(tmp_path):
-    drum_specs = yaml.safe_load((REPO_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
-    facility_zones = yaml.safe_load((REPO_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
+    drum_specs = yaml.safe_load((PKG_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
+    facility_zones = yaml.safe_load((PKG_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
     guard = SafetyGuard(drum_specs)
     validator = RuleValidator(drum_specs, facility_zones, guard)
     engine = FacilitySafetyEngine(drum_specs, facility_zones, guard, validator, log_dir=tmp_path)
@@ -577,3 +577,66 @@ def test_post_decon_auto_dispatch_idempotency_backpressure_and_layout(safety_set
     assert "decon_booth_rect" in snap["facility_layout"]
     assert "automated_gates" in snap
     assert snap["backpressure_hold"] is False
+
+
+def test_scada_facility_endpoints_and_rbac(tmp_path: Path):
+    snap_png = tmp_path / "snap_test.png"
+    snap_png.write_bytes(b"\x89PNG\r\n\x1a\nTEST")
+
+    gate_calls = []
+    snap_calls = []
+    srv = DashboardServer(
+        host="127.0.0.1",
+        port=0,
+        get_status_cb=lambda: {"safety_state": "NORMAL", "facility_automation": {"doors": {}, "conveyor": {}, "snapshots": []}},
+        estop_cb=lambda r, o: (True, "ok"),
+        reset_cb=lambda o, n, a="": (True, "ok"),
+        patrol_cb=lambda z, s, o: (True, "ok"),
+        clear_lanes_cb=lambda o: (True, "ok"),
+        mock_drum_cb=lambda p, o: (True, "ok"),
+        facility_gate_cb=lambda g, a, o, fq, ls: (gate_calls.append((g, a)), (True, "gate_ok"))[1],
+        facility_snapshot_cb=lambda r, o: (snap_calls.append(r), (True, "snap_ok"))[1],
+        facility_conveyor_cb=lambda b, o: (True, "conv_ok"),
+        facility_snapshot_file_cb=lambda fn: snap_png.read_bytes() if fn == "snap_test.png" else None,
+    )
+    srv.start()
+    port = srv._server.server_address[1]
+    try:
+        for ep, payload in (
+            ("/api/facility/gate", {"gate_id": "patrol_airlock_north", "action": "OPEN", "operator_id": "MGR-001"}),
+            ("/api/facility/snapshot", {"reason": "UNIT_TEST", "operator_id": "MGR-001"}),
+        ):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{ep}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                assert resp.status == 200
+        assert gate_calls == [("patrol_airlock_north", "OPEN")]
+        assert snap_calls == ["UNIT_TEST"]
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/facility/snapshot_file/snap_test.png", timeout=3) as resp:
+            assert resp.status == 200
+            assert resp.read().startswith(b"\x89PNG")
+    finally:
+        srv.stop()
+
+
+def test_independent_configs_remain_synced_across_packages():
+    """Ensure independent package configs stay aligned across ROS 2 packages (and isaacsim/ when co-located)."""
+    mgr_cfg = PKG_ROOT / "config"
+    fleet_cfg = PKG_ROOT.parent / "nuclear_fleet_nav" / "config"
+    isaac_cfg = PKG_ROOT.parents[1] / "isaacsim" / "config"
+
+    for fname in ("facility_zones.yaml", "facility_2lane_zones.yaml", "drum_specs.yaml"):
+        base_data = yaml.safe_load((mgr_cfg / fname).read_text(encoding="utf-8"))
+        if (fleet_cfg / fname).is_file():
+            assert yaml.safe_load((fleet_cfg / fname).read_text(encoding="utf-8")) == base_data, (
+                f"nuclear_fleet_nav/config/{fname} drifted from nuclear_manager/config/{fname}"
+            )
+        if (isaac_cfg / fname).is_file():
+            assert yaml.safe_load((isaac_cfg / fname).read_text(encoding="utf-8")) == base_data, (
+                f"isaacsim/config/{fname} drifted from nuclear_manager/config/{fname}"
+            )

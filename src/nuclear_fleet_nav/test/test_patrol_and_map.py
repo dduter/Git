@@ -1,19 +1,23 @@
 """CPU-only unit tests for static 2D map generation, cross-aisle patrol routing, Forklift yield, and detour recovery."""
 
 from pathlib import Path
+import sys
 import yaml
 import pytest
 
-from nuclear_fleet_nav.map_generator import build_facility_map
-from nuclear_fleet_nav.patrol_planner import PatrolPlanner
+PKG_ROOT = Path(__file__).resolve().parents[1]
+if str(PKG_ROOT) not in sys.path:
+    sys.path.insert(0, str(PKG_ROOT))
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+from nuclear_fleet_nav.map_generator import build_facility_map  # noqa: E402
+from nuclear_fleet_nav.patrol_planner import PatrolPlanner  # noqa: E402
+from nuclear_fleet_nav.patrol_safety import PatrolSafetyMonitor  # noqa: E402
 
 
 @pytest.fixture
 def configs():
-    zones = yaml.safe_load((REPO_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
-    specs = yaml.safe_load((REPO_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
+    zones = yaml.safe_load((PKG_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
+    specs = yaml.safe_load((PKG_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
     return zones, specs
 
 
@@ -111,3 +115,52 @@ def test_blocked_lane_triggers_cross_aisle_detour_and_dose_spike_alert(configs):
     detour_ids = [w.zone_id for w in detour.detour_waypoints]
     assert "CROSS_AISLE_MID" in detour_ids
     assert "Q2" in detour_ids and "Q1" in detour_ids
+
+
+def test_canonical_facility_map_and_airlock_q_safe_retreat():
+    facility_cfg = yaml.safe_load((PKG_ROOT / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+    drum_specs = yaml.safe_load((PKG_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
+
+    grid = build_facility_map(facility_cfg, resolution=0.05)
+    assert grid.width == 590   # 29.5m / 0.05m
+    assert grid.height == 356  # 17.8m / 0.05m
+    for wp in facility_cfg["robots"]["patrol_carter"]["patrol_waypoints_xy"]:
+        assert grid.is_free(wp[0], wp[1]), f"Waypoint blocked on facility map: {wp}"
+
+    # Floor-marked Load A/B, Buffer A/B, Empty Stack & side-entry approach points must stay FREE
+    pz = facility_cfg["pallet_zones"]
+    for key in ("load_a", "load_b", "buffer_a", "buffer_b", "empty_pallet_stack"):
+        xy = pz[key]["center_xy"]
+        assert grid.is_free(xy[0], xy[1]), f"Pallet zone blocked on 2D map: {key} {xy}"
+    assert grid.is_free(*pz["load_a"]["refill_approach_xy"])
+    assert grid.is_free(*pz["load_b"]["refill_approach_xy"])
+
+    planner = PatrolPlanner(facility_cfg, drum_specs)
+    safety = PatrolSafetyMonitor(facility_cfg, drum_specs)
+
+    assert planner.has_patrol_airlock and safety.has_patrol_airlock
+    assert planner.home_safe_xy == (27.55, 12.20)
+    route = planner.build_route(["B", "A", "Q2", "Q1", "B"], start_xy=planner.home_safe_xy)
+    zids = [wp.zone_id for wp in route]
+    assert "AIRLOCK_NORTH_WAIT" in zids and "AIRLOCK_INSIDE" in zids and "AIRLOCK_SOUTH_EXIT" in zids
+    return_airlocks = [wp for wp in route if wp.zone_id == "AIRLOCK_INSIDE" and wp.decon_dwell_sec >= 3.0]
+    assert len(return_airlocks) == 1
+
+    t_q, xy_q = safety.select_safe_retreat_target((22.0, 2.2))
+    assert t_q == "Q_SAFE" and xy_q == (27.55, 2.20)
+    t_c, xy_c = safety.select_safe_retreat_target((22.0, 11.4))
+    assert t_c == "HOME_SAFE" and xy_c == (27.55, 12.20)
+
+    # 29.5m Forklift yield & speed-limit alignment checks:
+    # Forklift in West Hall (16.10, 9.50 < central_wall_x 18.60) must NOT lock East Clean Storage
+    assert planner.evaluate_forklift_yield((25.25, 11.40), (16.10, 9.50)).should_yield is False
+    # Forklift inside East Clean Storage (21.35, 11.40 >= 18.60) MUST trigger YIELD_AISLE_LOCK:CLEAN
+    yld_east = planner.evaluate_forklift_yield((25.25, 11.40), (21.35, 11.40))
+    assert yld_east.should_yield is True and "YIELD_AISLE_LOCK:CLEAN" in yld_east.reason
+    assert planner.yield_standoff_points["CROSS_AISLE"] == (27.55, 8.40)
+
+    # Straight East Clean Lane cruises at 1.10 m/s; near gate/airlock/bay slows to 0.45 m/s
+    assert safety.compute_zone_speed_limit(23.0, 11.40) == pytest.approx(1.10)
+    assert safety.compute_zone_speed_limit(19.5, 11.40) == pytest.approx(0.45)
+    assert safety.compute_zone_speed_limit(27.0, 11.40) == pytest.approx(0.45)
+    assert safety.compute_zone_speed_limit(23.0, 12.50) == pytest.approx(0.45)

@@ -65,6 +65,7 @@ class PatrolPlanner:
         central_wall_x = facility_zones.get("facility", {}).get("central_wall_x_m")
         self.has_patrol_airlock: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or "clean_auto_door" in facility_zones.get("gates", {})
         self.storage_divider_y: float = float(facility_zones.get("facility", {}).get("storage_divider_y_m", -0.3))
+        self.east_storage_x_min: float = float(central_wall_x) if central_wall_x is not None else 0.0
         self.keepout_x_max_m: float = (float(central_wall_x) + 0.35) if central_wall_x is not None else 0.35
 
         lanes = facility_zones["lanes"]
@@ -103,10 +104,11 @@ class PatrolPlanner:
             self.zone_waypoints[z_id] = wp
 
         # Safe pull-off pockets along East Cross-Aisle & lane margins for yielding to Forklift B
+        cross_standoff = self.airlock_inside_xy if self.has_patrol_airlock else (self.cross_aisle_x, 0.0)
         self.yield_standoff_points: Dict[str, Tuple[float, float]] = {
             "CLEAN": (self.cross_aisle_x, self.clean_lane_y),
             "QUARANTINE": (self.cross_aisle_x, self.quarantine_lane_y),
-            "CROSS_AISLE": (self.cross_aisle_x, 0.0),
+            "CROSS_AISLE": cross_standoff,
         }
 
     def classify_lane(self, x: float, y: float) -> str:
@@ -232,8 +234,8 @@ class PatrolPlanner:
             )
 
         # 2b. Aisle-level mutual exclusion (Aisle Lock): prohibit simultaneous presence in the same
-        # storage aisle when Forklift B is operating east of the shielded gate (fx >= 0.0)
-        if f_lane in ("CLEAN", "QUARANTINE") and fx >= 0.0:
+        # storage aisle when Forklift B is operating east of the central shielding wall
+        if f_lane in ("CLEAN", "QUARANTINE") and fx >= self.east_storage_x_min:
             if p_lane == f_lane:
                 return YieldDecision(
                     True,

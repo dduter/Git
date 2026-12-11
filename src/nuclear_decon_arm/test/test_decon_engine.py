@@ -10,7 +10,7 @@ from nuclear_decon_arm.decon_engine import (
     DrumSurfaceGrid,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+PKG_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_spray_away_or_backface_does_not_clean_drum():
@@ -125,7 +125,7 @@ def test_estop_abort_closes_both_valves_and_locks_shutters():
     assert tel.max_bq_cm2 > KORAD_SURFACE_LIMIT_BQ_CM2
 
 
-def test_lrs_drain_sump_interlock_and_ur10_poc6_compiles():
+def test_lrs_drain_sump_interlock():
     fsm = DeconProcessFSM(drain_sump_capacity_l=10.0)
     fsm.lrs_pump_fault = True
     fsm.drain_effluent_l = 9.5  # 95% >= 90% interlock
@@ -138,39 +138,40 @@ def test_lrs_drain_sump_interlock_and_ur10_poc6_compiles():
     assert fsm.sump_level_pct <= 30.0
     assert fsm.can_start()[0] is True
 
-    poc6 = REPO_ROOT / "src" / "nuclear_decon_arm" / "scripts" / "poc6_decon_arm_sim.py"
-    assert poc6.is_file()
-    py_compile.compile(str(poc6), doraise=True)
 
-
-def test_isaacpjt_decon_booth_builder_is_cpu_import_safe_and_yaml_aligned():
+def test_decon_arm_package_is_pure_ros2_and_synced_with_isaacsim_if_present():
+    """Ensure nuclear_decon_arm has zero Isaac Sim dependencies while staying synced when monorepo is present."""
+    import ast
     import sys
 
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-    from isaacpjt.decon_booth.decon_booth_builder import (
-        load_decon_booth_config,
-        local_point_to_world,
-        solve_ur10_planar_6dof_ik,
-    )
+    forbidden = {"isaacsim", "omni", "pxr", "isaacpjt"}
+    py_files = sorted(p for p in PKG_ROOT.rglob("*.py") if "__pycache__" not in p.parts)
+    assert len(py_files) >= 4
+    for py_path in py_files:
+        py_compile.compile(str(py_path), doraise=True)
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] not in forbidden, f"{py_path} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module.split(".")[0] not in forbidden, f"{py_path} imports {node.module}"
 
-    cfg = load_decon_booth_config(REPO_ROOT / "config" / "facility_zones.yaml")
-    assert cfg["booth_prim_path"] == "/World/Facility/Enclosures/DeconBooth"
-    assert cfg["booth_rect_xy"] == [3.90, 3.80, 7.20, 8.50]
-    assert cfg["turntable_center_xyz"] == (5.55, 5.80, 0.0)
-    assert cfg["default_spray_mode"] == "cone"
+    isaac_dir = PKG_ROOT.parents[1] / "isaacsim"
+    if (isaac_dir / "decon_booth" / "decon_fsm.py").is_file():
+        if str(isaac_dir) not in sys.path:
+            sys.path.insert(0, str(isaac_dir))
+        from decon_booth.decon_fsm import DeconProcessFSM as SimDeconFSM
 
-    world_pt = local_point_to_world(cfg["turntable_center_xyz"], cfg["yaw_deg"], (0.0, 1.55, 0.16))
-    assert abs(world_pt[0] - 5.55) < 1e-6
-    assert abs(world_pt[1] - 7.35) < 1e-6
-
-    q = solve_ur10_planar_6dof_ik((-1.15, 0.0, 0.42), (-0.60, 0.0, 0.65), (1.0, 0.0, 0.0))
-    assert q.shape == (6,)
-    assert all(abs(float(v)) <= 3.2 for v in q)
-
-    exporter = REPO_ROOT / "isaacpjt" / "decon_booth" / "export_decon_booth_usd.py"
-    assert exporter.is_file()
-    py_compile.compile(str(exporter), doraise=True)
+        ros_fsm = DeconProcessFSM(chem_duration_sec=8.0, rinse_duration_sec=8.0, dry_duration_sec=2.0)
+        sim_fsm = SimDeconFSM(chem_duration_sec=8.0, rinse_duration_sec=8.0, dry_duration_sec=2.0)
+        ros_fsm.start("SYNC_CHK", scenario="spot", seed=42)
+        sim_fsm.start("SYNC_CHK", scenario="spot", seed=42)
+        for _ in range(50):
+            t1 = ros_fsm.step(0.1)
+            t2 = sim_fsm.step(0.1)
+            assert t1.stage == t2.stage
+            assert t1.max_bq_cm2 == pytest.approx(t2.max_bq_cm2)
 
 
 def test_decon_ros_bridge_estop_aborts_loading_and_blocks_duplicate_start():

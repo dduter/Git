@@ -1,25 +1,26 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
 - **마지막 작업 PC**: 개인 PC (Ubuntu 24.04 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-11 08:50 · **브랜치**: `yongsoo`
-- **담당 범위**: 시설 씬·자동문·3분기 컨베이어(`isaacpjt/facility/`) + 순찰(`nuclear_fleet_nav`) + 관제·SCADA(`nuclear_manager`) + 제염(`nuclear_decon_arm`)
+- **마지막 갱신**: 2026-12-11 11:20 · **브랜치**: `yongsoo` (`origin/project` 구조 분리 + `29.5m × 17.8m` 개정 씬 통합 완료)
+- **담당 범위**: Isaac Sim 독립 환경(`isaacsim/{facility,decon_booth,nova_carter,assets,config}`) + ROS 2 독립 패키지(`src/{nuclear_interfaces,nuclear_fleet_nav,nuclear_manager,nuclear_decon_arm}`)
 
 ## 1. 완료 및 검증 요약 (100% PASS)
-- **버전 표기(`v6`) 전면 제거 및 정식 기본값 승격**:
-  - `isaacpjt/facility_v6/` → `isaacpjt/facility/` (`facility_builder.py`, `sim_runner.py`, `test_facility.py`), USD 경로 `/World/Facility`, SCADA API `/api/facility/*` 통일.
-  - 확정 시설(`27.5×17.8m`)을 정식 기본값(`config/facility_zones.yaml`, `config/nav2_patrol.yaml`, `config/maps/facility.pgm/.yaml`, `patrol_nav2.launch.py` 기본맵)으로 승격; 구버전 `18×13m` PoC는 `config/facility_2lane_zones.yaml`, `config/nav2_patrol_2lane.yaml`로 보존.
-  - `FacilitySafetyEngine`·`build_facility_map()`이 정식/2-라인 설정을 자동 호환하도록 정리.
-- **빌드·단위 검증**: `colcon build --symlink-install` 전 4개 패키지 통과, **`48 / 48 PASS`** (`3.42s`, 0 skipped), 잔존 `v6` 참조 0건 확인.
+- **`29.5m × 17.8m` 개정 시설 씬 정식 반영**:
+  - 북측 밀폐벽(`NorthWall_Solid`), `FloorBase` `Z=+0.002m` (+2mm), `ARM #1 (12.50, 14.55)` 7시/5시 바닥 마킹 `Load A/B` + 남쪽 `0.70m` 임시 거치 3단계 지게차 교환(`STEP1_TO_BUFFER → STEP2_REFILL_EMPTY → STEP3_DELIVER_BAY`), 고정 카메라 2대, `HOME_SAFE (27.55, 12.20)` / `Q_SAFE (27.55, 2.20)`, `590×356` Nav2 맵 동기화.
+- **`isaacsim/` ↔ `src/` 100% 상호 무의존 완전 분리**:
+  - 루트 `config/` 및 임시 `isaacpjt/` 완전 제거 → `isaacsim/config/`, `src/nuclear_fleet_nav/{config,maps}/`, `src/nuclear_manager/config/` 독립 내장.
+  - `isaacsim/__init__.py` 미생성 및 하위 폴더 기준 import로 NVIDIA 공식 `isaacsim` 패키지 충돌 원천 차단, 양방향 교차 import 0건.
+- **5단계 검증 통과**: 클린 `colcon build` 4개 패키지 통과, 통합 **`51 / 51 PASS`**, `/tmp` 물리 격리(`isaacsim/` 단독 `5 passed` + 도면 PNG / `src/` 단독 `46 passed` + 3개 노드 실기동) 전부 통과.
 
 ## 2. 다음 PC별 할 일 (Next Steps)
-1. **작업 시작 전**: `git pull origin yongsoo` (다른 PC에서 NVIDIA 캐시 복원 시 `isaacpjt/assets/cache_facility_assets.py`).
-2. **남은 미세 마감 3건 (선택·우선순위순)**:
-   - `isaacpjt/facility/facility_builder.py` `FloorBase`를 `Z=+0.002m`로 2mm 상향 (`add_default_ground_plane()` 파란 그리드 비침 제거).
-   - `dashboard_server.py` 중앙 2D 미니맵(`mapCanvas`)을 `18×13m` → `27.5×17.8m` 도면으로 동기화 & 브라우저 화면 확인.
-   - 2-PC 폐쇄망 분산 또는 `--no-teammate-robots` 경량 모드로 `30 FPS+` 확인.
-3. **실행 명령**: 상세 실행법은 `isaacpjt/facility/README.md` 참조 (`ROS_DOMAIN_ID=129`).
-4. **팀원 연동**: 최종 4드럼 팔레트 USD 수령 시 `mockup_pallet_factory.py` 교체 · `ARM #1/#2`·`Forklift` 제어기 연결.
+1. **GPU PC 단독 렌더링·FPS 즉시 확인 (ROS 2 불필요)**:
+   ```bash
+   env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
+     ~/isaacsim/python.sh isaacsim/facility/sim_runner.py --no-ros2
+   ```
+2. **ROS 2 단독 빌드·실행**: `colcon build --symlink-install && source install/setup.bash` 후 `ros2 launch nuclear_fleet_nav patrol_nav2.launch.py` / `ros2 launch nuclear_manager manager.launch.py`.
+3. **NVIDIA 공식 에셋 캐시 복원 (GPU PC 최초 1회)**: `~/isaacsim/python.sh isaacsim/assets/cache_facility_assets.py` 및 `cache_water_tank.py`.
 
 ## 3. 환경 주의사항
-- Isaac Sim Python 3.11 실행 시 부모 쉘의 `/opt/ros/jazzy` 혼입 금지 → 반드시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH` + 내장 `jazzy/lib` 전용 `LD_LIBRARY_PATH` 사용.
+- Isaac Sim Python 3.11 실행 시 부모 쉘의 `/opt/ros/jazzy` 혼입 금지 → 반드시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH` 사용 (ROS 브리지 켜면 내장 `jazzy/lib` `LD_LIBRARY_PATH` 지정).
 - 자동화 테스트 격리: `ROS_DOMAIN_ID=59` + 명시적 PID 종료 (`pkill -f` 금지), 팀 통합: `ROS_DOMAIN_ID=129`.

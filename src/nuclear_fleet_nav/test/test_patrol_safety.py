@@ -2,19 +2,22 @@
 
 import json
 from pathlib import Path
+import sys
 import yaml
 import pytest
 
-from nuclear_fleet_nav.patrol_planner import PatrolPlanner
-from nuclear_fleet_nav.patrol_safety import PatrolAuditLogger, PatrolSafetyMonitor
+PKG_ROOT = Path(__file__).resolve().parents[1]
+if str(PKG_ROOT) not in sys.path:
+    sys.path.insert(0, str(PKG_ROOT))
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+from nuclear_fleet_nav.patrol_planner import PatrolPlanner  # noqa: E402
+from nuclear_fleet_nav.patrol_safety import PatrolAuditLogger, PatrolSafetyMonitor  # noqa: E402
 
 
 @pytest.fixture
 def configs():
-    zones = yaml.safe_load((REPO_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
-    specs = yaml.safe_load((REPO_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
+    zones = yaml.safe_load((PKG_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
+    specs = yaml.safe_load((PKG_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
     return zones, specs
 
 
@@ -136,15 +139,23 @@ def test_live_alara_dose_spike_high_dose_retreat_and_cumulative_integration(conf
     assert mon.is_motion_blocked() == (False, "OK")
 
 
-def test_carter_usd_setup_helper_is_import_safe():
-    """Teammate Isaac Sim scripts must be able to import helpers without launching SimulationApp."""
-    from nuclear_fleet_nav.carter_usd_setup import (
-        configure_carter_ros2_namespace,
-        prune_unused_carter_sensors,
-    )
+def test_fleet_nav_package_is_pure_ros2_without_isaacsim_deps():
+    """ROS 2 nuclear_fleet_nav package must remain 100% decoupled from Isaac Sim / pxr / omni."""
+    import ast
+    import py_compile
 
-    assert callable(prune_unused_carter_sensors)
-    assert callable(configure_carter_ros2_namespace)
+    forbidden = {"isaacsim", "omni", "pxr", "isaacpjt"}
+    py_files = sorted(p for p in PKG_ROOT.rglob("*.py") if "__pycache__" not in p.parts)
+    assert len(py_files) >= 6
+    for py_path in py_files:
+        py_compile.compile(str(py_path), doraise=True)
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] not in forbidden, f"{py_path} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module.split(".")[0] not in forbidden, f"{py_path} imports {node.module}"
 
 
 def test_quarantine_to_clean_decon_dwell_disabled_by_default_and_configurable(configs):

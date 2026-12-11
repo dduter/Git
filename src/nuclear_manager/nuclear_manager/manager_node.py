@@ -75,11 +75,26 @@ from nuclear_manager.safety_guard import SafetyGuard
 
 
 def _find_workspace_root() -> Path:
-    """Locate the repository root containing config/drum_specs.yaml regardless of colcon install layout."""
+    """Locate workspace root for logs/ regardless of colcon install layout."""
     for candidate in [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]:
-        if (candidate / "config" / "drum_specs.yaml").is_file():
+        if (candidate / "src" / "nuclear_manager").is_dir() or (candidate / ".git").exists():
             return candidate
-    return Path(__file__).resolve().parents[4]
+    return Path.cwd()
+
+
+def _default_config_dir() -> Path:
+    src_cfg = Path(__file__).resolve().parents[1] / "config"
+    if (src_cfg / "drum_specs.yaml").is_file():
+        return src_cfg
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        share_cfg = Path(get_package_share_directory("nuclear_manager")) / "config"
+        if (share_cfg / "drum_specs.yaml").is_file():
+            return share_cfg
+    except Exception:
+        pass
+    return src_cfg
 
 
 def _xyz_to_pose(xyz: List[float]) -> Pose:
@@ -96,7 +111,7 @@ class NuclearManagerNode(Node):
         super().__init__("nuclear_manager_node")
 
         default_root = _find_workspace_root()
-        self.declare_parameter("config_dir", str(default_root / "config"))
+        self.declare_parameter("config_dir", str(_default_config_dir()))
         self.declare_parameter("audit_dir", str(default_root / "logs"))
         self.declare_parameter("auto_orchestrate", True)
         self.declare_parameter("action_server_wait_sec", 2.0)

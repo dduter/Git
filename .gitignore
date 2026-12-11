@@ -1,16 +1,34 @@
+# ROS 2 빌드 및 런타임 로그
 build/
 install/
 log/
 logs/
+
+# Python
 __pycache__/
 *.pyc
 .pytest_cache/
+.venv/
+
+# Isaac Sim 실행 산출물 (project 브랜치 규칙 동기화)
+isaacsim/*/artifacts/*
+!isaacsim/*/artifacts/.gitkeep
+
+# 대용량 다운로드 가능한 NVIDIA 공식 에셋 캐시 및 생성 USD (isaacsim/assets/cache_*.py 로 복원)
+isaacsim/assets/*/nvidia_*/
+isaacsim/facility/*.usd
+isaacsim/facility/usd/*.usd
+isaacsim/decon_booth/*.usd
+isaacsim/decon_booth/usd/*.usd
+
+# Omniverse collect 및 모델 가중치
+Collected_*/
+.collect.mapping.json
 #*.usd
-.claude/
 *.onnx
 *.pt
 *.pth
-Collected_*/
-# Heavy downloadable NVIDIA official asset caches (restorable via isaacpjt/assets/cache_*.py)
-isaacpjt/assets/*/nvidia_*/
-isaacpjt/facility/*.usd
+
+# 로컬 환경
+.DS_Store
+.claude/

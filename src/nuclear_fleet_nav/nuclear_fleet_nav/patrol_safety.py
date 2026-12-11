@@ -93,8 +93,12 @@ class PatrolSafetyMonitor:
         self.q_safe_xy: Tuple[float, float] = tuple(map(float, pcfg.get("q_safe_xy", self.home_xy)))
         self.storage_divider_y: float = float(facility_zones.get("facility", {}).get("storage_divider_y_m", -0.3))
         central_wall_x = facility_zones.get("facility", {}).get("central_wall_x_m")
+        self._central_wall_x: Optional[float] = float(central_wall_x) if central_wall_x is not None else None
+        lanes = facility_zones["lanes"]
+        self._clean_lane_y: float = float(lanes["clean_lane"]["y_center_m"])
+        self._quarantine_lane_y: float = float(lanes["quarantine_lane"]["y_center_m"])
         self.has_patrol_airlock: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or central_wall_x is not None
-        self.cross_aisle_x: float = float(facility_zones["lanes"]["cross_aisle_east"]["x_center_m"])
+        self.cross_aisle_x: float = float(lanes["cross_aisle_east"]["x_center_m"])
         if self.has_patrol_airlock:
             pa_dwell = float(facility_zones.get("enclosures", {}).get("patrol_airlock", {}).get("decon_dwell_sec", 3.0))
             self.decon_dwell_sec = max(self.decon_dwell_sec, pa_dwell)
@@ -303,8 +307,12 @@ class PatrolSafetyMonitor:
     # --- 5. Zone-Based Dynamic Speed Limit (ISO 3691-4) ---
     def compute_zone_speed_limit(self, x: float, y: float, in_transition: bool = False) -> float:
         near_cross_aisle = x >= (self.cross_aisle_x - 1.0)
-        near_gate = x <= 1.5
-        near_bay_entry = abs(y) >= 2.8
+        if self._central_wall_x is not None:
+            near_gate = x <= (self._central_wall_x + 1.5)
+            near_bay_entry = min(abs(y - self._clean_lane_y), abs(y - self._quarantine_lane_y)) >= 0.6
+        else:
+            near_gate = x <= 1.5
+            near_bay_entry = abs(y) >= 2.8
         elevated_dose = self.latest_dose_msvh >= self.dose_alert_msvh
 
         if near_cross_aisle or near_gate or near_bay_entry or in_transition or elevated_dose:

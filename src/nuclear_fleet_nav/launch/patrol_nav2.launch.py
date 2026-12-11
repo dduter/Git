@@ -11,20 +11,31 @@ from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 
-def _find_repo_root() -> Path:
+def _find_workspace_root() -> Path:
     for candidate in [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]:
-        if (candidate / "config" / "facility_zones.yaml").is_file():
+        if (candidate / "src" / "nuclear_fleet_nav").is_dir() or (candidate / ".git").exists():
             return candidate
-    return Path.home() / "rokey_project_b1_pjt3"
+    return Path.cwd()
+
+
+def _resolve_pkg_dir() -> Path:
+    try:
+        share_dir = Path(get_package_share_directory("nuclear_fleet_nav"))
+        if (share_dir / "config" / "facility_zones.yaml").is_file():
+            return share_dir
+    except Exception:
+        pass
+    return Path(__file__).resolve().parents[1]
 
 
 def generate_launch_description() -> LaunchDescription:
-    repo_root = _find_repo_root()
-    default_config_dir = str(repo_root / "config")
-    default_log_dir = str(repo_root / "logs")
-    default_map_yaml = str(repo_root / "config" / "maps" / "facility.yaml")
-    default_nav2_params = str(repo_root / "config" / "nav2_patrol.yaml")
-    default_rviz_cfg = str(repo_root / "config" / "patrol_rviz.rviz")
+    ws_root = _find_workspace_root()
+    pkg_dir = _resolve_pkg_dir()
+    default_config_dir = str(pkg_dir / "config")
+    default_log_dir = str(ws_root / "logs")
+    default_map_yaml = str(pkg_dir / "maps" / "facility.yaml")
+    default_nav2_params = str(pkg_dir / "config" / "nav2_patrol.yaml")
+    default_rviz_cfg = str(pkg_dir / "config" / "patrol_rviz.rviz")
 
     use_sim_time = LaunchConfiguration("use_sim_time")
     use_mock_nav = LaunchConfiguration("use_mock_nav")

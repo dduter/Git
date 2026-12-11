@@ -1,12 +1,12 @@
-"""Generate a pixel-accurate static 2D Nav2 occupancy map (.pgm + .yaml) from config/facility_zones.yaml.
+"""Generate a pixel-accurate static 2D Nav2 occupancy map (.pgm + .yaml) from package config/facility_zones.yaml.
 
-Matches the exact wall, gate, tunnel, and aisle geometry built in
-src/nuclear_sim_bridge/scripts/poc2_facility_2lane_scene.py so Nav2 localization
-and planning align with zero coordinate drift even before final USD assets exist.
+Matches the exact wall, gate, tunnel, and aisle geometry of the facility specification
+so Nav2 localization and planning align with zero coordinate drift.
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Tuple
 import yaml
@@ -16,11 +16,19 @@ FREE_PIXEL = 254
 OCCUPIED_PIXEL = 0
 
 
-def _find_repo_root() -> Path:
-    for candidate in [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]:
-        if (candidate / "config" / "facility_zones.yaml").is_file():
-            return candidate
-    return Path(__file__).resolve().parents[3]
+def _find_package_root() -> Path:
+    src_pkg = Path(__file__).resolve().parents[1]
+    if (src_pkg / "config" / "facility_zones.yaml").is_file():
+        return src_pkg
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        share_pkg = Path(get_package_share_directory("nuclear_fleet_nav"))
+        if (share_pkg / "config" / "facility_zones.yaml").is_file():
+            return share_pkg
+    except Exception:
+        pass
+    return src_pkg
 
 
 class FacilityMapGrid:
@@ -87,7 +95,7 @@ class FacilityMapGrid:
 def build_facility_map(facility_zones: dict, resolution: float = 0.05) -> FacilityMapGrid:
     """Rasterize walls, gates, and static cell equipment from facility_zones.yaml.
 
-    Auto-detects the canonical 27.5m x 17.8m layout vs the legacy 2-lane 18m x 13m PoC.
+    Auto-detects the canonical 29.5m x 17.8m layout vs the legacy 2-lane 18m x 13m PoC.
     """
     if "central_wall_x_m" in facility_zones.get("facility", {}) or "patrol_airlock" in facility_zones.get("enclosures", {}):
         return _build_canonical_facility_map(facility_zones, resolution=resolution)
@@ -195,17 +203,18 @@ def _build_canonical_facility_map(facility_zones: dict, resolution: float = 0.05
     grid.fill_rect_bounds(float(pa[0]) - 0.11, float(pa[0]) + 0.11, float(pa[1]), float(pa[3]))
     grid.fill_rect_bounds(float(pa[2]) - 0.11, float(pa[2]) + 0.11, float(pa[1]), float(pa[3]))
 
-    # West reception hall equipment (Decon Booth, Sealed Overpack Hot Cell, Intake & Palletizing Conveyors)
+    # West reception hall fixed equipment (Decon Booth, Hot Cell, Intake Mainline, Bypass Tunnel, Decon Belts, ARM #1)
     db = facility_zones["enclosures"]["decon_booth"]["rect_xy"]
     hc = facility_zones["enclosures"]["overpack_hot_cell"]["rect_xy"]
     grid.fill_rect_bounds(float(db[0]), float(db[2]), float(db[1]), float(db[3]))
     grid.fill_rect_bounds(float(hc[0]), float(hc[2]), float(hc[1]), float(hc[3]))
-    grid.fill_rect_bounds(0.4, 9.1, 14.05, 15.05)   # Mainline intake conveyor
-    grid.fill_rect_bounds(2.65, 3.65, 2.0, 14.55)   # Enclosed bypass tunnel
-    grid.fill_rect_bounds(9.8, 15.4, 15.45, 17.5)   # North Lane A + Bay A Outfeed
-    grid.fill_rect_bounds(11.75, 13.15, 12.0, 17.5) # North Lane B + Bay B Outfeed
+    pickup_x = float(facility_zones["conveyors"]["intake_mainline"]["clean_pickup_xy"][0])
+    grid.fill_rect_bounds(0.4, pickup_x + 0.45, 14.05, 15.05)  # Extended intake mainline
+    grid.fill_rect_bounds(2.65, 3.65, 2.0, 14.55)             # Enclosed bypass tunnel
+    grid.fill_rect_bounds(4.60, 6.90, 8.50, 14.10)            # Decon intake & PASS return belts
     a1 = facility_zones["cells"]["kuka_1_sorter"]["base_xyz"]
     grid.fill_rect_center(float(a1[0]), float(a1[1]), 1.0, 1.0)
+    # Note: Floor-marked Load A/B, Buffer A/B & Empty Stack remain FREE for Forklift access!
 
     # Storage bay mockup pallets (keepout footprints matching 3D colliders)
     for zone_id, zspec in facility_zones["storage_zones"].items():
@@ -217,18 +226,23 @@ def _build_canonical_facility_map(facility_zones: dict, resolution: float = 0.05
 
 
 def main() -> None:
-    root = _find_repo_root()
-    zones = yaml.safe_load((root / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+    pkg_root = _find_package_root()
+    ap = argparse.ArgumentParser(description="Generate static 2D Nav2 occupancy maps from facility_zones.yaml")
+    ap.add_argument("--config-dir", type=Path, default=pkg_root / "config")
+    ap.add_argument("--out-dir", type=Path, default=pkg_root / "maps")
+    args = ap.parse_args()
+
+    zones = yaml.safe_load((args.config_dir / "facility_zones.yaml").read_text(encoding="utf-8"))
     grid = build_facility_map(zones, resolution=0.05)
-    pgm_path, yaml_path = grid.write_pgm_and_yaml(root / "config" / "maps", "facility")
+    pgm_path, yaml_path = grid.write_pgm_and_yaml(args.out_dir, "facility")
     print(f"Generated 2D map: {pgm_path} ({grid.width}x{grid.height} @ {grid.resolution}m/px)")
     print(f"Generated YAML:   {yaml_path}")
 
-    legacy_cfg_path = root / "config" / "facility_2lane_zones.yaml"
+    legacy_cfg_path = args.config_dir / "facility_2lane_zones.yaml"
     if legacy_cfg_path.is_file():
         legacy_zones = yaml.safe_load(legacy_cfg_path.read_text(encoding="utf-8"))
         legacy_grid = build_facility_map(legacy_zones, resolution=0.05)
-        legacy_pgm, legacy_yaml = legacy_grid.write_pgm_and_yaml(root / "config" / "maps", "facility_2lane")
+        legacy_pgm, legacy_yaml = legacy_grid.write_pgm_and_yaml(args.out_dir, "facility_2lane")
         print(f"Generated 2-lane map: {legacy_pgm} ({legacy_grid.width}x{legacy_grid.height} @ {legacy_grid.resolution}m/px)")
         print(f"Generated YAML:       {legacy_yaml}")
 
