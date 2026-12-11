@@ -13,22 +13,28 @@ rokey_isaacsim_project/
 ├── AGENTS.md                 코딩 에이전트용 저장 규칙
 ├── CLAUDE.md                 Claude Code가 AGENTS.md를 읽게 하는 한 줄
 ├── isaacsim/                 Isaac Sim 쪽 전부: 에셋, USD, 시뮬레이션 코드
-│   ├── scene/                공용 환경: 용기 에셋, 배치 씬, 시설 씬, 방사선 필드
-│   ├── nova_carter/          순찰 로봇
-│   └── fanuc_m900ib700e/     로봇팔 + 200L 드럼 그리퍼
+│   ├── scene/                공용 환경: v3 드럼·오버팩 에셋, 시설 씬, 방사선 필드
+│   ├── nova_carter/          순찰 로봇 (MCR 비상 원격 점검 오버라이드 지원)
+│   ├── forklift_b/           자율 무인 지게차 (무센서 AGV 경로 + 무진동 1.36 m 슬랫형 팔레트)
+│   ├── fanuc_m900ib700e/     양팔 로봇팔(ARM #1·#2) + 200L 드럼 방사상 4갈고리 그리퍼
+│   └── kawasaki_rs080n/      오버팩 뚜껑 로봇팔(ARM #3) — 뚜껑 픽업·안착·모듈형 체결
 └── src/                      ROS 2 패키지 (colcon 워크스페이스의 src)
     ├── nuclear_interfaces/   공용 msg · srv · action
-    └── nuclear_fleet_nav/    Nova Carter Nav2 순찰
+    ├── nuclear_fleet_nav/    Nova Carter Nav2 순찰 및 MCR 비상 원격제어
+    └── nuclear_manager/      시설 오케스트레이션, 규정 검증, 웹 관제 대시보드
 ```
 
 | 경로 | 내용 | 문서 |
 | --- | --- | --- |
-| `isaacsim/scene` | 200L 드럼, 손상 드럼 4종, 밴드 드럼, 320L 오버팩, HIC, 16-pack 콘크리트 용기, 목재 팔레트와 이를 배치한 씬 2개. 에셋 생성 도구, 방사선 필드 표시 데모 | [README](isaacsim/scene/README.md) |
-| `isaacsim/scene/facility` | 36 m × 20 m 차폐 시설 씬을 코드로 짓는 빌더와 실행기(`sim_runner.py`). 자동문 · 에어락 제염, 컨베이어 분기, 32슬롯 저장고 | [README](isaacsim/scene/facility/README.md) |
-| `isaacsim/nova_carter` | Isaac Sim 내장 Nova Carter를 시설 씬에 올릴 때 쓰는 설정 모듈. 미사용 센서 끄기, `/nova_carter` ROS 2 네임스페이스, 스냅샷 카메라 | [README](isaacsim/nova_carter/README.md) |
-| `isaacsim/fanuc_m900ib700e` | FANUC M-900iB/700E 로봇 USD, 방사상 4갈고리 그리퍼(생성기 · URDF · USD), CPU 기구학, Isaac Sim 시험 스크립트 | [README](isaacsim/fanuc_m900ib700e/README.md) |
+| `isaacsim/scene` | v3 200L 밴드 드럼(중준위·저준위 Code128 바코드·10자리 일련번호·런타임 파손), 320L 차폐 오버팩(`"재검출 필요"` 스티커 + 분리형 덮개), 팔레트·시설 공용 PBR 텍스처, USD 미리보기 렌더러, 방사선 필드 표시 데모 | [README](isaacsim/scene/README.md) |
+| `isaacsim/scene/facility` | 36 m × 20 m 차폐 시설 씬 빌더와 실행기(`sim_runner.py`, `--fast-dev` 지원). 블랙박스 제염부스, 확장 오버팩 핫셀, `2안 보완` 저고도 근접 카메라 2대 + 팔레트 L자 가이드/안착 센서, 랜덤 드럼 반입 + 남측 오버팩 자동 공급, 16슬롯 저장고 | [README](isaacsim/scene/facility/README.md) |
+| `isaacsim/nova_carter` | Isaac Sim 내장 Nova Carter를 시설 씬에 올릴 때 쓰는 설정 모듈. 미사용 센서 끄기(2D LiDAR 단독 유지), `/nova_carter` ROS 2 네임스페이스, On-Demand 스냅샷 카메라 | [README](isaacsim/nova_carter/README.md) |
+| `isaacsim/forklift_b` | ABB Flexley F702 무인 지게차 무센서 자율 주행 · 안전 감독기, 무진동 1.36 m 슬랫형 물리 팔레트, 3단계 바퀴 제염 인터록 (수동 원격제어 제외) | [README](isaacsim/forklift_b/README.md) |
+| `isaacsim/fanuc_m900ib700e` | FANUC M-900iB/700E 로봇 USD, FANUC 옐로우/블랙 동기화 방사상 4갈고리 그리퍼, 고공 무충돌 기구학 플래너(`ARM #1`, `ARM #2`), Isaac Sim 시험 스크립트 | [README](isaacsim/fanuc_m900ib700e/README.md) |
+| `isaacsim/kawasaki_rs080n` | Kawasaki RS080N(`ARM #3`, 80 kg · 2.10 m) 6축 기구학, `ARM #2↔#3` 교대 구역 인터록, 320L 오버팩 뚜껑 픽업 · 정밀 안착 · 모듈형 체결 제어기 | [README](isaacsim/kawasaki_rs080n/README.md) |
 | `src/nuclear_interfaces` | 프로젝트 공용 인터페이스. msg 5개, srv 2개, action 4개 (`ament_cmake`) | 없음 |
-| `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰 노드, 시설 정적 맵, 방사선 안전 대피 로직 (`ament_python`) | 없음 |
+| `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰 노드, 시설 정적 맵, 방사선 안전 대피 및 MCR 비상 원격제어 오버라이드 (`ament_python`) | 없음 |
+| `src/nuclear_manager` | NSSC/KORAD 규정 검증기, 지게차·순찰 오케스트레이터, 실시간 관제 대시보드 (`ament_python`) | 없음 |
 
 `isaacsim/` 아래 각 디렉토리가 지금 무엇을 담고 있는지는 [isaacsim/README.md](isaacsim/README.md)에 한 단계 더 자세히 적었습니다.
 
@@ -59,8 +65,8 @@ rokey_isaacsim_project/
 
 `assets/`와 `usd/`의 구분은 이렇습니다.
 
-- `scene/assets/`: 용기나 소품 하나를 담은 개별 에셋. USD도 여기에 둡니다 (`assets/drum_200l/Drum200L_Radioactive.usda`).
-- `scene/usd/`: 위 에셋을 불러와 배치한 씬 (`usd/radwaste_lineup.usda`).
+- `scene/assets/`: 용기나 소품 하나를 담은 개별 에셋. USD도 여기에 둡니다 (`assets/drum_overpack_band/assets_drums_packs.usd`, `overpack_320L.usd`).
+- `scene/usd/textures/`: 시설 씬 공용 벽체·바닥·금속 PBR 텍스처를 둡니다.
 - `<로봇>/assets/`: USD가 아닌 원본과 생성 데이터 (`assets/radial_gripper/radial_gripper.urdf`, `assets/kinematics/*.json`).
 - `<로봇>/usd/`: 로봇과 툴의 USD (`usd/m900ib700e/`, `usd/radial_gripper/`).
 
@@ -88,7 +94,7 @@ ROS 2 패키지 표준 구조를 따릅니다. 저장소 루트가 colcon 워크
 
 - **USD 상대 참조**: USD끼리는 상대 경로로 참조합니다. `assets/`와 `usd/`의 상대 위치를 유지해야 하고, 옮기면 참조도 고쳐야 합니다.
 - **경로 계산**: 코드는 `Path(__file__)` 기준으로 경로를 구합니다. 절대 경로를 쓰지 않습니다.
-- **로봇팔 → 공용 에셋**: `fanuc_m900ib700e/sim/`은 `scene/assets/drum_overpack_band/`의 드럼 · 오버팩과 `scene/usd/radwaste_lineup.usda`를 씁니다.
+- **로봇팔 · 지게차 · 컨베이어 → 공용 드럼 에셋**: `fanuc_m900ib700e/`, `forklift_b/`, `scene/facility/`는 모두 `scene/assets/drum_overpack_band/`의 v3 200L 드럼 · 320L 오버팩으로 일원화하여 사용합니다.
 - **시설 씬 → 순찰 로봇**: `scene/facility/sim_runner.py`가 `nova_carter/carter_usd_setup.py`를 import합니다.
 - **같은 설정 두 벌**: `facility_zones.yaml`, `drum_specs.yaml`은 `isaacsim/scene/facility/config/`와 `src/nuclear_fleet_nav/config/`에 같은 내용으로 있습니다. 한쪽을 고치면 다른 쪽도 고쳐야 하며, `src/nuclear_fleet_nav/test/test_patrol_safety.py`가 두 벌이 같은지 검사합니다.
 - **`isaacsim` 이름 충돌**: `isaacsim/`과 `isaacsim/scene/`에는 `__init__.py`를 두지 않습니다. 두면 이 디렉토리가 Isaac Sim의 `isaacsim` 파이썬 패키지를 가립니다. 코드는 상위 디렉토리를 `sys.path`에 넣고 `facility.…`, `nova_carter.…`로 import합니다.

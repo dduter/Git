@@ -47,14 +47,15 @@ def parse_args() -> argparse.Namespace:
         "--only",
         type=str,
         default="",
-        choices=["", "scene", "arms", "arm1", "arm2", "forklift", "carter"],
+        choices=["", "scene", "arms", "arm1", "arm2", "arm3", "forklift", "carter"],
         help="Isolate a single subsystem for rapid debugging (disables all other robots)",
     )
     ap.add_argument("--no-carter", action="store_true", help="Skip spawning Nova Carter (faster pure-facility test)")
-    ap.add_argument("--no-arms", action="store_true", help="Skip spawning live articulated FANUC M-900iB/700E ARM #1 & ARM #2")
-    ap.add_argument("--no-arm1", action="store_true", help="Skip spawning ARM #1")
-    ap.add_argument("--no-arm2", action="store_true", help="Skip spawning ARM #2")
-    ap.add_argument("--demo-arms", action="store_true", help="Run live ARM #1 2x2 palletize & ARM #2 320L overpack cycles")
+    ap.add_argument("--no-arms", action="store_true", help="Skip spawning live articulated ARM #1, ARM #2 & ARM #3")
+    ap.add_argument("--no-arm1", action="store_true", help="Skip spawning ARM #1 (FANUC Clean Palletizer)")
+    ap.add_argument("--no-arm2", action="store_true", help="Skip spawning ARM #2 (FANUC Overpack Encapsulator)")
+    ap.add_argument("--no-arm3", action="store_true", help="Skip spawning ARM #3 (Kawasaki RS080N Overpack Lid Robot)")
+    ap.add_argument("--demo-arms", action="store_true", help="Run live ARM #1 palletize & ARM #2 -> ARM #3 overpack+lid cycles")
     ap.add_argument("--no-forklift", action="store_true", help="Skip spawning live articulated ForkliftB (use static mockup)")
     ap.add_argument("--no-forklift-pallets", action="store_true", help="Keep static dock pallets instead of 4-way dynamic pallets")
     ap.add_argument("--demo-forklift", action="store_true", help="Dispatch autonomous Forklift B corridor->bay transport demo")
@@ -191,6 +192,7 @@ def main() -> int:
         spawn_team_band_drum,
     )
     from forklift_b.forklift_rig import ForkliftRig
+    from kawasaki_rs080n.kawasaki_lid_controller import KawasakiLidRig
     from nova_carter.carter_usd_setup import (
         configure_carter_ros2_namespace,
         configure_on_demand_snapshot_camera,
@@ -206,20 +208,23 @@ def main() -> int:
     only_mode = str(args.only or "").strip().lower()
     enable_arm1 = (not args.no_arms) and (not args.no_arm1)
     enable_arm2 = (not args.no_arms) and (not args.no_arm2)
+    enable_arm3 = (not args.no_arms) and (not args.no_arm3)
     enable_forklift = not args.no_forklift
     enable_carter = not args.no_carter
     if only_mode == "scene":
-        enable_arm1 = enable_arm2 = enable_forklift = enable_carter = False
+        enable_arm1 = enable_arm2 = enable_arm3 = enable_forklift = enable_carter = False
     elif only_mode == "arms":
         enable_forklift = enable_carter = False
     elif only_mode == "arm1":
-        enable_arm2 = enable_forklift = enable_carter = False
+        enable_arm2 = enable_arm3 = enable_forklift = enable_carter = False
     elif only_mode == "arm2":
-        enable_arm1 = enable_forklift = enable_carter = False
+        enable_arm1 = enable_arm3 = enable_forklift = enable_carter = False
+    elif only_mode == "arm3":
+        enable_arm1 = enable_arm2 = enable_forklift = enable_carter = False
     elif only_mode == "forklift":
-        enable_arm1 = enable_arm2 = enable_carter = False
+        enable_arm1 = enable_arm2 = enable_arm3 = enable_carter = False
     elif only_mode == "carter":
-        enable_arm1 = enable_arm2 = enable_forklift = False
+        enable_arm1 = enable_arm2 = enable_arm3 = enable_forklift = False
 
     assets_root = get_assets_root_path()
     want_live_forklift = enable_forklift and bool(assets_root)
@@ -263,6 +268,18 @@ def main() -> int:
         except Exception as exc:
             print(f"[sim_runner] WARNING: Live FANUC ARM #1/#2 spawn skipped ({exc}); continuing without live arms")
             dual_arms = None
+
+    # Spawn live articulated Kawasaki RS080N (`ARM #3`) for 320L Overpack lid pickup, seating & modular fastening
+    arm3_rig: Optional[KawasakiLidRig] = None
+    if enable_arm3:
+        try:
+            placeholder_arm3 = stage.GetPrimAtPath("/World/Facility/TeammateRobots/ARM3_KawasakiLidSealer")
+            if placeholder_arm3 and placeholder_arm3.IsValid():
+                placeholder_arm3.SetActive(False)
+            arm3_rig = KawasakiLidRig(world, stage, cfg, enable_arm3=True)
+        except Exception as exc:
+            print(f"[sim_runner] WARNING: Live Kawasaki RS080N ARM #3 spawn skipped ({exc}); continuing without ARM #3")
+            arm3_rig = None
 
     # Spawn autonomous-only ABB Flexley F702 Forklift B + zero-jitter realistic 4-way pallets (zero RTX sensors!)
     forklift_rig: Optional[ForkliftRig] = None
@@ -327,6 +344,7 @@ def main() -> int:
     forklift_state_pub = None
     arm1_state_pub = None
     arm2_state_pub = None
+    arm3_state_pub = None
     pending_snapshots = []
 
     def _spawn_conveyor_drum(
@@ -383,9 +401,14 @@ def main() -> int:
             forklift_state_pub = ros_node.create_publisher(String, "/forklift_b/state", 10)
             arm1_state_pub = ros_node.create_publisher(String, "/arm_1/state", 10)
             arm2_state_pub = ros_node.create_publisher(String, "/arm_2/state", 10)
+            arm3_state_pub = ros_node.create_publisher(String, "/arm_3/state", 10)
 
             def _on_gate_cmd(msg: String):
-                if dual_arms is not None and dual_arms.exec_arm2.overpack_lid_sealed:
+                lid_is_sealed = bool(
+                    (arm3_rig is not None and arm3_rig.executor.overpack_lid_sealed)
+                    or (dual_arms is not None and dual_arms.exec_arm2.overpack_lid_sealed)
+                )
+                if lid_is_sealed:
                     try:
                         d_gate = json.loads(msg.data)
                         if d_gate.get("gate_id") == "hotcell_exit_airlock" and "lid_sealed" not in d_gate:
@@ -444,6 +467,10 @@ def main() -> int:
                 if dual_arms is not None:
                     print(f"[sim_runner] ARM #2 cmd -> {dual_arms.handle_json_command('arm_2', msg.data)}")
 
+            def _on_arm3_cmd(msg: String):
+                if arm3_rig is not None:
+                    print(f"[sim_runner] ARM #3 Kawasaki RS080N cmd -> {arm3_rig.handle_json_command(msg.data)}")
+
             ros_node.create_subscription(String, "/facility/gate/cmd", _on_gate_cmd, 10)
             ros_node.create_subscription(String, "/facility/conveyor/cmd", _on_conv_cmd, 10)
             ros_node.create_subscription(String, "/nova_carter/snapshot_request", _on_snap_req, 10)
@@ -451,9 +478,10 @@ def main() -> int:
             ros_node.create_subscription(Bool, "/forklift_b/estop", _on_forklift_estop, 10)
             ros_node.create_subscription(String, "/arm_1/cmd", _on_arm1_cmd, 10)
             ros_node.create_subscription(String, "/arm_2/cmd", _on_arm2_cmd, 10)
+            ros_node.create_subscription(String, "/arm_3/cmd", _on_arm3_cmd, 10)
             print(
                 "[sim_runner] ROS 2 bridge node active (/facility/gate/*, /facility/conveyor/*, "
-                "/arm_{1,2}/{cmd,state}, /forklift_b/{odom,state,mission_cmd,estop}, /nova_carter/snapshot_*)"
+                "/arm_{1,2,3}/{cmd,state}, /forklift_b/{odom,state,mission_cmd,estop}, /nova_carter/snapshot_*)"
             )
         except Exception as exc:
             print(f"[sim_runner] ROS 2 init skipped: {exc}")
@@ -471,6 +499,10 @@ def main() -> int:
         dual_arms.initialize_after_reset()
         if args.demo_arms:
             dual_arms.start_demo_cycles()
+    if arm3_rig is not None:
+        arm3_rig.initialize_after_reset()
+        if args.demo_arms and only_mode == "arm3":
+            arm3_rig.start_lid_cycle()
     if forklift_rig is not None:
         forklift_rig.initialize_after_reset()
         if args.demo_forklift:
@@ -542,6 +574,7 @@ def main() -> int:
     last_forklift_status: Optional[Dict] = None
     last_arm1_status: Optional[Dict] = None
     last_arm2_status: Optional[Dict] = None
+    last_arm3_status: Optional[Dict] = None
     frame_count = 0
     fps_t0 = time.monotonic()
     snap_dir = ISAACSIM_ROOT.parent / "logs" / "snapshots"
@@ -581,13 +614,39 @@ def main() -> int:
                 fk_lock_2 = bool(last_forklift_status and last_forklift_status.get("handoff_interlock_arm2", False))
                 target_grade = "B" if (dual_arms.exec_arm1.active_plan and "LoadB" in dual_arms.exec_arm1.active_plan.target_name) else "A"
                 pal_seated = bool(conv_router.pallet_seating_sensors.get(target_grade, True))
+                arm3_active = bool(arm3_rig is not None and arm3_rig.enable_arm3)
+                arm3_busy_now = bool(arm3_active and arm3_rig.executor.is_busy)
                 last_arm1_status, last_arm2_status = dual_arms.step(
                     dt_step,
                     door_ctrl=door_ctrl,
                     forklift_handoff_arm1=fk_lock_1,
                     forklift_handoff_arm2=fk_lock_2,
                     pallet_seated_arm1=pal_seated,
+                    arm3_in_shared_zone=arm3_busy_now,
+                    delegate_lid_to_arm3=arm3_active,
                 )
+                # Automatic Hot Cell Handshake: once ARM #2 finishes 200L encapsulation and returns West clear,
+                # dispatch ARM #3 (Kawasaki RS080N) to pick up, seat, and seal the 320L lid!
+                if (
+                    arm3_active
+                    and dual_arms.pending_arm3_lid_seals > 0
+                    and not dual_arms.exec_arm2.is_busy
+                    and not arm3_rig.executor.is_busy
+                ):
+                    dual_arms.pending_arm3_lid_seals -= 1
+                    arm3_rig.start_lid_cycle()
+
+            if arm3_rig is not None and world.is_playing():
+                arm2_busy_now = bool(dual_arms is not None and dual_arms.exec_arm2.is_busy)
+                op_path = dual_arms.hotcell_overpack_prim_path if dual_arms is not None else ""
+                last_arm3_status, arm3_finished_clear = arm3_rig.step(
+                    dt_step,
+                    door_ctrl=door_ctrl,
+                    arm2_busy=arm2_busy_now,
+                    overpack_prim_path=op_path,
+                )
+                if arm3_finished_clear and dual_arms is not None:
+                    dual_arms.notify_arm3_lid_sealed_and_clear(door_ctrl=door_ctrl)
 
             conv_router.step(dt_step)
             while conv_router.newly_spawned_drums:
@@ -679,6 +738,8 @@ def main() -> int:
                         arm1_state_pub.publish(String(data=json.dumps(last_arm1_status)))
                     if last_arm2_status is not None and arm2_state_pub is not None:
                         arm2_state_pub.publish(String(data=json.dumps(last_arm2_status)))
+                    if last_arm3_status is not None and arm3_state_pub is not None:
+                        arm3_state_pub.publish(String(data=json.dumps(last_arm3_status)))
                     last_pub = now
 
                 while pending_snapshots:

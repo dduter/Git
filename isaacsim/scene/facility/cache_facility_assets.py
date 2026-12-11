@@ -14,6 +14,7 @@ HOST = 'https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/I
 ASSETS = [
     ('5.1', 'assets/props/nvidia_conveyor', 'Isaac/Props/Conveyors/ConveyorBelt_A06.usd'),
     ('6.0', 'assets/robots/nvidia_fanuc', 'Isaac/Robots/Fanuc/m900ib280/m900ib280.usd'),
+    ('5.1', 'assets/robots/nvidia_kawasaki', 'Isaac/Robots/Kawasaki/RS080N/rs080n_onrobot_rg2.usd'),
     ('5.1', 'assets/robots/nvidia_forklift', 'Isaac/Robots/IsaacSim/ForkliftB/forklift_b.usd'),
     # facility_v2 surfaces: NVIDIA Base material library (OmniPBR presets with their textures).
     ('5.1', 'assets/materials/nvidia_base', 'NVIDIA/Materials/Base/Masonry/Concrete_Formed.mdl'),

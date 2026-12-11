@@ -375,6 +375,28 @@ class PatrolSafetyMonitor:
         self.last_snapshot_path = str(path)
         self.snapshot_count += 1
 
+    def clamp_remote_teleop_cmd(
+        self,
+        linear_x: float,
+        angular_z: float,
+        position_xy: Tuple[float, float],
+        *,
+        manual_override_enabled: bool = True,
+    ) -> Tuple[float, float]:
+        """Clamp MCR operator emergency remote teleop velocity on Nova Carter (ISO 3691-4 + ALARA keepout).
+
+        - Permitted ONLY when `manual_override_enabled` is True and neither E-Stop nor facility interlock is active.
+        - Linear speed clamped to `[-0.35, +0.45] m/s`, angular speed clamped to `[-0.80, +0.80] rad/s`.
+        - Blocks westward motion (`linear_x < 0`) within `+0.45 m` of `keepout_x_max_m` (Central Shielding Wall).
+        """
+        if not manual_override_enabled or self.estop_latched or self.facility_interlock_active:
+            return (0.0, 0.0)
+        lin = max(-0.35, min(self.corner_speed_mps, float(linear_x)))
+        if float(position_xy[0]) <= (self.keepout_x_max_m + 0.45) and lin < 0.0:
+            lin = 0.0
+        ang = max(-0.80, min(0.80, float(angular_z)))
+        return (lin, ang)
+
     def to_status_dict(self, position_xy: Tuple[float, float], alerts_total: int = 0) -> Dict:
         return {
             "robot_id": "nova_carter",

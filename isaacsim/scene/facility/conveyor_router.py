@@ -172,6 +172,10 @@ class FacilityConveyorRouter:
         self._exiting_overpack_drum: Optional[ActiveDrum] = None
         self.overpack_auto_supplied_count: int = 1
         self.newly_spawned_overpacks: List[MockupPalletState] = [self.pallet_overpack]
+        self._arm3_lid_seal_timer: float = 0.0
+        self.arm2_encapsulated_count: int = 0
+        self.arm3_lid_sealed_count: int = 0
+        self.hotcell_stage: str = "IDLE"  # IDLE | ARM3_KAWASAKI_LID_SEALING | OUTFEED_AIRLOCK
 
         # Random incoming waste drum generator state (Low-Level / Intermediate-Level / Damaged)
         self.random_intake_enabled: bool = False
@@ -381,12 +385,22 @@ class FacilityConveyorRouter:
         })
 
     def _step_overpack_auto_supply(self, dt: float) -> None:
-        """Kinematic transfer of used [1x1 Pallet + Sealed 320L Overpack] to ExitDock & auto-refill from South Tunnel."""
-        # 0) If a sealed 320L overpack is waiting for `decon_fail_shutter`/`bypass_entry_shutter` to close before
-        #    `hotcell_exit_airlock` interlock allows opening, retry `request_open` cleanly each step!
+        """Kinematic transfer: ARM #2 drum insert -> ARM #3 Kawasaki RS080N lid seat/seal -> ExitDock & auto-refill."""
+        # 0a) ARM #3 (Kawasaki RS080N) lid pickup + seating + placeholder fastening stage after ARM #2 encapsulation
+        if self.pallet_overpack.state == "ARM3_SEALING_LID":
+            self._arm3_lid_seal_timer = max(0.0, self._arm3_lid_seal_timer - dt)
+            if self._arm3_lid_seal_timer <= 0.0:
+                lid_ok = self.lid_magazine.dispense_lid()
+                self.pallet_overpack.lid_sealed = lid_ok
+                if lid_ok:
+                    self.arm3_lid_sealed_count += 1
+                self.pallet_overpack.state = "SEALED_WAITING_AIRLOCK"
+                self.hotcell_stage = "OUTFEED_AIRLOCK"
+
+        # 0b) Once ARM #3 finishes sealing and entry shutters are closed, open `hotcell_exit_airlock`!
         if self.pallet_overpack.state == "SEALED_WAITING_AIRLOCK" and self.exiting_overpack_pallet is None:
             res = self.doors.request_open(
-                "hotcell_exit_airlock", "arm2_overpack", lid_sealed=self.pallet_overpack.lid_sealed
+                "hotcell_exit_airlock", "arm3_kawasaki_lid_sealer", lid_sealed=self.pallet_overpack.lid_sealed
             )
             if res.approved:
                 used_unit = self.pallet_overpack
@@ -412,12 +426,14 @@ class FacilityConveyorRouter:
                 ex.xy = (tx, ty)
                 ex.state = "AT_OUTFEED"
                 self.outfeed_sealed_320l.append(ex)
-                self.doors.request_close("hotcell_exit_airlock", "arm2_overpack")
+                self.doors.request_close("hotcell_exit_airlock", "arm3_kawasaki_lid_sealer")
                 if self._exiting_overpack_drum is not None:
                     self._exiting_overpack_drum.delivered_target = "SEALED_EXIT_DOCK"
                     self._complete_drum_record(self._exiting_overpack_drum)
                     self._exiting_overpack_drum = None
                 self.exiting_overpack_pallet = None
+                if self.pallet_overpack.state == "LOADING":
+                    self.hotcell_stage = "IDLE"
             else:
                 ex.xy = (ex.xy[0] + dx / dist * step_d, ex.xy[1] + dy / dist * step_d)
 
@@ -431,6 +447,8 @@ class FacilityConveyorRouter:
             if dist <= step_d + 1e-6:
                 sup.xy = (tx, ty)
                 sup.state = "LOADING"
+                if self.exiting_overpack_pallet is None:
+                    self.hotcell_stage = "IDLE"
             else:
                 sup.xy = (sup.xy[0] + dx / dist * step_d, sup.xy[1] + dy / dist * step_d)
 
@@ -458,9 +476,11 @@ class FacilityConveyorRouter:
             return
 
         self.pallet_overpack.add_drum(drum.spec.drum_id)
-        lid_ok = self.lid_magazine.dispense_lid()
-        self.pallet_overpack.lid_sealed = lid_ok
-        self.pallet_overpack.state = "SEALED_WAITING_AIRLOCK"
+        self.arm2_encapsulated_count += 1
+        # Hand off lid placement & fastening to ARM #3 (`Kawasaki RS080N`)!
+        self.pallet_overpack.state = "ARM3_SEALING_LID"
+        self.hotcell_stage = "ARM3_KAWASAKI_LID_SEALING"
+        self._arm3_lid_seal_timer = 1.2
         self._exiting_overpack_drum = drum
         drum.state = "WAITING_OVERPACK"
 
@@ -559,4 +579,9 @@ class FacilityConveyorRouter:
                 "outfeed_sealed_320l_count": len(self.outfeed_sealed_320l),
             },
             "lid_magazine": self.lid_magazine.to_dict(),
+            "hotcell_handoff": {
+                "stage": self.hotcell_stage,
+                "arm2_encapsulated_count": self.arm2_encapsulated_count,
+                "arm3_lid_sealed_count": self.arm3_lid_sealed_count,
+            },
         }

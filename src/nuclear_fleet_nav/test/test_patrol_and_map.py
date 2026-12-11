@@ -31,14 +31,14 @@ def test_static_2d_map_geometry_matches_gates_walls_and_waypoints(configs, tmp_p
     assert grid.width == 720   # 36.0m / 0.05m
     assert grid.height == 400  # 20.0m / 0.05m
 
-    # Auto-doors and Patrol Airlock openings must be free in static map
-    assert grid.is_free(19.60, 13.00) is True   # Clean Auto-Door
-    assert grid.is_free(19.60, 3.00) is True    # Quarantine Auto-Door
+    # Auto-doors and Patrol Airlock openings must be free in static map (central_wall_x = 23.00m)
+    assert grid.is_free(23.00, 13.00) is True   # Clean Auto-Door
+    assert grid.is_free(23.00, 3.00) is True    # Quarantine Auto-Door
     assert grid.is_free(33.60, 9.60) is True    # Patrol Airlock inside
 
     # 1.00m Central vertical shielding wall & 1.00m horizontal storage divider must be occupied
-    assert grid.is_free(19.60, 8.00) is False
-    assert grid.is_free(26.00, 9.60) is False
+    assert grid.is_free(23.00, 8.00) is False
+    assert grid.is_free(28.00, 9.60) is False
 
     # Consolidated 32-slot storage blocks must be occupied
     for zid in ("A", "B", "Q1", "Q2"):
@@ -80,31 +80,31 @@ def test_forklift_right_of_way_yield_in_shared_aisle_and_gate(configs):
     zones, specs = configs
     planner = PatrolPlanner(zones, specs)
 
-    # 0. Forklift parked/operating in West Hall (< 19.60m) must NOT trigger East Storage aisle lock
-    assert planner.evaluate_forklift_yield(patrol_xy=(29.22, 12.35), forklift_xy=(16.60, 10.20)).should_yield is False
+    # 0. Forklift parked/operating in West Hall (< 23.00m) must NOT trigger East Storage aisle lock
+    assert planner.evaluate_forklift_yield(patrol_xy=(29.92, 12.35), forklift_xy=(19.20, 10.20)).should_yield is False
 
-    # 1. Forklift B inside Clean Auto-Door (19.60, 13.00) while Nova Carter approaches -> must yield
-    yld_gate = planner.evaluate_forklift_yield(patrol_xy=(21.20, 13.00), forklift_xy=(19.80, 13.00))
+    # 1. Forklift B inside Clean Auto-Door (23.00, 13.00) while Nova Carter approaches -> must yield
+    yld_gate = planner.evaluate_forklift_yield(patrol_xy=(24.60, 13.00), forklift_xy=(23.20, 13.00))
     assert yld_gate.should_yield is True
     assert "YIELD_GATE_LOCK:clean_gate" in yld_gate.reason
 
     # 2. Forklift B close ahead in same East Clean Lane -> must yield
-    yld_lane = planner.evaluate_forklift_yield(patrol_xy=(26.00, 12.35), forklift_xy=(24.20, 12.35))
+    yld_lane = planner.evaluate_forklift_yield(patrol_xy=(28.00, 12.35), forklift_xy=(26.20, 12.35))
     assert yld_lane.should_yield is True
     assert "YIELD_SAME_LANE:CLEAN" in yld_lane.reason
 
     # 3. Forklift B on opposite Quarantine Lane (separated by 1.00m shielding divider) -> clear
-    yld_clear = planner.evaluate_forklift_yield(patrol_xy=(26.00, 12.35), forklift_xy=(26.00, 2.50))
+    yld_clear = planner.evaluate_forklift_yield(patrol_xy=(28.00, 12.35), forklift_xy=(28.00, 2.50))
     assert yld_clear.should_yield is False
 
-    # 4. Aisle Lock: Forklift B active anywhere east of central wall (>= 19.60m) in Clean Lane -> yield
-    yld_aisle = planner.evaluate_forklift_yield(patrol_xy=(31.50, 12.35), forklift_xy=(22.00, 12.35))
+    # 4. Aisle Lock: Forklift B active anywhere east of central wall (>= 23.00m) in Clean Lane -> yield
+    yld_aisle = planner.evaluate_forklift_yield(patrol_xy=(31.50, 12.35), forklift_xy=(25.00, 12.35))
     assert yld_aisle.should_yield is True
     assert "YIELD_AISLE_LOCK:CLEAN" in yld_aisle.reason
 
     # 5. Aisle Lock hold at Patrol Airlock when next waypoint enters occupied Clean Lane
     wp_b = planner.zone_waypoints["B"]
-    yld_hold = planner.evaluate_forklift_yield(patrol_xy=(33.60, 9.60), forklift_xy=(24.00, 12.35), next_wp=wp_b)
+    yld_hold = planner.evaluate_forklift_yield(patrol_xy=(33.60, 9.60), forklift_xy=(26.00, 12.35), next_wp=wp_b)
     assert yld_hold.should_yield is True
     assert "YIELD_AISLE_LOCK:CLEAN" in yld_hold.reason
     assert yld_hold.standoff_xy == (33.60, 9.60)
@@ -122,7 +122,7 @@ def test_blocked_lane_triggers_airlock_detour_and_dose_spike_alert(configs):
 
     route = planner.build_route(["B", "A", "Q2", "Q1"], start_xy=(33.60, 13.20))
     idx_a = [w.zone_id for w in route].index("A")
-    detour = planner.plan_detour_on_block(route[idx_a], route[idx_a + 1 :], patrol_xy=(29.22, 12.35))
+    detour = planner.plan_detour_on_block(route[idx_a], route[idx_a + 1 :], patrol_xy=(29.92, 12.35))
     assert detour.action == "DETOUR_VIA_CROSS_AISLE"
     detour_ids = [w.zone_id for w in detour.detour_waypoints]
     assert "AIRLOCK_INSIDE" in detour_ids
@@ -138,7 +138,7 @@ def test_alara_q_safe_retreat_and_speed_limits_on_36x20m_facility(configs):
     t_c, xy_c = safety.select_safe_retreat_target((25.0, 12.35))
     assert t_c == "HOME_SAFE" and xy_c == (33.60, 13.20)
 
-    assert safety.compute_zone_speed_limit(26.0, 12.35) == pytest.approx(1.10)
-    assert safety.compute_zone_speed_limit(20.8, 12.35) == pytest.approx(0.45)
+    assert safety.compute_zone_speed_limit(28.0, 12.35) == pytest.approx(1.10)
+    assert safety.compute_zone_speed_limit(24.0, 12.35) == pytest.approx(0.45)
     assert safety.compute_zone_speed_limit(33.0, 12.35) == pytest.approx(0.45)
-    assert safety.compute_zone_speed_limit(26.0, 13.30) == pytest.approx(0.45)
+    assert safety.compute_zone_speed_limit(28.0, 13.30) == pytest.approx(0.45)

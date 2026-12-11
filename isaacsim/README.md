@@ -80,3 +80,15 @@ fanuc_m900ib700e/
 ```
 
 드럼과 오버팩은 `scene/assets/drum_overpack_band/`를 씁니다.
+
+## kawasaki_rs080n
+
+오버팩 뚜껑 픽업 · 안착 · 모듈형 체결 로봇팔 (`ARM #3`, Kawasaki RS080N). [kawasaki_rs080n/README.md](kawasaki_rs080n/README.md).
+
+```
+kawasaki_rs080n/
+├── kawasaki_lid_controller.py    RS080N 6축 기구학, ARM #2↔#3 교대 구역 인터록, 뚜껑 픽업·안착·모듈형 체결 제어기
+├── test_kawasaki_rs080n.py       기구학 · 하중 · 순차 핸드셰이크 단위 테스트
+├── assets/kinematics/            공식 NVIDIA USD에서 추출한 6축 관절 사슬 JSON
+└── usd/                          비어 있음 (.gitkeep, Isaac Sim 공식 에셋 참조)
+```

@@ -160,6 +160,8 @@ class NovaCarterPatrolNode(Node):
         self._pending_retreat_reason: Optional[str] = None
         self._robot_is_moving: bool = False
         self._moving_since_t: Optional[float] = None
+        self.manual_teleop_override: bool = False
+        self._last_teleop_cmd_t: float = 0.0
 
         self.cb_group = ReentrantCallbackGroup()
 
@@ -214,6 +216,13 @@ class NovaCarterPatrolNode(Node):
         )
         self.create_subscription(
             Float32, "/nova_carter/battery_pct", self._on_battery_msg, 10, callback_group=self.cb_group
+        )
+        # MCR Operator Emergency Remote Teleop Override (permitted ONLY on Nova Carter patrol AMR for ALARA inspection)
+        self.create_subscription(
+            Bool, "/nova_carter/manual_override", self._on_manual_override, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            Twist, "/nova_carter/teleop_cmd_vel", self._on_teleop_cmd_vel, 10, callback_group=self.cb_group
         )
 
         # Services & Actions
@@ -564,6 +573,39 @@ class NovaCarterPatrolNode(Node):
             ev = self.safety.set_facility_interlock(bool(msg.intake_interlock_active))
             if ev is not None:
                 self._handle_safety_event(ev)
+
+    def _on_manual_override(self, msg: Bool) -> None:
+        """Toggle MCR operator emergency remote teleop override on Nova Carter (pauses autonomous Nav2 goal)."""
+        enabled = bool(msg.data)
+        if enabled == self.manual_teleop_override:
+            return
+        self.manual_teleop_override = enabled
+        if enabled:
+            self._cancel_active_nav_goal()
+            self._publish_zero_cmd_vel()
+            self.get_logger().warn("[MCR REMOTE TELEOP] Manual override ENABLED on Nova Carter; Nav2 paused.")
+        else:
+            self._publish_zero_cmd_vel()
+            self.get_logger().info("[MCR REMOTE TELEOP] Manual override DISABLED; returning control to autonomous Nav2.")
+
+    def _on_teleop_cmd_vel(self, msg: Twist) -> None:
+        """Forward ALARA/keepout-clamped MCR remote inspection Twist ONLY when `manual_teleop_override` is active."""
+        if not self.manual_teleop_override:
+            return
+        lin_x, ang_z = self.safety.clamp_remote_teleop_cmd(
+            float(msg.linear.x),
+            float(msg.angular.z),
+            self.patrol_xy,
+            manual_override_enabled=self.manual_teleop_override,
+        )
+        if self.safety.estop_latched or self.safety.facility_interlock_active:
+            self._publish_zero_cmd_vel()
+            return
+        safe = Twist()
+        safe.linear.x = lin_x
+        safe.angular.z = ang_z
+        self._last_teleop_cmd_t = time.monotonic()
+        self.cmd_vel_pub.publish(safe)
 
     def _publish_patrol_alert(
         self, alert_type: str, zone_id: str, severity: str, summary: str

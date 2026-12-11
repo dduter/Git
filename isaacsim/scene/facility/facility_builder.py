@@ -1521,13 +1521,15 @@ def build_facility_scene(
                 collide=False,
             )
 
-    # 9. Teammate Robot Visual Placeholders (ARM #1, ARM #2, Forklift B)
+    # 9. Teammate Robot Visual Placeholders (ARM #1, ARM #2, ARM #3 Kawasaki RS080N, Forklift B)
     if include_teammate_robots:
         UsdGeom.Xform.Define(stage, f"{root_path}/TeammateRobots")
         fanuc_usd = assets_dir / "robots/nvidia_fanuc/Isaac/Robots/Fanuc/m900ib280/m900ib280.usd"
+        kawasaki_usd = assets_dir / "robots/nvidia_kawasaki/Isaac/Robots/Kawasaki/RS080N/rs080n_onrobot_rg2.usd"
         forklift_usd = assets_dir / "robots/nvidia_forklift/Isaac/Robots/IsaacSim/ForkliftB/forklift_b.usd"
         a1 = cfg["cells"]["kuka_1_sorter"]["base_xyz"]
         a2 = cfg["cells"]["kuka_2_overpack"]["base_xyz"]
+        a3 = cfg["cells"]["kawasaki_3_lid_sealer"]["base_xyz"]
         fk = cfg["robots"]["forklift_b"]["spawn_xyz"]
         if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM1_CleanSorter", fanuc_usd, tuple(a1), yaw_deg=180.0):
             # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #1
@@ -1535,6 +1537,9 @@ def build_facility_scene(
         if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM2_Overpack", fanuc_usd, tuple(a2), yaw_deg=0.0):
             # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #2
             _add_cyl(stage, f"{root_path}/TeammateRobots/ARM2_Pedestal", (a2[0], a2[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
+        if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM3_KawasakiLidSealer", kawasaki_usd, tuple(a3), yaw_deg=180.0):
+            # 0.35m heavy steel mounting plinth under Kawasaki RS080N ARM #3
+            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM3_Pedestal", (a3[0], a3[1], 0.175), 0.38, 0.35, mats["steel_carbon"], collide=True)
         if spawn_forklift_placeholder:
             if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
                 _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)

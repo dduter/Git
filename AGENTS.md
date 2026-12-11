@@ -37,7 +37,7 @@
 - 에셋은 `assets/<에셋 이름>/` 폴더 하나에 USD, `textures/`, `source/`(원본 mesh), 미리보기 PNG를 함께 둡니다. 텍스처를 여러 에셋이 공유하는 폴더로 빼지 않습니다.
 - 기능 코드는 `<기능 이름>/` 디렉토리 하나에 모으고, 그 기능의 설정은 `<기능 이름>/config/`, 테스트는 `<기능 이름>/tests/test_*.py`에 둡니다.
 - ROS 2 패키지는 표준 구조를 씁니다: `<패키지 이름>/`, `launch/`, `config/`, `test/`, `resource/`, `setup.py`, `package.xml`.
-- 파일 · 디렉토리 이름은 소문자 snake_case입니다. 기존 USD 파일 이름(`Drum200L_Radioactive.usda` 등)은 다른 USD가 참조하므로 바꾸지 않습니다.
+- 파일 · 디렉토리 이름은 소문자 snake_case입니다. 기존 USD 파일 이름(`assets_drums_packs.usd`, `overpack_320L.usd` 등)은 다른 USD와 코드가 참조하므로 바꾸지 않습니다.
 
 ## 지켜야 할 것
 
@@ -50,8 +50,7 @@
 - **생성된 파일을 직접 고치지 않습니다.** 생성기를 고치고 다시 만듭니다.
   - `isaacsim/fanuc_m900ib700e/assets/radial_gripper/` ← `gripper/radial_gripper.py`
   - `isaacsim/fanuc_m900ib700e/assets/kinematics/` ← `motion/extract_chain.py`
-  - `isaacsim/scene/assets/`의 `drum_200l`, `drum_200l_damaged`, `overpack_320l`, `hic`, `concrete_container_16`과 `isaacsim/scene/usd/`의 씬 ← `scene/tools/`
-  - `isaacsim/scene/assets/drum_overpack_band/` ← 같은 폴더의 `make_drum_assets.py`
+  - `isaacsim/scene/assets/drum_overpack_band/` ← 같은 폴더의 `make_drum_assets.py` (유일한 표준 드럼·오버팩 에셋 세트)
   - `src/nuclear_fleet_nav/maps/` ← `generate_facility_map`
 - **받아 온 에셋은 수정하지 않습니다.** `usd/m900ib700e/`(Isaac Sim 공식 에셋 사본)는 `LICENSE`와 함께 그대로 둡니다. 배치나 물리 값은 이를 참조하는 쪽에서 덮어씁니다.
 

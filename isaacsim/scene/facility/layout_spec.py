@@ -339,10 +339,16 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     hc_t = float(hc.get("wall_thickness_m", fac.get("hotcell_wall_thickness_m", 0.60)))
     a2x, a2y = float(hc["arm2_base_xyz"][0]), float(hc["arm2_base_xyz"][1])
     reach2 = float(cfg["cells"]["kuka_2_overpack"]["reach_m"])
-    d_lid = math.hypot(hc["lid_magazine_xy"][0] - a2x, hc["lid_magazine_xy"][1] - a2y)
     d_op = math.hypot(hc["overpack_load_xy"][0] - a2x, hc["overpack_load_xy"][1] - a2y)
     d_fail = math.hypot(hc["decon_fail_handoff_xy"][0] - a2x, hc["decon_fail_handoff_xy"][1] - a2y)
     d_bypass = math.hypot(hc["bypass_handoff_xy"][0] - a2x, hc["bypass_handoff_xy"][1] - a2y)
+
+    c3 = cfg["cells"]["kawasaki_3_lid_sealer"]
+    a3x, a3y = float(c3["base_xyz"][0]), float(c3["base_xyz"][1])
+    reach3 = float(c3["reach_m"])
+    d_arm3_lid = math.hypot(hc["lid_magazine_xy"][0] - a3x, hc["lid_magazine_xy"][1] - a3y)
+    d_arm3_op = math.hypot(hc["overpack_load_xy"][0] - a3x, hc["overpack_load_xy"][1] - a3y)
+    d_arm2_arm3 = math.hypot(a3x - a2x, a3y - a2y)
 
     corridor_w = (cx_central - t_central / 2.0) - float(hc["rect_xy"][2])
     pa = cfg["enclosures"]["patrol_airlock"]["rect_xy"]
@@ -358,7 +364,9 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     assert x1 < x2 < x3, f"Radiation order violated: {x1}, {x2}, {x3}"
     assert t_outer >= 0.60 and t_central >= 0.80 and t_divider >= 0.80 and hc_t >= 0.50, "Shielding thickness below realistic spec"
     assert max(d_pickup, d_load_a_max_drum, d_load_b_max_drum) < reach1, "ARM #1 reach exceeded"
-    assert max(d_lid, d_op, d_fail, d_bypass) < reach2, "ARM #2 reach exceeded"
+    assert max(d_op, d_fail, d_bypass) < reach2, "ARM #2 reach exceeded"
+    assert max(d_arm3_lid, d_arm3_op) < reach3, "ARM #3 (Kawasaki RS080N) reach exceeded"
+    assert d_arm2_arm3 >= 2.80, f"ARM #2 and ARM #3 bases too close inside Hot Cell: {d_arm2_arm3:.2f}m"
     assert 0.50 <= buf_edge_gap_a <= 1.00 and 0.50 <= buf_edge_gap_b <= 1.00, "Buffer gap out of minimal-reverse spec"
     assert d_buf_a_nearest > reach1 and d_buf_b_nearest > reach1, "Buffer intrudes into ARM #1 swing radius"
     assert load_a_west_clearance >= 3.20 and load_b_east_clearance >= 3.20, "Insufficient Forklift side-entry clearance"
@@ -382,10 +390,12 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
         "load_a_west_clearance_m": round(load_a_west_clearance, 3),
         "load_b_east_clearance_m": round(load_b_east_clearance, 3),
         "load_ab_gap_m": round(load_ab_gap, 3),
-        "arm2_lid_m": round(d_lid, 3),
         "arm2_overpack_m": round(d_op, 3),
         "arm2_fail_handoff_m": round(d_fail, 3),
         "arm2_bypass_handoff_m": round(d_bypass, 3),
+        "arm3_lid_m": round(d_arm3_lid, 3),
+        "arm3_overpack_m": round(d_arm3_op, 3),
+        "arm2_arm3_sep_m": round(d_arm2_arm3, 3),
         "forklift_corridor_m": round(corridor_w, 3),
         "patrol_airlock_w_m": round(airlock_w, 3),
         "patrol_airlock_l_m": round(airlock_l, 3),

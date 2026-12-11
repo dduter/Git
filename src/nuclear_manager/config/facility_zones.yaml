@@ -1,0 +1,435 @@
+# Nuclear Waste Facility — Realistic Mid-Scale Layout Spec (36.0m x 20.0m, Option B-v2)
+# Coordinate frame: /map (units: meters, Z-up)
+# Footprint: 36.0m (X: 0.0 -> 36.0) x 20.0m (Y: 0.0 -> 20.0) — UNCHANGED outer dimensions
+# Upgrades:
+# - Enlarged Repackaging / Overpack Hot Cell (7.60m x 7.80m: [7.20, 1.40, 14.80, 9.20], -40 Pa, 0.60m concrete + Lead-Glass)
+# - Black-Box Decon Module ([4.10, 5.40, 7.20, 9.20], opaque sealed module; liquid visuals deferred)
+# - Compact 16-slot East Storage (4 pallets = 2x2 per zone A, B, Q1, Q2 via PointInstancer + 4 block colliders)
+#   with Central Shielding Wall shifted East to X = 23.00m (7.70m wide Forklift corridor)
+# - Optimal FANUC M-900iB/700E reach & collision-free overhead arch envelopes for ARM #1 & ARM #2
+# - Asymmetric Fleet Architecture: Nova Carter (1x 2D LiDAR + Nav2 + emergency remote teleop override)
+#   vs Forklift B (zero RTX sensors, deterministic autonomous waypoint AGV + odom Zone-Lock right-of-way)
+
+facility:
+  name: "korad_facility"
+  bounds_m:
+    x_min: 0.0
+    x_max: 36.0
+    y_min: 0.0
+    y_max: 20.0
+  wall_height_m: 4.4
+  shielding_wall_height_m: 4.4
+  shielding_wall_thickness_m: 0.80        # Outer reinforced concrete shielding thickness
+  central_wall_thickness_m: 1.00          # Primary heavy-concrete wall between Hall & Storage
+  storage_divider_thickness_m: 1.00       # Heavy-concrete divider between Clean & Quarantine Storage
+  hotcell_wall_thickness_m: 0.60          # Sealed Overpack Hot Cell heavy shielding wall
+  central_wall_x_m: 23.00
+  storage_divider_y_m: 9.60
+  forklift_corridor_width_m: 7.70         # Hot Cell East face (14.80) -> Central Wall West face (22.50)
+
+# 3-Stage Airlock & Wheel Decon Digital-Twin Timing Protocol
+decon_protocol:
+  real_total_sec: 60.0
+  default_time_scale: 15.0                # 60.0s / 15.0x = 4.0s demo wall time (set 1.0 for 1:1 real time)
+  acceptance_limit_bq_cm2: 4.0
+  stages:
+    wash_sec: 25.0                        # [1/3 WASH] Underbody/wheel decon spray
+    air_dry_sec: 20.0                     # [2/3 AIR_DRY] High-velocity air-knife drying
+    rpm_verify_sec: 15.0                  # [3/3 RPM_VERIFY] Exit Contamination Monitor PASS check
+
+# Fixed vision cameras — Option 2-Plus (2 low-elevation close-range conveyor brackets + L-guide/seating sensor + DB)
+# Zero ceiling cameras; 1.25m working distance (<1.50m limit) + 24mm lens @ 1920x1080 guarantees 100% Code128 barcode & side-dent accuracy
+vision_cameras:
+  cam_1_intake_scanner:
+    prim_path: "/World/Facility/Cameras/Cam1_IntakeScanner"
+    position_xyz: [2.35, 17.05, 1.26]
+    look_at_xyz: [2.05, 15.85, 1.09]
+    focal_length_mm: 24.0
+    horizontal_aperture_mm: 20.955          # Matches v3 Replicator/YOLOv8n training camera (`rep_scene.py`)
+    resolution: [1920, 1080]
+    role: "intake_damage_grade_and_code128_barcode_scan"
+    capture_mode: "on_demand_trigger"
+  cam_2_clean_pickup:
+    prim_path: "/World/Facility/Cameras/Cam2_CleanPickupVerifier"
+    position_xyz: [12.50, 17.05, 1.26]
+    look_at_xyz: [12.80, 15.85, 1.09]
+    focal_length_mm: 24.0
+    horizontal_aperture_mm: 20.955          # Matches v3 Replicator/YOLOv8n training camera (`rep_scene.py`)
+    resolution: [1920, 1080]
+    role: "pickup_grade_and_code128_barcode_double_check"
+    capture_mode: "on_demand_trigger"
+
+# Industrial safety automatic doors & interlocked airlocks (ISO 13849 / ISO 10218-2)
+gates:
+  clean_auto_door:
+    display_name: "CLEAN SHIELDED AUTO-DOOR (1.0m Wall + RPM)"
+    prim_path: "/World/Facility/Doors/CleanAutoDoor"
+    center_xy: [23.00, 13.00]
+    axis: "y"
+    width_m: 2.80
+    height_m: 3.20
+    thickness_m: 0.36
+    slide_speed_mps: 1.40
+    allowed_lanes: ["CLEAN"]
+    safety_standard: "ISO_13849_PLd_RPM"
+    rpm_monitor_enabled: true
+    interlock_group: null
+    decon_dwell_sec: 0.0
+
+  quarantine_auto_door:
+    display_name: "QUARANTINE SHIELDED AUTO-DOOR (3-Stage Wheel Decon)"
+    prim_path: "/World/Facility/Doors/QuarantineAutoDoor"
+    center_xy: [23.00, 3.00]
+    axis: "y"
+    width_m: 2.80
+    height_m: 3.20
+    thickness_m: 0.36
+    slide_speed_mps: 1.20
+    allowed_lanes: ["QUARANTINE"]
+    safety_standard: "ISO_13849_AIRLOCK_3STAGE_DECON"
+    decon_checkpoint_xy: [21.40, 3.00]
+    decon_real_spec_sec: 60.0
+    decon_dwell_sec: 4.0
+    interlock_group: null
+
+  patrol_airlock_north:
+    display_name: "PATROL AIRLOCK NORTH (Clean Exit + RPM Verify)"
+    prim_path: "/World/Facility/Doors/PatrolAirlockNorth"
+    center_xy: [33.60, 11.10]
+    axis: "z"
+    z_base_m: 0.0
+    width_m: 2.00
+    height_m: 2.20
+    thickness_m: 0.20
+    slide_speed_mps: 1.80
+    allowed_lanes: ["PATROL"]
+    safety_standard: "DUAL_DOOR_AIRLOCK_3STAGE_DECON"
+    interlock_group: "patrol_airlock"
+    interlock_partner: "patrol_airlock_south"
+    decon_real_spec_sec: 60.0
+    decon_dwell_sec: 4.0
+
+  patrol_airlock_south:
+    display_name: "PATROL AIRLOCK SOUTH (Isolation Entry)"
+    prim_path: "/World/Facility/Doors/PatrolAirlockSouth"
+    center_xy: [33.60, 8.10]
+    axis: "z"
+    z_base_m: 0.0
+    width_m: 2.00
+    height_m: 2.20
+    thickness_m: 0.20
+    slide_speed_mps: 1.80
+    allowed_lanes: ["PATROL"]
+    safety_standard: "DUAL_DOOR_AIRLOCK_INTERLOCK"
+    interlock_group: "patrol_airlock"
+    interlock_partner: "patrol_airlock_north"
+    decon_dwell_sec: 0.0
+
+  hotcell_exit_airlock:
+    display_name: "SEALED 320L HOT-CELL EXIT AIRLOCK"
+    prim_path: "/World/Facility/Doors/HotCellExitAirlock"
+    center_xy: [14.80, 5.20]
+    axis: "y"
+    width_m: 1.50
+    height_m: 2.10
+    thickness_m: 0.28
+    slide_speed_mps: 1.00
+    allowed_lanes: ["SEALED_OVERPACK"]
+    safety_standard: "NEGATIVE_PRESSURE_HOTCELL_SEAL"
+    requires_lid_sealed: true
+    interlock_group: "hotcell_containment"
+    interlock_partner: "decon_fail_shutter"
+    decon_dwell_sec: 0.0
+
+  decon_intake_shutter:
+    display_name: "DECON BLACK-BOX INTAKE SHUTTER"
+    prim_path: "/World/Facility/Shutters/DeconIntakeShutter"
+    center_xy: [5.10, 9.20]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.10
+    slide_speed_mps: 0.90
+    interlock_group: "decon_booth_pressure"
+    interlock_partner: "decon_pass_shutter"
+
+  decon_pass_shutter:
+    display_name: "CLEAN PASS AUTO SHUTTER"
+    prim_path: "/World/Facility/Shutters/DeconPassShutter"
+    center_xy: [6.35, 9.20]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.10
+    slide_speed_mps: 0.90
+    requires_decon_pass: true
+    interlock_group: "decon_booth_pressure"
+    interlock_partner: "decon_intake_shutter"
+
+  decon_fail_shutter:
+    display_name: "SEALED DIRECT FAIL SHUTTER (Black-Box -> Hot Cell)"
+    prim_path: "/World/Facility/Shutters/DeconFailShutter"
+    center_xy: [7.20, 6.40]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.14
+    slide_speed_mps: 0.80
+    requires_decon_fail: true
+    interlock_group: "hotcell_containment"
+    interlock_partner: "hotcell_exit_airlock"
+
+  bypass_entry_shutter:
+    display_name: "ENCLOSED BYPASS HOT-CELL SHUTTER"
+    prim_path: "/World/Facility/Shutters/BypassEntryShutter"
+    center_xy: [7.20, 4.00]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.14
+    slide_speed_mps: 0.80
+    interlock_group: null
+
+# Negative-pressure enclosures & airlock vestibule geometry [x_min, y_min, x_max, y_max]
+enclosures:
+  decon_booth:
+    mode: "black_box"                       # Opaque black-box enclosure (liquid simulation deferred)
+    rect_xy: [4.10, 5.40, 7.20, 9.20]
+    height_m: 3.10
+    pressure_pa: -25.0
+    turntable_xy: [5.10, 6.40]
+    popup_diverter_xy: [6.35, 6.40]
+  overpack_hot_cell:
+    rect_xy: [7.20, 1.40, 14.80, 9.20]      # Enlarged 7.60m x 7.80m Repackaging / Overpack Hot Cell
+    height_m: 3.50
+    wall_thickness_m: 0.60
+    lead_glass_windows: true
+    pressure_pa: -40.0
+    arm2_base_xyz: [10.30, 5.20, 0.35]
+    arm3_base_xyz: [13.15, 6.45, 0.35]      # ARM #3 (Kawasaki RS080N) NE diagonal collision-free plinth
+    lid_magazine_xy: [13.15, 7.95]          # Placed adjacent to Kawasaki RS080N (r=1.50m)
+    overpack_load_xy: [11.95, 5.20]
+    decon_fail_handoff_xy: [8.85, 6.40]
+    bypass_handoff_xy: [8.85, 4.00]
+    sealed_exit_dock_xy: [15.95, 5.20]
+  patrol_airlock:
+    rect_xy: [32.50, 8.10, 34.70, 11.10]
+    height_m: 2.80
+    center_xy: [33.60, 9.60]
+    decon_real_spec_sec: 60.0
+    decon_dwell_sec: 4.0
+
+# Radiation-ordered 3-branch conveyor network (mainline at Y=15.85, rail-free pickup pocket at X=12.80 for ARM #1)
+conveyors:
+  surface_z_m: 0.65
+  belt_width_m: 0.88
+  speed_mps: 0.65
+  intake_mainline:
+    tunnel_rect_xy: [-1.80, 15.15, 0.80, 16.55]
+    spawn_xy: [-1.20, 15.85]
+    scanner_xy: [2.05, 15.85]
+    diverter_1_high_dose_xy: [3.35, 15.85]     # [1] HIGHEST: >2.0 mSv/h or Damaged -> Hot Cell
+    diverter_2_surface_decon_xy: [5.10, 15.85] # [2] SURFACE: >4.0 Bq/cm^2 -> Black-Box Decon
+    return_merge_xy: [6.35, 15.85]             # 100% Clean Decon PASS merge point
+    clean_pickup_xy: [12.80, 15.85]            # [3] CLEAN: MID A / LOW B -> ARM #1 (r=1.80m, J1=-179 deg)
+  enclosed_bypass_tunnel:
+    enclosed: true
+    waypoints_xy:
+      - [3.35, 15.85]
+      - [3.35, 4.00]
+      - [7.20, 4.00]
+      - [8.85, 4.00]
+  decon_intake_branch:
+    waypoints_xy:
+      - [5.10, 15.85]
+      - [5.10, 9.20]
+      - [5.10, 6.40]
+  decon_pass_return_branch:
+    waypoints_xy:
+      - [5.10, 6.40]
+      - [6.35, 6.40]
+      - [6.35, 9.20]
+      - [6.35, 15.85]
+      - [12.80, 15.85]
+  decon_fail_direct_branch:
+    enclosed: true
+    waypoints_xy:
+      - [5.10, 6.40]
+      - [6.35, 6.40]
+      - [7.20, 6.40]
+      - [8.85, 6.40]
+
+# Floor-marked Clean Pallet Zones (1.36m x 1.36m zero-jitter 4-way pallets) & South 320L Overpack Auto-Supply
+pallet_zones:
+  pallet_size_m: [1.36, 1.36]
+  floor_z_m: 0.0
+  load_a:
+    display_name: "Load A (7시 · 중준위 2×2 L자가이드+안착센서)"
+    center_xy: [13.55, 14.40]
+    grade: "A"
+    alignment_guide: "mechanical_L_bracket_pm5mm"
+    seating_sensor_xy: [13.55, 15.16]
+    refill_approach_dir: "+x"                  # Forklift enters from West (6.08m open clearance)
+    refill_approach_xy: [11.00, 14.40]
+  load_b:
+    display_name: "Load B (5시 · 저준위 2×2 L자가이드+안착센서)"
+    center_xy: [15.65, 14.40]
+    grade: "B"
+    alignment_guide: "mechanical_L_bracket_pm5mm"
+    seating_sensor_xy: [15.65, 15.16]
+    refill_approach_dir: "-x"                  # Forklift enters from East (6.17m open clearance)
+    refill_approach_xy: [18.20, 14.40]
+  buffer_a:
+    display_name: "임시 거치 A (Load A 남쪽 0.70m 직선 후진)"
+    center_xy: [13.55, 12.34]
+    grade: "A"
+    edge_gap_from_load_m: 0.70
+  buffer_b:
+    display_name: "임시 거치 B (Load B 남쪽 0.70m 직선 후진)"
+    center_xy: [15.65, 12.34]
+    grade: "B"
+    edge_gap_from_load_m: 0.70
+  empty_pallet_stack:
+    display_name: "빈 팔레트 보충 스택 (Clean NE Corner)"
+    center_xy: [21.00, 17.60]
+    initial_count: 12
+
+pallet_lanes:
+  pallet_surface_z_m: 0.25
+  lane_width_m: 1.40
+  speed_mps: 0.45
+  south_overpack_lane:
+    tunnel_rect_xy: [11.15, -1.60, 12.75, 0.80]
+    spawn_xy: [11.95, -0.80]
+    load_xy: [11.95, 5.20]
+    exit_dock_xy: [15.95, 5.20]
+
+# Workcell robot bases (FANUC M-900iB/700E on 0.35m steel plinths; optimal reach [1.20m .. 2.25m])
+cells:
+  kuka_1_sorter:
+    display_name: "ARM #1 (FANUC M-900iB/700E Clean Palletizer)"
+    base_xyz: [14.60, 15.88, 0.35]
+    yaw_deg: 0.0
+    reach_m: 2.55
+    role: "clean_mid_low_palletizer"
+    clean_pallet_docks_xy:
+      A: [13.55, 14.40]
+      B: [15.65, 14.40]
+    pickup_xy: [12.80, 15.85]
+  kuka_2_overpack:
+    display_name: "ARM #2 (FANUC M-900iB/700E Overpack 200L Encapsulator)"
+    base_xyz: [10.30, 5.20, 0.35]
+    yaw_deg: 0.0
+    reach_m: 2.45
+    role: "overpack_200l_drum_encapsulation"
+    overpack_pallet_dock_xy: [11.95, 5.20]
+    overpack_lid_stand_xy: [13.15, 7.95]
+  kawasaki_3_lid_sealer:
+    display_name: "ARM #3 (Kawasaki RS080N Overpack Lid Placement & Fastening)"
+    model: "Kawasaki_RS080N"
+    base_xyz: [13.15, 6.45, 0.35]
+    yaw_deg: 180.0
+    reach_m: 2.10
+    payload_rated_kg: 80.0
+    role: "overpack_lid_pickup_seat_and_modular_fasten"
+    fastening_mode: "PLACEHOLDER_HOLD"      # Deferred tool choice (C/D/E/F plug-in ready)
+    overpack_pallet_dock_xy: [11.95, 5.20]
+    overpack_lid_stand_xy: [13.15, 7.95]
+  decon_booth:
+    mode: "black_box"
+    booth_prim_path: "/World/Facility/Enclosures/DeconBooth"
+    booth_rect_xy: [4.10, 5.40, 7.20, 9.20]
+    turntable_center_xyz: [5.10, 6.40, 0.65]
+    north_intake_xy: [5.10, 9.20]
+    pass_return_xy: [6.35, 9.20]
+    fail_handoff_xy: [7.20, 6.40]
+
+# Compact 16-Slot East Storage Bays (4 pallets = 2x2 per zone A, B, Q1, Q2 via PointInstancer + 4 block colliders)
+storage_zones:
+  A:
+    grade: "intermediate_level"
+    lane: "CLEAN"
+    entry_xy: [25.72, 12.35]
+    slots_xy:
+      - [24.90, 16.95]
+      - [26.55, 16.95]
+      - [24.90, 15.25]
+      - [26.55, 15.25]
+  B:
+    grade: "low_level"
+    lane: "CLEAN"
+    entry_xy: [29.92, 12.35]
+    slots_xy:
+      - [29.10, 16.95]
+      - [30.75, 16.95]
+      - [29.10, 15.25]
+      - [30.75, 15.25]
+  Q1:
+    grade: "quarantine_primary"
+    lane: "QUARANTINE"
+    entry_xy: [25.72, 2.50]
+    slots_xy:
+      - [24.90, 7.10]
+      - [26.55, 7.10]
+      - [24.90, 5.45]
+      - [26.55, 5.45]
+  Q2:
+    grade: "quarantine_backup"
+    lane: "QUARANTINE"
+    entry_xy: [29.92, 2.50]
+    slots_xy:
+      - [29.10, 7.10]
+      - [30.75, 7.10]
+      - [29.10, 5.45]
+      - [30.75, 5.45]
+
+lanes:
+  clean_lane:
+    y_center_m: 12.35
+    x_range_m: [20.50, 33.60]
+    width_m: 2.80
+  quarantine_lane:
+    y_center_m: 2.50
+    x_range_m: [17.50, 33.60]
+    width_m: 2.80
+  cross_aisle_east:
+    x_center_m: 33.60
+    y_range_m: [2.50, 13.20]
+    width_m: 3.10
+    purpose: "interlocked_patrol_airlock_corridor"
+
+robots:
+  forklift_b:
+    prim_path: "/World/Robots/ForkliftB"
+    model: "ABB_Flexley_Stack_AMR_F702"
+    control_mode: "autonomous_waypoint_only" # Manual/remote teleop prohibited on heavy drum carrier
+    rtx_sensors_enabled: false               # Zero RTX LiDAR/Camera render products (odom Zone-Lock right-of-way)
+    spawn_xyz: [19.20, 10.20, 0.0]
+    spawn_z_m: 0.05
+    fork_heading_deg: 90.0
+    home_xy: [19.20, 10.20]
+    decon_east_pad_xy: [24.50, 3.00]
+  patrol_carter:
+    spawn_xyz: [33.60, 13.20, 0.0]
+    home_safe_xy: [33.60, 13.20]
+    q_safe_xy: [33.60, 2.50]
+    airlock_north_wait_xy: [33.60, 12.35]
+    airlock_inside_xy: [33.60, 9.60]
+    airlock_south_wait_xy: [33.60, 6.85]
+    remote_teleop_enabled: true              # MCR emergency remote inspection override enabled ONLY on patrol AMR
+    camera_mode: "on_demand_snapshot"
+    snapshot_dir: "logs/snapshots"
+    patrol_waypoints_xy:
+      - [33.60, 13.20]   # HOME_SAFE
+      - [29.92, 12.35]   # Bay B (LOW, 4 pallets)
+      - [25.72, 12.35]   # Bay A (MID, 4 pallets)
+      - [33.60, 12.35]   # Patrol Airlock North Wait
+      - [33.60, 9.60]    # Patrol Airlock Inside
+      - [33.60, 6.85]    # Patrol Airlock South Exit
+      - [29.92, 2.50]    # Q2 (Sealed 320L, 4 pallets)
+      - [25.72, 2.50]    # Q1 (Sealed 320L, 4 pallets)
+      - [33.60, 2.50]    # Q_SAFE pass
+      - [33.60, 6.85]    # Patrol Airlock South Wait
+      - [33.60, 9.60]    # Patrol Airlock Inside (3-Stage 60s Decon @ 15x = 4s)
+      - [33.60, 12.35]   # Patrol Airlock North Exit
+      - [33.60, 13.20]   # Return HOME_SAFE
