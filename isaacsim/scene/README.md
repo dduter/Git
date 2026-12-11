@@ -18,6 +18,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `assets/overpack_320l/Overpack320L_Lid.usda` | Ø728 레버링 뚜껑 (별도 강체) | 6.5 kg | convex hull |
 | `assets/hic/HIC_750L.usda` | 본체 Ø1000, 플랜지 Ø1104, 러그 포함 H 1344 mm, 내부 약 750 L. 주철 도장 본체, 스테인리스 선반가공 뚜껑, M30×24 / M16×8 볼트, 인양 러그, 경고 라벨 | 1400 kg | convex hull ×2 |
 | `assets/concrete_container_16/ConcreteContainer16.usda` | 2.73 × 2.73 × 1.14 m, 벽 0.12 m, 내부 2.49 × 2.49 × 0.94 m, 포크리프트 포켓, 코너 캐스팅, 모따기 | 4937 kg (2.06 m³ × 2400) | 박스 14개 |
+| `assets/drum_overpack_band/assets_drums_packs.usd`, `overpack_320L.usd` | 팀원 제작 200L 밴드 드럼(밴드 V 단면 Ø615, 러그, 보강 링 3개, 중준위/저준위 라벨 variant, 런타임 찌그러짐)과 속이 빈 320L 오버팩 + 별도 덮개. 텍스처 · 생성 · 배치 스크립트와 README 동봉. `overpack_320L.usd`는 `assets_drums_packs.usd`를 상대 경로로 참조 | 드럼 기본 240 kg (배치 시 100–380 kg 랜덤) | 볼록 조각(convex piece) 6개 (몸체, 밴드 V 단면 윗부분, 바닥, 보강 링 ×3) |
 | `usd/radwaste_lineup.usda` | 위 용기들을 참조 시트처럼 일렬 배치. 오버팩 안에 드럼 1, 뚜껑은 기대어 세움, 콘크리트 용기에 드럼 4×4. 드럼은 instanceable. 물리 씬, 바닥, Dome/Distant 조명, `Camera_Hero` | | |
 
 ### 손상 드럼 (`assets/drum_200l_damaged/`, 바이너리 `.usd`, 원본 형상과 같은 단면을 6 mm 간격으로 재샘플링한 12만 삼각형)
@@ -61,3 +62,25 @@ cd tools
   (돌출부 = 도장 마모, 오목부 = 먼지/AO).
 - Isaac Sim 안에서 직접 확인하지는 않았습니다. 조명 세기(Dome 1000, Distant 3000)는 Isaac Lab 예제의 일반값이니 노출에 맞게 조정하세요.
 - 드럼 질량 20 kg은 빈 드럼 기준입니다. 씬에서 충전 드럼으로 쓰려면 각 드럼의 `physics:mass`를 덮어쓰세요(통상 200–400 kg).
+
+## 방사선 필드
+드럼을 점 선원으로 보고 주변의 상대 세기를 계산해 Isaac Sim 화면에 점으로 표시합니다. 값은 상대 세기이며 보정된 선량률이 아닙니다. 조작법과 옵션은 [RADIATION_DEMO.md](RADIATION_DEMO.md)에 있습니다.
+
+```
+bash launch/radiation.sh                  # Isaac Sim이 설치된 PC에서 실행
+```
+
+| 경로 | 내용 |
+|---|---|
+| `launch/radiation.sh` | Isaac Sim Python으로 데모를 실행. 설치 경로는 `config/isaac.env` (기본 `$HOME/isaacsim`) |
+| `scripts/radiation_demo.py` | 드럼 한 개를 새 씬에 올리고 필드를 PointInstancer 또는 DebugDraw로 표시. 드럼을 옮기면 필드가 따라감 |
+| `config/radiation.yaml` | 선원 에셋(`assets/drum_200l/Drum200L_Radioactive.usda`), 선원 위치(`center_local`, 드럼 높이의 절반인 0.442 m), 1 m 기준 세기, 표시 반경·간격·색 범위 |
+| `runtime/radiation_field.py` | `evaluate`(여러 선원의 세기 합산, 거리 제곱 반비례), `color_bins`(로그 색 구간), `sample_grid`(선원 주변 구형 격자) |
+| `runtime/radiation_sources.py` | `source_center`: 드럼 mesh의 월드 변환을 읽어 선원 중심을 구함 |
+| `tests/test_radiation_*.py` | 위 두 모듈의 단위 테스트 |
+
+```
+python -m unittest discover -s tests      # numpy, usd-core 필요. 이 디렉토리에서 실행
+```
+
+`--record`로 만든 GIF·PNG는 `artifacts/`에 저장되며 Git에 올리지 않습니다.
