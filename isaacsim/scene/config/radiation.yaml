@@ -1,5 +1,5 @@
 # Demonstration values are relative intensity, not calibrated dose rates.
-asset: assets/drum_200l/Drum200L_Radioactive.usda
+asset: assets/drum_overpack_band/assets_drums_packs.usd
 center_local: [0.0, 0.0, 0.442]
 strength_at_1m: 1.0
 background: 0.0

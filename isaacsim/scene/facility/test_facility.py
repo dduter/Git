@@ -14,7 +14,11 @@ for _p in (SCENE_DIR, ISAACSIM_ROOT):
         sys.path.insert(0, str(_p))
 
 from facility.auto_door_controller import AutoDoorController  # noqa: E402
-from facility.conveyor_router import DrumSpecInput, FacilityConveyorRouter  # noqa: E402
+from facility.conveyor_router import (  # noqa: E402
+    DrumSpecInput,
+    FacilityConveyorRouter,
+    generate_random_intake_drum,
+)
 from facility.facility_builder import resolve_facility_textures  # noqa: E402
 from facility.layout_spec import (  # noqa: E402
     compute_facility_walls,
@@ -28,27 +32,28 @@ from nova_carter.carter_usd_setup import (  # noqa: E402
 )
 
 
-def test_facility_36x20m_shielded_layout_lead_glass_and_32_slots():
+def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots():
     cfg = load_facility_config()
     m = validate_facility_layout(cfg)
 
     assert cfg["facility"]["bounds_m"]["x_max"] == 36.0
     assert cfg["facility"]["bounds_m"]["y_max"] == 20.0
-    assert cfg["facility"]["central_wall_x_m"] == 19.6
+    assert cfg["facility"]["central_wall_x_m"] == 23.0
     assert m["outer_wall_t_m"] == 0.80
     assert m["central_wall_t_m"] == 1.00
     assert m["hotcell_wall_t_m"] == 0.60
-    assert m["total_storage_slots"] == 32
-    assert all(len(z["slots_xy"]) == 8 for z in cfg["storage_zones"].values())
+    assert m["total_storage_slots"] == 16
+    assert all(len(z["slots_xy"]) == 4 for z in cfg["storage_zones"].values())
+    assert cfg["enclosures"]["decon_booth"]["mode"] == "black_box"
 
-    assert m["arm1_pickup_m"] == 1.85
+    assert abs(m["arm1_pickup_m"] - 1.80) < 1e-6
     assert m["arm1_load_a_m"] < 2.20 and m["arm1_load_b_m"] < 2.20
     assert m["arm1_load_a_max_drum_m"] < 2.80 and m["arm1_load_b_max_drum_m"] < 2.80
     assert abs(m["buffer_edge_gap_m"] - 0.70) < 1e-6
     assert m["buffer_nearest_arm1_m"] > 2.80
-    assert m["load_a_west_clearance_m"] >= 4.00
-    assert m["load_b_east_clearance_m"] >= 4.50
-    assert m["forklift_corridor_m"] >= 7.20
+    assert m["load_a_west_clearance_m"] >= 5.00
+    assert m["load_b_east_clearance_m"] >= 5.50
+    assert m["forklift_corridor_m"] >= 7.60
 
     # Verify orthogonal gripperless Decon Booth conveyor coordinates (zero diagonal air jumps!)
     for branch_key in ("enclosed_bypass_tunnel", "decon_intake_branch", "decon_pass_return_branch", "decon_fail_direct_branch"):
@@ -69,14 +74,71 @@ def test_facility_36x20m_shielded_layout_lead_glass_and_32_slots():
     assert by_name["HotCell_North_LeadGlass"].material == "lead_glass"
     assert by_name["HotCell_North_LeadGlass"].collide is False
     assert by_name["HotCell_East_LeadGlass"].collide is False
+    # Background physics optimization: overhead lintels and Decon Black-Box walls have collide=False
+    assert by_name["PatrolAirlock_NorthLintel"].collide is False
+    assert by_name["HotCell_North_WinLintel"].collide is False
+    assert by_name["DeconBooth_West"].material == "decon_blackbox" and by_name["DeconBooth_West"].collide is False
+
+    # Verify all 4 Overpack Hot Cell outer vertices have crisp 90-deg full-thickness corners (0 notches, 0 Z-fighting overlap!)
+    hc = [float(v) for v in cfg["enclosures"]["overpack_hot_cell"]["rect_xy"]]
+    hc_t = float(cfg["enclosures"]["overpack_hot_cell"]["wall_thickness_m"])
+    hc_half = hc_t / 2.0
+    full_hc_walls = [w for w in walls if w.name.startswith("HotCell_") and w.material == "concrete_heavy" and (w.cz - w.sz / 2.0) < 0.05]
+    for corner_label, (qx, qy) in (
+        ("SW_outer", (hc[0] - hc_half + 0.05, hc[1] - hc_half + 0.05)),
+        ("SE_outer", (hc[2] + hc_half - 0.05, hc[1] - hc_half + 0.05)),
+        ("NW_outer", (hc[0] - hc_half + 0.05, hc[3] + hc_half - 0.05)),
+        ("NE_outer", (hc[2] + hc_half - 0.05, hc[3] + hc_half - 0.05)),
+        ("SW_inner", (hc[0] + hc_half - 0.05, hc[1] + hc_half - 0.05)),
+        ("SE_inner", (hc[2] - hc_half + 0.05, hc[1] + hc_half - 0.05)),
+        ("NW_inner", (hc[0] + hc_half - 0.05, hc[3] - hc_half + 0.05)),
+        ("NE_inner", (hc[2] - hc_half + 0.05, hc[3] - hc_half + 0.05)),
+    ):
+        hits = [
+            w.name
+            for w in full_hc_walls
+            if (w.cx - w.sx / 2.0) <= qx <= (w.cx + w.sx / 2.0)
+            and (w.cy - w.sy / 2.0) <= qy <= (w.cy + w.sy / 2.0)
+        ]
+        assert len(hits) == 1, f"HotCell corner {corner_label} ({qx:.2f}, {qy:.2f}) expected 1 wall, got {hits}"
+
+    # All unused legacy drum/container assets and duplicate folders must stay removed
+    # in favor of canonical `isaacsim/scene/assets/drum_overpack_band` (`AGENTS.md` layout rule)
+    for unused_dir in ("drum_200l", "drum_200l_damaged", "overpack_320l", "hic", "concrete_container_16"):
+        assert not (SCENE_DIR / "assets" / unused_dir).exists(), f"Unused asset folder must stay deleted: {unused_dir}"
+    assert not (SCENE_DIR / "usd" / "drum_damage_lineup.usda").exists()
+    assert not (SCENE_DIR / "usd" / "radwaste_lineup.usda").exists()
+    assert not (SCENE_DIR / "tools" / "make_damaged_drums.py").exists()
+    assert not (ISAACSIM_ROOT / "nuclear_drum_assets_v3").exists()
+    assert (SCENE_DIR / "assets" / "drum_overpack_band" / "assets_drums_packs.usd").is_file()
+    assert (SCENE_DIR / "assets" / "drum_overpack_band" / "overpack_320L.usd").is_file()
+    assert (SCENE_DIR / "assets" / "drum_overpack_band" / "label_tex.py").is_file()
+    assert (SCENE_DIR / "assets" / "drum_overpack_band" / "textures" / "op320_sticker_albedo.png").is_file()
+    assert (SCENE_DIR / "assets" / "wood_pallet" / "wood_albedo.jpg").is_file()
+
+    # Option 2-Plus Vision Spec: 2 low-elevation close-range conveyor cameras (Z <= 1.5m, dist <= 1.40m for Code128 barcode!)
+    import math
+
+    vc = cfg["vision_cameras"]
+    assert set(vc.keys()) == {"cam_1_intake_scanner", "cam_2_clean_pickup"}
+    for ckey, cspec in vc.items():
+        p = [float(v) for v in cspec["position_xyz"]]
+        t = [float(v) for v in cspec["look_at_xyz"]]
+        dist_3d = math.sqrt((p[0] - t[0]) ** 2 + (p[1] - t[1]) ** 2 + (p[2] - t[2]) ** 2)
+        assert p[2] <= 1.50, f"{ckey} must be low-elevation (got Z={p[2]}m)"
+        assert 1.00 <= dist_3d <= 1.40, f"{ckey} distance {dist_3d:.2f}m must stay within 1.0~1.4m barcode range"
+        assert abs(float(cspec["focal_length_mm"]) - 24.0) < 1e-6
+        assert abs(float(cspec["horizontal_aperture_mm"]) - 20.955) < 1e-6
+        assert float(cspec["focal_length_mm"]) == 24.0
+    assert cfg["pallet_zones"]["load_a"]["alignment_guide"] == "mechanical_L_bracket_pm5mm"
+    assert cfg["pallet_zones"]["load_b"]["alignment_guide"] == "mechanical_L_bracket_pm5mm"
 
     # Verify bundled industrial PBR textures (concrete, heavy casting, epoxy floor, brushed stainless)
     tex_sets = resolve_facility_textures()
     assert set(tex_sets.keys()) == {"concrete_formed", "concrete_heavy", "floor_epoxy", "steel_brushed"}
-    if (SCENE_DIR / "assets" / "concrete_container_16").is_dir():
-        for tname, triplet in tex_sets.items():
-            for ch, p in triplet.items():
-                assert p.is_file(), f"Missing PBR texture {tname}.{ch}: {p}"
+    for tname, triplet in tex_sets.items():
+        for ch, p in triplet.items():
+            assert p.is_file(), f"Missing PBR texture {tname}.{ch}: {p}"
 
 
 def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
@@ -267,19 +329,18 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     stage = _Stage()
     built = build_facility_scene(stage, include_teammate_robots=True, include_storage_mockups=True, add_lighting=True)
     assert built["instancer_stats"] == {
-        "clean_instanced_pallets": 16,
-        "quarantine_instanced_overpacks": 16,
+        "clean_instanced_pallets": 8,
+        "quarantine_instanced_overpacks": 8,
         "consolidated_block_colliders": 4,
     }
     assert "/World/Facility/Looks/ConcreteFormed/Albedo" in stage.prims or "/World/Facility/Looks/ConcreteFormed/Shader" in stage.prims
     # Verify matte-only finish (zero glossy ORM or Normal reflection maps!)
     assert not any(p.endswith("/ORM") or p.endswith("/Normal") for p in stage.prims)
-    # Verify realistic decon pressure tanks + pump skid + bulkhead + flexible hose -> spray nozzle
-    assert "/World/Facility/Equipment/DeconSupplySystem/DeconTank_1/TopDome" in stage.prims
-    assert "/World/Facility/Equipment/DeconSupplySystem/WallBulkheadFlange" in stage.prims
-    assert "/World/Facility/Equipment/DeconSupplySystem/UR10_SprayArm/FlexibleNozzleHose_Seg_0" in stage.prims
-    assert "/World/Facility/Equipment/DeconSupplySystem/UR10_SprayArm/NozzleTip" in stage.prims
-    # Verify seamless 90-deg L-corners, open-ended hollow 1st-branch tunnel, & gripperless Decon roller turntable
+    # Verify opaque Black-Box Decon mode (roof present, liquid tanks/pipes/UR10/turntable skipped for fast FPS)
+    assert "/World/Facility/WallDetails/DeconBlackBox_Roof" in stage.prims
+    assert "/World/Facility/Equipment/DeconSupplySystem/DeconTank_1/TopDome" not in stage.prims
+    assert "/World/Facility/Conveyors/Decon_RollerTurntable/TurntableDeck" not in stage.prims
+    # Verify seamless 90-deg L-corners, open-ended hollow 1st-branch tunnel, & background collider stripping
     assert "/World/Facility/Conveyors/Bypass_South_ShieldSideW" in stage.prims
     assert "/World/Facility/Conveyors/Bypass_South_ShieldSideE" in stage.prims
     assert "/World/Facility/Conveyors/Bypass_South_PortalHeader" in stage.prims
@@ -288,10 +349,18 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     assert "/World/Facility/Conveyors/Bypass_Corner_L_ShieldHood" in stage.prims
     assert "/World/Facility/Conveyors/Bypass_HotCellInfeed_Bed" in stage.prims
     assert "/World/Facility/Conveyors/Bypass_HotCellInfeed_ShieldHood" not in stage.prims
-    assert "/World/Facility/Conveyors/Decon_RollerTurntable/TurntableDeck" in stage.prims
-    assert "/World/Facility/Conveyors/Decon_PopupDiverter_Bed" in stage.prims
     assert "/World/Facility/Conveyors/OverpackCorner_Deck" in stage.prims
-    assert len(stage.prims) <= 710, f"Keep scene prim budget lean for 70+ FPS (got {len(stage.prims)})"
+    # Background conveyors must NOT carry unnecessary physics colliders; only HotCell_ExitDock retains its collider
+    assert "/World/Facility/Conveyors/Mainline_Intake_Collider" not in stage.prims
+    assert "/World/Facility/Conveyors/HotCell_ExitDock_Collider" in stage.prims
+    for cname in ("SW", "SE", "NW", "NE"):
+        assert f"/World/Facility/WallDetails/HotCell_CornerPilaster_{cname}" in stage.prims
+    assert "/World/Facility/WallDetails/HotCell_Coping_North" in stage.prims
+    assert "/World/Facility/Equipment/LoadA_LGuide_NW_X" in stage.prims
+    assert "/World/Facility/Equipment/LoadB_SeatingSensorPost" in stage.prims
+    assert "/World/Facility/Equipment/Cam1_IntakeScanner_Housing" in stage.prims
+    assert "/World/Facility/Equipment/Cam2_CleanPickupVerifier_Housing" in stage.prims
+    assert len(stage.prims) <= 840, f"Keep scene prim budget lean for 70+ FPS (got {len(stage.prims)})"
     assert "/World/Facility/WallDetails/HotCell_North_LeadGlass_Bezel_Header" in stage.prims
     assert "/World/Facility/WallDetails/HotCell_HEPA" in stage.prims
     assert "/World/Facility/Doors/CleanAutoDoor/FrameHeader" in stage.prims
@@ -410,7 +479,12 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     for _ in range(1600):
         router.step(0.1)
         assert router.doors.check_airlock_invariant()
-        if len(router.completed_drums) == len(drums) and router.active_exchange is None and not router.exchange_queue:
+        if (
+            len(router.completed_drums) == len(drums)
+            and router.active_exchange is None
+            and not router.exchange_queue
+            and router.pallet_overpack.state == "LOADING"
+        ):
             break
 
     by_id = {c["drum_id"]: c for c in router.completed_drums}
@@ -423,6 +497,10 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     assert not by_id["D_FAIL"]["exposed_to_open_air_while_contam"]
     assert router.lid_magazine.remaining_lids == init_lids - 3
     assert len(router.outfeed_sealed_320l) == 3
+    # Initial 1 + 3 auto-supplied [1x1 Pallet + Empty 320L Overpack] units from South Overpack Tunnel = 4 total
+    assert router.overpack_auto_supplied_count == 4
+    assert router.pallet_overpack.state == "LOADING"
+    assert router.pallet_overpack.xy == tuple(router.cfg["pallet_lanes"]["south_overpack_lane"]["load_xy"])
 
     steps = [h["step"] for h in router.exchange_history]
     assert steps == ["STEP1_TO_BUFFER", "STEP2_REFILL_EMPTY", "STEP3_DELIVER_BAY"]
@@ -430,6 +508,23 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     assert router.empty_stack_remaining == init_empty - 1
     assert len(router.delivered_bay_a) == 1
     assert router.buffer_a_pallet is None
+
+
+def test_random_waste_drum_intake_covers_low_intermediate_and_damaged():
+    import random
+
+    rng = random.Random(42)
+    samples = [generate_random_intake_drum(i + 1, rng) for i in range(60)]
+    assert any((not s.damaged) and s.legal_grade == "B" and s.label_variant == "low" for s in samples)
+    assert any((not s.damaged) and s.legal_grade == "A" and s.label_variant == "intermediate" for s in samples)
+    assert any(s.damaged and s.dent_seed > 0 for s in samples)
+    assert all(100.0 <= s.mass_kg <= 380.0 for s in samples)
+
+    router = FacilityConveyorRouter()
+    router.configure_random_intake(enabled=True, interval_sec=2.0, max_active_drums=3, seed=7)
+    for _ in range(80):
+        router.step(0.1)
+    assert len(router.active_drums) >= 2
 
 
 def test_carter_usd_setup_and_isaacsim_package_isolation():
@@ -442,7 +537,7 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
     assert not (SCENE_DIR / "__init__.py").exists(), "isaacsim/scene/__init__.py must NOT exist!"
 
     forbidden_roots = {"isaacpjt", "nuclear_manager", "nuclear_fleet_nav", "nuclear_decon_arm", "nuclear_interfaces"}
-    forbidden_isaacsim_subpkgs = {"scene", "facility", "nova_carter", "assets", "config"}
+    forbidden_isaacsim_subpkgs = {"scene", "facility", "nova_carter", "forklift_b", "fanuc_m900ib700e", "assets", "config"}
     pure_builder_files = {
         "layout_spec.py",
         "facility_builder.py",
@@ -451,17 +546,28 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         "mockup_pallet_factory.py",
         "render_floorplan.py",
         "carter_usd_setup.py",
+        "forklift_rig.py",
+        "forklift_safety.py",
+        "facility_arm_controller.py",
     }
 
-    target_dirs = (SCENE_DIR / "facility", ISAACSIM_ROOT / "nova_carter")
-    py_files = sorted(
-        p for d in target_dirs for p in d.rglob("*.py") if "__pycache__" not in p.parts
+    target_dirs = (
+        SCENE_DIR / "facility",
+        SCENE_DIR / "assets" / "drum_overpack_band",
+        ISAACSIM_ROOT / "nova_carter",
+        ISAACSIM_ROOT / "forklift_b",
+        ISAACSIM_ROOT / "fanuc_m900ib700e",
     )
-    assert len(py_files) >= 10
+    py_files = sorted(
+        p for d in target_dirs if d.is_dir() for p in d.rglob("*.py") if "__pycache__" not in p.parts
+    )
+    assert len(py_files) >= 24
 
+    placeholder_home = "/home/" + "사용자이름"
     for py_path in py_files:
         py_compile.compile(str(py_path), doraise=True)
         src_text = py_path.read_text(encoding="utf-8")
+        assert placeholder_home not in src_text, f"Hardcoded user placeholder left in {py_path}"
         if py_path.name in pure_builder_files:
             assert "import rclpy" not in src_text and "from rclpy" not in src_text, (
                 f"ROS 2 rclpy leaked into pure Isaac builder {py_path}"

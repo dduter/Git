@@ -74,7 +74,11 @@ def main():
         drum.GetPrim().GetReferences().AddReference(str(asset))
         drum_position = drum.AddTranslateOp()
         drum_position.Set(Gf.Vec3d(0, 0, 0))
-        source_mesh_path = '/World/Drum200L/geom'
+        source_mesh_path = (
+            '/World/Drum200L/Visual/Shell'
+            if stage.GetPrimAtPath('/World/Drum200L/Visual/Shell').IsValid()
+            else '/World/Drum200L/geom'
+        )
         source_center(stage, source_mesh_path, cfg['center_local'])
         # Editable USD demo: viewport transforms are supported; no PhysX stepping.
         for prim in Usd.PrimRange(drum.GetPrim()):

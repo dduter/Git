@@ -38,11 +38,44 @@ for _p in (SCENE_DIR, ISAACSIM_ROOT):
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="36.0m x 20.0m Nuclear Waste Facility Isaac Sim 5.1.0 Runner")
     ap.add_argument("--headless", action="store_true", help="Run Isaac Sim headless")
+    ap.add_argument(
+        "--fast-dev",
+        action="store_true",
+        help="Fast debug iteration mode: skip UV texture loads, decorative props, and background storage instancers",
+    )
+    ap.add_argument(
+        "--only",
+        type=str,
+        default="",
+        choices=["", "scene", "arms", "arm1", "arm2", "forklift", "carter"],
+        help="Isolate a single subsystem for rapid debugging (disables all other robots)",
+    )
     ap.add_argument("--no-carter", action="store_true", help="Skip spawning Nova Carter (faster pure-facility test)")
+    ap.add_argument("--no-arms", action="store_true", help="Skip spawning live articulated FANUC M-900iB/700E ARM #1 & ARM #2")
+    ap.add_argument("--no-arm1", action="store_true", help="Skip spawning ARM #1")
+    ap.add_argument("--no-arm2", action="store_true", help="Skip spawning ARM #2")
+    ap.add_argument("--demo-arms", action="store_true", help="Run live ARM #1 2x2 palletize & ARM #2 320L overpack cycles")
+    ap.add_argument("--no-forklift", action="store_true", help="Skip spawning live articulated ForkliftB (use static mockup)")
+    ap.add_argument("--no-forklift-pallets", action="store_true", help="Keep static dock pallets instead of 4-way dynamic pallets")
+    ap.add_argument("--demo-forklift", action="store_true", help="Dispatch autonomous Forklift B corridor->bay transport demo")
+    ap.add_argument("--no-storage-mockups", action="store_true", help="Skip East Storage 16-slot PointInstancer mockups")
+    ap.add_argument("--no-decor", action="store_true", help="Skip non-essential bollards/HEPA decorative prims")
     ap.add_argument("--no-teammate-robots", action="store_true", help="Skip FANUC/ForkliftB visual placeholders")
     ap.add_argument("--export-usd", type=str, default="", help="Export built static facility USD to this path")
     ap.add_argument("--capture-views", type=str, default="", help="Directory to save 3D top/iso & Cam2/Carter PNGs")
     ap.add_argument("--demo-conveyor-4cases", action="store_true", help="Run 4-case conveyor + 3-step Forklift exchange demo")
+    ap.add_argument(
+        "--no-auto-intake",
+        action="store_true",
+        help="Disable automatic random incoming waste drums (LLW / ILW / Damaged) at West Intake Tunnel",
+    )
+    ap.add_argument(
+        "--intake-interval-sec",
+        type=float,
+        default=6.5,
+        help="Seconds between random incoming 200L waste drums (LLW / ILW / Damaged)",
+    )
+    ap.add_argument("--intake-seed", type=int, default=None, help="Optional RNG seed for deterministic random drum intake")
     ap.add_argument(
         "--decon-time-scale",
         type=float,
@@ -152,6 +185,12 @@ def main() -> int:
     )
     from facility.layout_spec import load_facility_config
     from facility.mockup_pallet_factory import spawn_200l_drum
+    from fanuc_m900ib700e.facility_arm_controller import (
+        FacilityDualArmRig,
+        spawn_overpack_on_1x1_pallet_unit,
+        spawn_team_band_drum,
+    )
+    from forklift_b.forklift_rig import ForkliftRig
     from nova_carter.carter_usd_setup import (
         configure_carter_ros2_namespace,
         configure_on_demand_snapshot_camera,
@@ -163,15 +202,45 @@ def main() -> int:
     world.scene.add_default_ground_plane()
     stage = omni.usd.get_context().get_stage()
 
+    # Apply `--only` fast subsystem isolation filter for rapid debug cycles
+    only_mode = str(args.only or "").strip().lower()
+    enable_arm1 = (not args.no_arms) and (not args.no_arm1)
+    enable_arm2 = (not args.no_arms) and (not args.no_arm2)
+    enable_forklift = not args.no_forklift
+    enable_carter = not args.no_carter
+    if only_mode == "scene":
+        enable_arm1 = enable_arm2 = enable_forklift = enable_carter = False
+    elif only_mode == "arms":
+        enable_forklift = enable_carter = False
+    elif only_mode == "arm1":
+        enable_arm2 = enable_forklift = enable_carter = False
+    elif only_mode == "arm2":
+        enable_arm1 = enable_forklift = enable_carter = False
+    elif only_mode == "forklift":
+        enable_arm1 = enable_arm2 = enable_carter = False
+    elif only_mode == "carter":
+        enable_arm1 = enable_arm2 = enable_forklift = False
+
+    assets_root = get_assets_root_path()
+    want_live_forklift = enable_forklift and bool(assets_root)
+    include_storage = (not args.no_storage_mockups) and (not args.fast_dev)
+    include_decor = (not args.no_decor) and (not args.fast_dev)
+
     built = build_facility_scene(
         stage,
         cfg=cfg,
         include_teammate_robots=not args.no_teammate_robots,
-        include_storage_mockups=True,
+        include_storage_mockups=include_storage,
         add_lighting=True,
+        spawn_forklift_placeholder=not want_live_forklift,
+        fast_dev=bool(args.fast_dev),
+        include_decor=include_decor,
     )
     door_ops = built["door_ops"]
-    print(f"[sim_runner] Built 36.0x20.0m Facility | Metrics: {built['metrics']} | Instancers: {built['instancer_stats']}")
+    print(
+        f"[sim_runner] Built 36.0x20.0m Facility (fast_dev={args.fast_dev}, only={only_mode or 'all'}) | "
+        f"Metrics: {built['metrics']} | Instancers: {built['instancer_stats']}"
+    )
 
     if args.export_usd:
         export_path = Path(args.export_usd).resolve()
@@ -179,13 +248,44 @@ def main() -> int:
         stage.Export(str(export_path))
         print(f"[sim_runner] Exported static USD: {export_path}")
 
-    # Spawn Nova Carter at HOME_SAFE (33.60, 13.20, yaw=180 deg) with pruned unused sensors for max FPS
+    # Spawn live articulated FANUC M-900iB/700E + 4-Hook Radial Gripper on ARM #1 & ARM #2
+    dual_arms: Optional[FacilityDualArmRig] = None
+    if enable_arm1 or enable_arm2:
+        try:
+            dual_arms = FacilityDualArmRig(
+                world,
+                stage,
+                cfg,
+                spawn_workcell_drums=True,
+                enable_arm1=enable_arm1,
+                enable_arm2=enable_arm2,
+            )
+        except Exception as exc:
+            print(f"[sim_runner] WARNING: Live FANUC ARM #1/#2 spawn skipped ({exc}); continuing without live arms")
+            dual_arms = None
+
+    # Spawn autonomous-only ABB Flexley F702 Forklift B + zero-jitter realistic 4-way pallets (zero RTX sensors!)
+    forklift_rig: Optional[ForkliftRig] = None
+    if want_live_forklift:
+        try:
+            forklift_rig = ForkliftRig(
+                world,
+                stage,
+                cfg,
+                spawn_dynamic_facility_pallets=not args.no_forklift_pallets,
+                log_dir=ISAACSIM_ROOT.parent / "logs",
+            )
+        except Exception as exc:
+            print(f"[sim_runner] WARNING: Live ForkliftB spawn skipped ({exc}); continuing without live ForkliftB")
+            forklift_rig = None
+
+    # Spawn Nova Carter at HOME_SAFE (33.60, 13.20, yaw=180 deg) with single 2D LiDAR + pruned unused sensors
     carter_cam_path: Optional[str] = None
-    if not args.no_carter:
-        assets_root = get_assets_root_path()
+    carter_prim_path = "/World/Robots/NovaCarter"
+    if enable_carter:
         if assets_root:
             carter_usd = f"{assets_root}/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd"
-            carter_prim = "/World/Robots/NovaCarter"
+            carter_prim = carter_prim_path
             add_reference_to_stage(carter_usd, carter_prim)
             p_spawn = cfg["robots"]["patrol_carter"]["spawn_xyz"]
             c_prim = stage.GetPrimAtPath(carter_prim)
@@ -204,7 +304,16 @@ def main() -> int:
 
     door_ctrl = AutoDoorController(cfg, decon_time_scale=args.decon_time_scale)
     conv_router = FacilityConveyorRouter(cfg, door_ctrl=door_ctrl)
+    if not args.no_auto_intake and only_mode not in ("carter", "forklift"):
+        conv_router.configure_random_intake(
+            enabled=True,
+            interval_sec=args.intake_interval_sec,
+            max_active_drums=4,
+            seed=args.intake_seed,
+        )
     drum_ops: Dict[str, object] = {}
+    overpack_ops: Dict[str, object] = {}
+    conv_router.newly_spawned_overpacks.clear()  # Initial static/rig overpack already placed on stage
     print(
         f"[sim_runner] 3-Stage Decon Protocol active: {door_ctrl.protocol_real_total_sec:.0f}s spec "
         f"@ {door_ctrl.decon_time_scale:.1f}x = {door_ctrl.protocol_real_total_sec / door_ctrl.decon_time_scale:.2f}s demo dwell"
@@ -214,12 +323,55 @@ def main() -> int:
     gate_state_pub = None
     conv_state_pub = None
     snap_saved_pub = None
+    forklift_odom_pub = None
+    forklift_state_pub = None
+    arm1_state_pub = None
+    arm2_state_pub = None
     pending_snapshots = []
+
+    def _spawn_conveyor_drum(
+        drum_id: str,
+        xy_z: tuple[float, float, float],
+        route: str,
+        legal_grade: str,
+        damaged: bool,
+        mass_kg: float = 240.0,
+        dent_seed: int = 7,
+        serial: str = "",
+    ):
+        prim_path = f"/World/Facility/ActiveDrums/{drum_id}"
+        lbl = "low" if str(legal_grade).upper() == "B" else "intermediate"
+        rb = spawn_team_band_drum(
+            stage,
+            prim_path,
+            xy_z,
+            mass_kg=float(mass_kg),
+            label=lbl,
+            dented=bool(damaged),
+            dent_seed=int(dent_seed) if int(dent_seed) > 0 else 7,
+            serial=serial or None,
+            yaw_deg=90.0,  # Orient +X Code128 barcode & dent zone toward North low-elevation Cam #1 & Cam #2!
+            kinematic=True,
+        )
+        if rb is not None:
+            p = stage.GetPrimAtPath(prim_path)
+            xf = UsdGeom.Xformable(p)
+            ops = xf.GetOrderedXformOps()
+            t_op = next((op for op in ops if op.GetOpType() == UsdGeom.XformOp.TypeTranslate), None)
+            if t_op is None:
+                xf.ClearXformOpOrder()
+                t_op = xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble)
+                t_op.Set(Gf.Vec3d(*xy_z))
+            return t_op
+        _, t_op = spawn_200l_drum(stage, prim_path, xy_z, route)
+        return t_op
 
     if use_ros2:
         try:
+            import math
             import rclpy
-            from std_msgs.msg import String
+            from nav_msgs.msg import Odometry
+            from std_msgs.msg import Bool, String
 
             if not rclpy.ok():
                 rclpy.init()
@@ -227,8 +379,20 @@ def main() -> int:
             gate_state_pub = ros_node.create_publisher(String, "/facility/gate/state", 10)
             conv_state_pub = ros_node.create_publisher(String, "/facility/conveyor/state", 10)
             snap_saved_pub = ros_node.create_publisher(String, "/nova_carter/snapshot_saved", 10)
+            forklift_odom_pub = ros_node.create_publisher(Odometry, "/forklift_b/odom", 10)
+            forklift_state_pub = ros_node.create_publisher(String, "/forklift_b/state", 10)
+            arm1_state_pub = ros_node.create_publisher(String, "/arm_1/state", 10)
+            arm2_state_pub = ros_node.create_publisher(String, "/arm_2/state", 10)
 
             def _on_gate_cmd(msg: String):
+                if dual_arms is not None and dual_arms.exec_arm2.overpack_lid_sealed:
+                    try:
+                        d_gate = json.loads(msg.data)
+                        if d_gate.get("gate_id") == "hotcell_exit_airlock" and "lid_sealed" not in d_gate:
+                            d_gate["lid_sealed"] = True
+                            msg = String(data=json.dumps(d_gate))
+                    except Exception:
+                        pass
                 res = door_ctrl.handle_json_command(msg.data)
                 print(f"[sim_runner] Gate cmd -> {res}")
 
@@ -242,22 +406,55 @@ def main() -> int:
                         surface_bq_cm2=float(d.get("surface_bq_cm2", 0.5)),
                         damaged=bool(d.get("damaged", False)),
                         post_decon_bq_cm2=float(d.get("post_decon_bq_cm2", 1.0)),
+                        mass_kg=float(d.get("mass_kg", 240.0)),
+                        dent_seed=int(d.get("dent_seed", 7)),
+                        serial=str(d.get("serial", "")),
                     )
                     ad = conv_router.inject_drum(spec)
-                    _, t_op = spawn_200l_drum(
-                        stage, f"/World/Facility/ActiveDrums/{spec.drum_id}", (ad.xy[0], ad.xy[1], ad.z), ad.route
+                    drum_ops[spec.drum_id] = _spawn_conveyor_drum(
+                        spec.drum_id,
+                        (ad.xy[0], ad.xy[1], ad.z),
+                        ad.route,
+                        spec.legal_grade,
+                        spec.damaged,
+                        mass_kg=spec.mass_kg,
+                        dent_seed=spec.dent_seed,
+                        serial=spec.serial,
                     )
-                    drum_ops[spec.drum_id] = t_op
                 except Exception as exc:
                     print(f"[sim_runner] Conveyor cmd error: {exc}")
 
             def _on_snap_req(msg: String):
                 pending_snapshots.append(msg.data)
 
+            def _on_forklift_mission_cmd(msg: String):
+                if forklift_rig is not None:
+                    print(f"[sim_runner] Forklift autonomous mission -> {forklift_rig.handle_mission_json(msg.data)}")
+
+            def _on_forklift_estop(msg: Bool):
+                door_ctrl.set_estop(bool(msg.data))
+                if forklift_rig is not None:
+                    forklift_rig.set_estop(bool(msg.data))
+
+            def _on_arm1_cmd(msg: String):
+                if dual_arms is not None:
+                    print(f"[sim_runner] ARM #1 cmd -> {dual_arms.handle_json_command('arm_1', msg.data)}")
+
+            def _on_arm2_cmd(msg: String):
+                if dual_arms is not None:
+                    print(f"[sim_runner] ARM #2 cmd -> {dual_arms.handle_json_command('arm_2', msg.data)}")
+
             ros_node.create_subscription(String, "/facility/gate/cmd", _on_gate_cmd, 10)
             ros_node.create_subscription(String, "/facility/conveyor/cmd", _on_conv_cmd, 10)
             ros_node.create_subscription(String, "/nova_carter/snapshot_request", _on_snap_req, 10)
-            print("[sim_runner] ROS 2 bridge node active (/facility/gate/*, /facility/conveyor/*, /nova_carter/snapshot_*)")
+            ros_node.create_subscription(String, "/forklift_b/mission_cmd", _on_forklift_mission_cmd, 10)
+            ros_node.create_subscription(Bool, "/forklift_b/estop", _on_forklift_estop, 10)
+            ros_node.create_subscription(String, "/arm_1/cmd", _on_arm1_cmd, 10)
+            ros_node.create_subscription(String, "/arm_2/cmd", _on_arm2_cmd, 10)
+            print(
+                "[sim_runner] ROS 2 bridge node active (/facility/gate/*, /facility/conveyor/*, "
+                "/arm_{1,2}/{cmd,state}, /forklift_b/{odom,state,mission_cmd,estop}, /nova_carter/snapshot_*)"
+            )
         except Exception as exc:
             print(f"[sim_runner] ROS 2 init skipped: {exc}")
             ros_node = None
@@ -270,6 +467,14 @@ def main() -> int:
     )
 
     world.reset()
+    if dual_arms is not None:
+        dual_arms.initialize_after_reset()
+        if args.demo_arms:
+            dual_arms.start_demo_cycles()
+    if forklift_rig is not None:
+        forklift_rig.initialize_after_reset()
+        if args.demo_forklift:
+            forklift_rig.auto_planner.plan_corridor_to_bay_mission("B", 0)
     for _ in range(15):
         world.step(render=True)
 
@@ -284,15 +489,19 @@ def main() -> int:
 
         ok_top = _capture_camera_png(sim_app, top_cam, vdir / "facility_3d_top.png", (1440, 960))
         ok_iso = _capture_camera_png(sim_app, iso_cam, vdir / "facility_3d_iso.png", (1440, 960))
+        ok_cam1 = False
+        cam1_path = cfg.get("vision_cameras", {}).get("cam_1_intake_scanner", {}).get("prim_path")
+        if cam1_path:
+            ok_cam1 = _capture_camera_png(sim_app, cam1_path, vdir / "cam1_intake_scanner.png", (1920, 1080))
         ok_cam2 = False
-        cam2_path = cfg.get("vision_cameras", {}).get("cam_2_palletizing_overhead", {}).get("prim_path")
+        cam2_path = cfg.get("vision_cameras", {}).get("cam_2_clean_pickup", {}).get("prim_path")
         if cam2_path:
-            ok_cam2 = _capture_camera_png(sim_app, cam2_path, vdir / "cam2_palletizing_overhead.png", (960, 720))
+            ok_cam2 = _capture_camera_png(sim_app, cam2_path, vdir / "cam2_clean_pickup.png", (1920, 1080))
         ok_snap = False
         if carter_cam_path:
             ok_snap = _capture_camera_png(sim_app, carter_cam_path, vdir / "nova_carter_snapshot.png", (960, 540))
         print(
-            f"[sim_runner] Captured views: top={ok_top}, iso={ok_iso}, cam2={ok_cam2}, carter_snapshot={ok_snap} -> {vdir}"
+            f"[sim_runner] Captured views: top={ok_top}, iso={ok_iso}, cam1={ok_cam1}, cam2={ok_cam2}, carter_snapshot={ok_snap} -> {vdir}"
         )
         door_ctrl.request_close("clean_auto_door", "visual_check")
         door_ctrl.request_close("patrol_airlock_north", "visual_check")
@@ -308,10 +517,9 @@ def main() -> int:
         ]
         for sp in test_drums:
             ad = conv_router.inject_drum(sp)
-            _, t_op = spawn_200l_drum(
-                stage, f"/World/Facility/ActiveDrums/{sp.drum_id}", (ad.xy[0], ad.xy[1], ad.z), ad.route
+            drum_ops[sp.drum_id] = _spawn_conveyor_drum(
+                sp.drum_id, (ad.xy[0], ad.xy[1], ad.z), ad.route, sp.legal_grade, sp.damaged
             )
-            drum_ops[sp.drum_id] = t_op
         for _ in range(900):
             conv_router.step(0.1)
             for did, ad in conv_router.active_drums.items():
@@ -327,22 +535,106 @@ def main() -> int:
 
     t_start = time.monotonic()
     last_pub = t_start
+    last_odom_pub = t_start
+    prev_step_t = t_start
     last_door_fracs: Dict[str, float] = {}
     last_decon_substages: Dict[str, str] = {}
+    last_forklift_status: Optional[Dict] = None
+    last_arm1_status: Optional[Dict] = None
+    last_arm2_status: Optional[Dict] = None
     frame_count = 0
     fps_t0 = time.monotonic()
     snap_dir = ISAACSIM_ROOT.parent / "logs" / "snapshots"
+    from pxr import Usd
+
+    xform_cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+
+    def _query_carter_xy() -> Optional[tuple[float, float]]:
+        if not enable_carter:
+            return None
+        for cand in (f"{carter_prim_path}/chassis_link", carter_prim_path):
+            p = stage.GetPrimAtPath(cand)
+            if p and p.IsValid():
+                tr = xform_cache.GetLocalToWorldTransform(p).ExtractTranslation()
+                return (float(tr[0]), float(tr[1]))
+        return None
 
     try:
         while sim_app.is_running():
             world.step(render=True)
             frame_count += 1
             now = time.monotonic()
+            dt_step = min(0.10, max(1.0 / 120.0, now - prev_step_t))
+            prev_step_t = now
+            xform_cache.Clear()
 
-            conv_router.step(1.0 / 30.0)
+            if forklift_rig is not None and world.is_playing():
+                _, last_forklift_status = forklift_rig.step(
+                    dt_step,
+                    door_ctrl=door_ctrl,
+                    patrol_carter_xy=_query_carter_xy(),
+                    frame_idx=frame_count,
+                )
+
+            if dual_arms is not None and world.is_playing():
+                fk_lock_1 = bool(last_forklift_status and last_forklift_status.get("handoff_interlock_arm1", False))
+                fk_lock_2 = bool(last_forklift_status and last_forklift_status.get("handoff_interlock_arm2", False))
+                target_grade = "B" if (dual_arms.exec_arm1.active_plan and "LoadB" in dual_arms.exec_arm1.active_plan.target_name) else "A"
+                pal_seated = bool(conv_router.pallet_seating_sensors.get(target_grade, True))
+                last_arm1_status, last_arm2_status = dual_arms.step(
+                    dt_step,
+                    door_ctrl=door_ctrl,
+                    forklift_handoff_arm1=fk_lock_1,
+                    forklift_handoff_arm2=fk_lock_2,
+                    pallet_seated_arm1=pal_seated,
+                )
+
+            conv_router.step(dt_step)
+            while conv_router.newly_spawned_drums:
+                nd = conv_router.newly_spawned_drums.pop(0)
+                if nd.spec.drum_id not in drum_ops:
+                    drum_ops[nd.spec.drum_id] = _spawn_conveyor_drum(
+                        nd.spec.drum_id,
+                        (nd.xy[0], nd.xy[1], nd.z),
+                        nd.route,
+                        nd.spec.legal_grade,
+                        nd.spec.damaged,
+                        mass_kg=nd.spec.mass_kg,
+                        dent_seed=nd.spec.dent_seed,
+                        serial=nd.spec.serial,
+                    )
+            if dual_arms is None or not dual_arms.enable_arm2:
+                # When live ARM #2 is disabled, still visually auto-supply [1x1 Pallet + 320L Overpack] from South Tunnel!
+                while conv_router.newly_spawned_overpacks:
+                    nop = conv_router.newly_spawned_overpacks.pop(0)
+                    if nop.pallet_id not in overpack_ops:
+                        t_op, _ = spawn_overpack_on_1x1_pallet_unit(
+                            stage,
+                            f"/World/Facility/ActiveOverpackUnits/{nop.pallet_id}",
+                            (nop.xy[0], nop.xy[1], nop.z),
+                            pallet_size_xy_m=1.14,
+                            pallet_height_m=0.15,
+                            lid_variant="none",
+                        )
+                        overpack_ops[nop.pallet_id] = t_op
+                for pid, pop_t in list(overpack_ops.items()):
+                    if conv_router.pallet_overpack.pallet_id == pid:
+                        pop_t.Set(Gf.Vec3d(conv_router.pallet_overpack.xy[0], conv_router.pallet_overpack.xy[1], conv_router.pallet_overpack.z))
+                    elif conv_router.exiting_overpack_pallet and conv_router.exiting_overpack_pallet.pallet_id == pid:
+                        ex = conv_router.exiting_overpack_pallet
+                        pop_t.Set(Gf.Vec3d(ex.xy[0], ex.xy[1], ex.z))
+            else:
+                conv_router.newly_spawned_overpacks.clear()
+
             for did, ad in conv_router.active_drums.items():
-                if did in drum_ops and ad.state != "DELIVERED":
-                    drum_ops[did].Set(Gf.Vec3d(ad.xy[0], ad.xy[1], ad.z))
+                if did in drum_ops:
+                    if ad.state != "DELIVERED":
+                        drum_ops[did].Set(Gf.Vec3d(ad.xy[0], ad.xy[1], ad.z))
+                    else:
+                        d_prim = stage.GetPrimAtPath(f"/World/Facility/ActiveDrums/{did}")
+                        if d_prim and d_prim.IsValid():
+                            UsdGeom.Imageable(d_prim).MakeInvisible()
+                        drum_ops.pop(did, None)
 
             cur_fracs = door_ctrl.get_open_fractions()
             cur_substages = door_ctrl.get_decon_substages()
@@ -355,13 +647,38 @@ def main() -> int:
                 last_decon_substages = dict(cur_substages)
 
             if ros_node is not None:
+                import math
                 import rclpy
+                from nav_msgs.msg import Odometry
                 from std_msgs.msg import String
 
                 rclpy.spin_once(ros_node, timeout_sec=0.0)
+
+                if forklift_rig is not None and forklift_odom_pub is not None and (now - last_odom_pub) >= 0.05:
+                    fxy, f_heading = forklift_rig.get_world_xy_and_heading()
+                    odom_msg = Odometry()
+                    odom_msg.header.stamp = ros_node.get_clock().now().to_msg()
+                    odom_msg.header.frame_id = "map"
+                    odom_msg.child_frame_id = "forklift_b/base_link"
+                    odom_msg.pose.pose.position.x = float(fxy[0])
+                    odom_msg.pose.pose.position.y = float(fxy[1])
+                    odom_msg.pose.pose.position.z = 0.05
+                    odom_msg.pose.pose.orientation.z = math.sin(f_heading * 0.5)
+                    odom_msg.pose.pose.orientation.w = math.cos(f_heading * 0.5)
+                    if last_forklift_status is not None:
+                        odom_msg.twist.twist.linear.x = float(last_forklift_status.get("speed_mps", 0.0))
+                    forklift_odom_pub.publish(odom_msg)
+                    last_odom_pub = now
+
                 if (now - last_pub) >= 0.5:
                     gate_state_pub.publish(String(data=json.dumps(door_ctrl.get_status_dict())))
                     conv_state_pub.publish(String(data=json.dumps(conv_router.get_status_dict())))
+                    if last_forklift_status is not None and forklift_state_pub is not None:
+                        forklift_state_pub.publish(String(data=json.dumps(last_forklift_status)))
+                    if last_arm1_status is not None and arm1_state_pub is not None:
+                        arm1_state_pub.publish(String(data=json.dumps(last_arm1_status)))
+                    if last_arm2_status is not None and arm2_state_pub is not None:
+                        arm2_state_pub.publish(String(data=json.dumps(last_arm2_status)))
                     last_pub = now
 
                 while pending_snapshots:

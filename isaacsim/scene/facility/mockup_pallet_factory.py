@@ -11,17 +11,17 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 
-# KORAD standard dimensions (aligned with isaacsim/config/drum_specs.yaml)
-PALLET_2X2_SIZE = (1.30, 1.30, 0.15)
-PALLET_RIM_H = 0.06
+# KORAD heavy 2x2 drum pallet dimensions (1.36m x 1.36m x 0.15m -> zero drum-chime rim overlap)
+PALLET_2X2_SIZE = (1.36, 1.36, 0.15)
+PALLET_RIM_H = 0.045
 PALLET_2X2_SLOTS = (
-    (-0.32, 0.32),
-    (0.32, 0.32),
-    (-0.32, -0.32),
-    (0.32, -0.32),
+    (-0.3125, -0.3125),
+    (0.3125, -0.3125),
+    (-0.3125, 0.3125),
+    (0.3125, 0.3125),
 )
-PALLET_1X1_SIZE = (1.10, 1.10, 0.15)
-DRUM_200L_RADIUS = 0.300
+PALLET_1X1_SIZE = (1.14, 1.14, 0.15)
+DRUM_200L_RADIUS = 0.2925
 DRUM_200L_HEIGHT = 0.884
 OVERPACK_320L_RADIUS = 0.3565
 OVERPACK_320L_HEIGHT = 0.955
@@ -157,31 +157,47 @@ def spawn_mockup_2x2_pallet(
     xyz: Tuple[float, float, float],
     grade_label: str = "A",
     num_drums: int = 0,
-    collide: bool = True,
+    collide: bool = False,
 ):
-    """Build a lightweight KORAD 2x2 4-drum mockup pallet with fork pockets & retention rim."""
+    """Build a realistic slatted 4-way industrial hardwood + steel corner-bracket 2x2 pallet (background collide=False)."""
     from pxr import Gf, UsdGeom
 
     root = UsdGeom.Xform.Define(stage, prim_path)
     UsdGeom.Xformable(root).AddTranslateOp().Set(Gf.Vec3d(*xyz))
 
-    wood_mat = _make_preview_material(stage, "/World/Facility/Looks/MockupWoodPallet", (0.58, 0.39, 0.19), 0.05, 0.78)
-    rim_rgb = (0.85, 0.25, 0.18) if grade_label == "A" else (0.90, 0.72, 0.12)
-    rim_mat = _make_preview_material(stage, f"/World/Facility/Looks/PalletRim_{grade_label}", rim_rgb, 0.2, 0.5)
-    drum_mat = _make_preview_material(stage, f"/World/Facility/Looks/Drum_{grade_label}", (0.72, 0.76, 0.80), 0.55, 0.35)
+    wood_mat = _make_preview_material(stage, "/World/Facility/Looks/MockupWoodPallet", (0.55, 0.38, 0.20), 0.0, 0.90)
+    steel_mat = _make_preview_material(stage, "/World/Facility/Looks/QuarantinePallet", (0.20, 0.22, 0.25), 0.06, 0.88)
+    rim_rgb = (0.78, 0.24, 0.18) if grade_label == "A" else (0.84, 0.66, 0.14)
+    rim_mat = _make_preview_material(stage, f"/World/Facility/Looks/PalletRim_{grade_label}", rim_rgb, 0.04, 0.86)
+    drum_mat = _make_preview_material(stage, f"/World/Facility/Looks/Drum_{grade_label}", (0.80, 0.67, 0.26), 0.08, 0.84)
 
     lx, ly, hz = PALLET_2X2_SIZE
-    # Top deck + 3 bottom runners forming realistic fork pockets
-    _create_box(stage, f"{prim_path}/TopDeck", (0.0, 0.0, hz - 0.025), (lx, ly, 0.05), wood_mat, collide=collide)
-    for idx, ry in enumerate((-0.52, 0.0, 0.52)):
-        _create_box(stage, f"{prim_path}/Runner_{idx}", (0.0, ry, 0.05), (lx, 0.14, 0.10), wood_mat, collide=False)
+    plank_h = 0.024
+    str_h = 0.028
+    blk_h = hz - plank_h - str_h
 
-    # 4-sided 60mm retention lip
-    lip_z = hz + PALLET_RIM_H / 2.0
-    _create_box(stage, f"{prim_path}/RimN", (0.0, ly / 2 - 0.02, lip_z), (lx, 0.04, PALLET_RIM_H), rim_mat)
-    _create_box(stage, f"{prim_path}/RimS", (0.0, -ly / 2 + 0.02, lip_z), (lx, 0.04, PALLET_RIM_H), rim_mat)
-    _create_box(stage, f"{prim_path}/RimE", (lx / 2 - 0.02, 0.0, lip_z), (0.04, ly, PALLET_RIM_H), rim_mat)
-    _create_box(stage, f"{prim_path}/RimW", (-lx / 2 + 0.02, 0.0, lip_z), (0.04, ly, PALLET_RIM_H), rim_mat)
+    if collide:
+        _create_box(stage, f"{prim_path}/TopDeckCollider", (0.0, 0.0, hz - plank_h / 2.0), (lx, ly, plank_h), wood_mat, collide=True)
+
+    # 5 realistic slatted top hardwood planks with visible air gaps
+    plank_w = 0.215
+    for idx, py in enumerate((-0.56, -0.28, 0.0, 0.28, 0.56)):
+        _create_box(stage, f"{prim_path}/TopSlat_{idx}", (0.0, py, hz - plank_h / 2.0), (lx, plank_w, plank_h), wood_mat, collide=False)
+
+    # 3 transverse stringer boards + 9 (3x3) 4-way fork entry blocks + 3 bottom runners
+    edge_x = lx / 2.0 - 0.08
+    edge_y = ly / 2.0 - 0.08
+    for ix, bx in enumerate((-edge_x, 0.0, edge_x)):
+        _create_box(stage, f"{prim_path}/Stringer_{ix}", (bx, 0.0, blk_h + str_h / 2.0), (0.14, ly, str_h), wood_mat, collide=False)
+        _create_box(stage, f"{prim_path}/BottomSkid_{ix}", (bx, 0.0, 0.010), (0.14, ly, 0.020), wood_mat, collide=False)
+        for iy, by in enumerate((-edge_y, 0.0, edge_y)):
+            _create_box(stage, f"{prim_path}/Block_{ix}_{iy}", (bx, by, blk_h / 2.0 + 0.010), (0.14, 0.14, blk_h - 0.010), wood_mat, collide=False)
+
+    # 4 outer dark-steel corner brackets + side grade ID plate (clear of 0.605m drum chimes!)
+    c_off = lx / 2.0 - 0.025
+    for ci, (cx, cy) in enumerate(((-c_off, -c_off), (-c_off, c_off), (c_off, -c_off), (c_off, c_off))):
+        _create_box(stage, f"{prim_path}/CornerBracket_{ci}", (cx, cy, hz + 0.018), (0.05, 0.05, 0.036), steel_mat, collide=False)
+    _create_box(stage, f"{prim_path}/GradePlate", (0.0, -ly / 2.0 - 0.004, blk_h + str_h / 2.0), (0.34, 0.010, str_h), rim_mat, collide=False)
 
     for i in range(min(4, max(0, int(num_drums)))):
         dx, dy = PALLET_2X2_SLOTS[i]
@@ -194,7 +210,6 @@ def spawn_mockup_2x2_pallet(
             drum_mat,
             collide=False,
         )
-        # Grade color band around drum middle
         _create_cylinder(
             stage,
             f"{prim_path}/DrumBand_{i}",
@@ -212,21 +227,31 @@ def spawn_overpack_320l_on_pallet(
     prim_path: str,
     xyz: Tuple[float, float, float],
     lid_sealed: bool = False,
-    collide: bool = True,
+    collide: bool = False,
 ):
-    """Build a South-supplied 320L shielded overpack pre-mounted on a 1x1 quarantine pallet."""
+    """Build a 320L shielded overpack mounted on a realistic 4-way steel-reinforced quarantine skid pallet."""
     from pxr import Gf, UsdGeom
 
     root = UsdGeom.Xform.Define(stage, prim_path)
     UsdGeom.Xformable(root).AddTranslateOp().Set(Gf.Vec3d(*xyz))
 
-    pallet_mat = _make_preview_material(stage, "/World/Facility/Looks/QuarantinePallet", (0.28, 0.30, 0.32), 0.35, 0.55)
-    body_mat = _make_preview_material(stage, "/World/Facility/Looks/Overpack320L", (0.14, 0.42, 0.28), 0.45, 0.40)
-    hazard_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackHazardBand", (0.95, 0.65, 0.10), 0.20, 0.45)
-    lid_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackLid", (0.22, 0.25, 0.28), 0.60, 0.35)
+    pallet_mat = _make_preview_material(stage, "/World/Facility/Looks/QuarantinePallet", (0.24, 0.26, 0.29), 0.08, 0.86)
+    body_mat = _make_preview_material(stage, "/World/Facility/Looks/Overpack320L", (0.16, 0.38, 0.27), 0.06, 0.86)
+    hazard_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackHazardBand", (0.86, 0.60, 0.10), 0.02, 0.86)
+    lid_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackLid", (0.24, 0.27, 0.30), 0.08, 0.86)
 
     lx, ly, hz = PALLET_1X1_SIZE
-    _create_box(stage, f"{prim_path}/PalletDeck", (0.0, 0.0, hz / 2.0), (lx, ly, hz), pallet_mat, collide=collide)
+    plank_h = 0.026
+    blk_h = hz - plank_h
+    if collide:
+        _create_box(stage, f"{prim_path}/PalletDeck", (0.0, 0.0, hz - plank_h / 2.0), (lx, ly, plank_h), pallet_mat, collide=True)
+    for idx, py in enumerate((-0.44, -0.22, 0.0, 0.22, 0.44)):
+        _create_box(stage, f"{prim_path}/TopSlat_{idx}", (0.0, py, hz - plank_h / 2.0), (lx, 0.17, plank_h), pallet_mat, collide=False)
+    edge = lx / 2.0 - 0.075
+    for ix, bx in enumerate((-edge, 0.0, edge)):
+        _create_box(stage, f"{prim_path}/BottomSkid_{ix}", (bx, 0.0, 0.010), (0.13, ly, 0.020), pallet_mat, collide=False)
+        for iy, by in enumerate((-edge, 0.0, edge)):
+            _create_box(stage, f"{prim_path}/Block_{ix}_{iy}", (bx, by, blk_h / 2.0 + 0.010), (0.13, 0.13, blk_h - 0.010), pallet_mat, collide=False)
     _create_cylinder(
         stage,
         f"{prim_path}/OverpackBody",

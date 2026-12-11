@@ -49,7 +49,7 @@ python3 isaacsim/fanuc_m900ib700e/motion/extract_chain.py --usd isaacsim/fanuc_m
 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/show_scene_cob.py                       # 팀 scene 위에 로봇 · 드럼 · 팔레트 · 오버팩을 놓고 창으로 보기
 ```
 - 로그는 `artifacts/`에 남습니다 (예: `gripper_g3_380.log`).
-- `show_scene_cob.py [scene_usd] [hold_minutes=30]`: scene을 생략하면 `isaacsim/scene/usd/radwaste_lineup.usda`를 엽니다. 이 스크립트는 항상 창을 띄웁니다.
+- `show_scene_cob.py [scene_usd] [hold_minutes=30]`: `scene_usd`를 생략하면 기본 바닥·조명 스테이지를 새로 만들어 로봇·드럼·팔레트·오버팩을 배치합니다. 이 스크립트는 항상 창을 띄웁니다.
 - `ISAAC_GUI=1`을 붙이면 창을 띄우는 시험 스크립트(G 시험)가 headless 대신 GUI로 실행됩니다. 예: `ISAAC_GUI=1 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g3.py 380`
 - 다른 드럼 에셋 폴더를 쓰려면 `TEAM_DRUM_DIR=<assets_drums_packs.usd 와 overpack_320L.usd 가 든 폴더>`를 붙입니다. 예: `TEAM_DRUM_DIR=~/Downloads/drum_assets ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g11_transfer.py overpack`
 - 로봇 모델은 `FANUC_MODEL=m900ib700e|m900ib700|m900ib280` 또는 인자로 고릅니다. 기본 `m900ib700e`만 `usd/`에 있고, 나머지는 Isaac 6.0 S3 원본을 직접 참조합니다.

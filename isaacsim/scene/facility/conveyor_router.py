@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import random
 import sys
 from typing import Dict, List, Optional, Tuple
 
@@ -43,8 +44,68 @@ class DrumSpecInput:
     legal_grade: str               # "A" (MID / ILW) or "B" (LOW / LLW)
     dose_msvh: float               # >2.0 -> [1] High-Dose Bypass
     surface_bq_cm2: float = 0.5    # >4.0 -> [2] Decon Booth
-    damaged: bool = False          # True -> [1] High-Dose/Damaged Bypass
-    post_decon_bq_cm2: float = 1.2 # In-Booth Sensor reading after wet decon
+    damaged: bool = False          # True -> [1] High-Dose/Damaged Bypass (`drum_dent.dent_drum`)
+    post_decon_bq_cm2: float = 1.2 # In-Booth Sensor reading after decon
+    mass_kg: float = 240.0         # 100.0 ~ 380.0 kg (`drum_overpack_band` spec)
+    dent_seed: int = 0             # Seed for `drum_dent.dent_drum` when `damaged=True`
+    serial: str = ""               # 10-digit Code128 barcode serial (e.g. "2026000101")
+
+    @property
+    def label_variant(self) -> str:
+        """Return `assets_drums_packs.usd` variant (`'low'` for LLW B, `'intermediate'` for ILW A)."""
+        return "low" if str(self.legal_grade).upper() == "B" else "intermediate"
+
+
+def generate_random_intake_drum(seq: int, rng: Optional[random.Random] = None, serial_base: int = 2026000000) -> DrumSpecInput:
+    """Sample a random incoming 200L waste drum matching v3 `drum_overpack_band` (Low, Intermediate, or Damaged + 10-digit Code128 serial)."""
+    r = rng if rng is not None else random
+    serial_str = f"{int(serial_base) + int(seq):010d}"
+    roll = r.random()
+    if roll < 0.25:
+        # 1) Damaged / Dented Drum (~25%): random LLW or ILW label + Code128 serial + `drum_dent.dent_drum` -> Bypass to Hot Cell
+        grade = "B" if r.random() < 0.5 else "A"
+        dose = round(r.uniform(0.12, 0.48) if grade == "B" else r.uniform(0.60, 1.85), 2)
+        return DrumSpecInput(
+            drum_id=f"DRUM_RND_{seq:04d}_DMG",
+            legal_grade=grade,
+            dose_msvh=dose,
+            surface_bq_cm2=round(r.uniform(0.3, 2.2), 2),
+            damaged=True,
+            mass_kg=round(r.uniform(140.0, 340.0), 1),
+            dent_seed=r.randint(1, 9999),
+            serial=serial_str,
+        )
+    if roll < 0.65:
+        # 2) Low-Level Drum (LLW Grade B, `label="low"` + Code128 serial, ~40%)
+        contam = r.random() < 0.22
+        surf = round(r.uniform(6.0, 14.0), 2) if contam else round(r.uniform(0.2, 1.4), 2)
+        post = round(r.uniform(0.8, 2.5) if r.random() < 0.8 else r.uniform(5.2, 8.5), 2)
+        return DrumSpecInput(
+            drum_id=f"DRUM_RND_{seq:04d}_LLW",
+            legal_grade="B",
+            dose_msvh=round(r.uniform(0.06, 0.46), 2),
+            surface_bq_cm2=surf,
+            damaged=False,
+            post_decon_bq_cm2=post,
+            mass_kg=round(r.uniform(110.0, 260.0), 1),
+            serial=serial_str,
+        )
+    # 3) Intermediate-Level Drum (ILW Grade A, `label="intermediate"` + Code128 serial, ~35%)
+    high_dose = r.random() < 0.20
+    dose = round(r.uniform(2.25, 3.80) if high_dose else r.uniform(0.58, 1.92), 2)
+    contam = (not high_dose) and (r.random() < 0.20)
+    surf = round(r.uniform(6.0, 14.0), 2) if contam else round(r.uniform(0.2, 1.6), 2)
+    post = round(r.uniform(0.9, 2.6), 2)
+    return DrumSpecInput(
+        drum_id=f"DRUM_RND_{seq:04d}_ILW",
+        legal_grade="A",
+        dose_msvh=dose,
+        surface_bq_cm2=surf,
+        damaged=False,
+        post_decon_bq_cm2=post,
+        mass_kg=round(r.uniform(170.0, 365.0), 1),
+        serial=serial_str,
+    )
 
 
 @dataclass
@@ -55,7 +116,7 @@ class ActiveDrum:
     wp_index: int = 0
     xy: Tuple[float, float] = (-1.20, 15.55)
     z: float = 0.65
-    state: str = "MOVING"          # MOVING | DECON_PROCESSING | DELIVERED
+    state: str = "MOVING"          # MOVING | DECON_PROCESSING | WAITING_OVERPACK | DELIVERED
     dwell_remaining: float = 0.0
     exposed_to_open_air_while_contam: bool = False
     delivered_target: Optional[str] = None  # "LOAD_A" | "LOAD_B" | "SEALED_EXIT_DOCK"
@@ -90,6 +151,7 @@ class FacilityConveyorRouter:
         self._pallet_seq = 0
         self.pallet_load_a = self._spawn_pallet("2x2_clean", "A", tuple(pz["load_a"]["center_xy"]), z=self.floor_z)
         self.pallet_load_b = self._spawn_pallet("2x2_clean", "B", tuple(pz["load_b"]["center_xy"]), z=self.floor_z)
+        self.pallet_seating_sensors: Dict[str, bool] = {"A": True, "B": True}
         self.buffer_a_pallet: Optional[MockupPalletState] = None
         self.buffer_b_pallet: Optional[MockupPalletState] = None
         self.empty_stack_remaining: int = int(pz["empty_pallet_stack"].get("initial_count", 8))
@@ -98,9 +160,29 @@ class FacilityConveyorRouter:
         self.active_exchange: Optional[ForkliftExchangeTask] = None
         self.exchange_history: List[Dict] = []
 
+        self._overpack_spawn_xy: Tuple[float, float] = tuple(map(float, pl["south_overpack_lane"]["spawn_xy"]))
+        self._overpack_load_xy: Tuple[float, float] = tuple(map(float, pl["south_overpack_lane"]["load_xy"]))
+        self._overpack_exit_xy: Tuple[float, float] = tuple(map(float, pl["south_overpack_lane"]["exit_dock_xy"]))
+        self.overpack_lane_speed_mps: float = max(1.10, float(pl.get("speed_mps", 0.45)) * 2.5)
+
         self.pallet_overpack = self._spawn_pallet(
-            "1x1_overpack", "OVERPACK", tuple(pl["south_overpack_lane"]["load_xy"]), z=self.overpack_z
+            "1x1_overpack", "OVERPACK", self._overpack_load_xy, z=self.overpack_z
         )
+        self.exiting_overpack_pallet: Optional[MockupPalletState] = None
+        self._exiting_overpack_drum: Optional[ActiveDrum] = None
+        self.overpack_auto_supplied_count: int = 1
+        self.newly_spawned_overpacks: List[MockupPalletState] = [self.pallet_overpack]
+
+        # Random incoming waste drum generator state (Low-Level / Intermediate-Level / Damaged)
+        self.random_intake_enabled: bool = False
+        self.random_intake_interval_sec: float = 6.5
+        self.random_intake_max_active: int = 4
+        self._random_intake_timer: float = 0.6
+        self._random_drum_seq: int = 0
+        self._serial_seq: int = 0
+        self._rng: random.Random = random.Random()
+        self.newly_spawned_drums: List[ActiveDrum] = []
+
         self.delivered_bay_a: List[MockupPalletState] = []
         self.delivered_bay_b: List[MockupPalletState] = []
         self.outfeed_sealed_320l: List[MockupPalletState] = []
@@ -168,12 +250,53 @@ class FacilityConveyorRouter:
         return [spawn, scanner, d1, d2, pickup]
 
     def inject_drum(self, spec: DrumSpecInput) -> ActiveDrum:
+        self._serial_seq += 1
+        if not spec.serial:
+            spec.serial = f"{2026000000 + self._serial_seq:010d}"
         route = self.classify_route(spec)
         wps = self.build_route_waypoints(route)
         drum = ActiveDrum(spec=spec, route=route, waypoints=wps, wp_index=1, xy=wps[0], z=self.belt_z)
         self.active_drums[spec.drum_id] = drum
         self.route_counts[route] += 1
+        self.newly_spawned_drums.append(drum)
         return drum
+
+    def configure_random_intake(
+        self,
+        *,
+        enabled: bool = True,
+        interval_sec: float = 6.5,
+        max_active_drums: int = 4,
+        seed: Optional[int] = None,
+    ) -> None:
+        """Enable/disable periodic random incoming waste drums (LLW / ILW / Damaged) at the West Intake Tunnel."""
+        self.random_intake_enabled = bool(enabled)
+        self.random_intake_interval_sec = max(1.5, float(interval_sec))
+        self.random_intake_max_active = max(1, int(max_active_drums))
+        if seed is not None:
+            self._rng = random.Random(int(seed))
+        self._random_intake_timer = 0.5
+
+    def spawn_random_intake_drum(self) -> ActiveDrum:
+        """Immediately sample and inject 1 random LLW / ILW / Damaged 200L band drum at `spawn_xy`."""
+        self._random_drum_seq += 1
+        spec = generate_random_intake_drum(self._random_drum_seq, self._rng)
+        return self.inject_drum(spec)
+
+    def _step_random_intake(self, dt: float) -> None:
+        if not self.random_intake_enabled:
+            return
+        self._random_intake_timer = max(0.0, self._random_intake_timer - dt)
+        if self._random_intake_timer > 0.0:
+            return
+        in_flight = [d for d in self.active_drums.values() if d.state != "DELIVERED"]
+        if len(in_flight) >= self.random_intake_max_active:
+            return
+        spawn_xy = tuple(map(float, self.cfg["conveyors"]["intake_mainline"]["spawn_xy"]))
+        if any(math.hypot(d.xy[0] - spawn_xy[0], d.xy[1] - spawn_xy[1]) < 1.55 for d in in_flight):
+            return
+        self.spawn_random_intake_drum()
+        self._random_intake_timer = self.random_intake_interval_sec
 
     def _enqueue_clean_exchange(self, grade: str) -> None:
         g = grade.upper()
@@ -198,9 +321,10 @@ class FacilityConveyorRouter:
         buf_key = "buffer_a" if g == "A" else "buffer_b"
 
         if task.stage == "STEP1_TO_BUFFER":
-            # Step 1: Reverse 0.70m straight South from Load A/B -> Buffer A/B
+            # Step 1: Reverse 0.70m straight South from Load A/B -> Buffer A/B (seating sensor drops LOW until refill!)
             task.full_pallet.xy = tuple(pz[buf_key]["center_xy"])
             task.full_pallet.state = "AT_SOUTH_BUFFER"
+            self.pallet_seating_sensors[g] = False
             if g == "A":
                 self.buffer_a_pallet = task.full_pallet
             else:
@@ -210,10 +334,11 @@ class FacilityConveyorRouter:
             task.timer_remaining = 0.8
 
         elif task.stage == "STEP2_REFILL_EMPTY":
-            # Step 2: Refill empty pallet from NE Empty Stack into Load A/B BEFORE delivering full pallet!
+            # Step 2: Refill empty pallet from NE Empty Stack into Load A/B L-bracket guide (seating sensor latches HIGH!)
             if self.empty_stack_remaining > 0:
                 self.empty_stack_remaining -= 1
             new_pal = self._spawn_pallet("2x2_clean", g, tuple(pz[load_key]["center_xy"]), z=self.floor_z)
+            self.pallet_seating_sensors[g] = True
             if g == "A":
                 self.pallet_load_a = new_pal
             else:
@@ -242,8 +367,74 @@ class FacilityConveyorRouter:
             task.stage = "DONE"
             self.active_exchange = None
 
+    def _complete_drum_record(self, drum: ActiveDrum) -> None:
+        drum.state = "DELIVERED"
+        self.completed_drums.append({
+            "drum_id": drum.spec.drum_id,
+            "serial": drum.spec.serial,
+            "legal_grade": drum.spec.legal_grade,
+            "label_variant": drum.spec.label_variant,
+            "damaged": drum.spec.damaged,
+            "route": drum.route,
+            "delivered_target": drum.delivered_target,
+            "exposed_to_open_air_while_contam": drum.exposed_to_open_air_while_contam,
+        })
+
+    def _step_overpack_auto_supply(self, dt: float) -> None:
+        """Kinematic transfer of used [1x1 Pallet + Sealed 320L Overpack] to ExitDock & auto-refill from South Tunnel."""
+        # 0) If a sealed 320L overpack is waiting for `decon_fail_shutter`/`bypass_entry_shutter` to close before
+        #    `hotcell_exit_airlock` interlock allows opening, retry `request_open` cleanly each step!
+        if self.pallet_overpack.state == "SEALED_WAITING_AIRLOCK" and self.exiting_overpack_pallet is None:
+            res = self.doors.request_open(
+                "hotcell_exit_airlock", "arm2_overpack", lid_sealed=self.pallet_overpack.lid_sealed
+            )
+            if res.approved:
+                used_unit = self.pallet_overpack
+                used_unit.state = "EXITING_TO_DOCK"
+                self.exiting_overpack_pallet = used_unit
+
+                fresh_unit = self._spawn_pallet(
+                    "1x1_overpack", "OVERPACK", self._overpack_spawn_xy, z=self.overpack_z
+                )
+                fresh_unit.state = "AUTO_SUPPLYING"
+                self.pallet_overpack = fresh_unit
+                self.overpack_auto_supplied_count += 1
+                self.newly_spawned_overpacks.append(fresh_unit)
+
+        # 1) Advance exiting sealed 1x1 pallet + 320L overpack East through `hotcell_exit_airlock` -> `exit_dock_xy`
+        if self.exiting_overpack_pallet is not None:
+            ex = self.exiting_overpack_pallet
+            tx, ty = self._overpack_exit_xy
+            dx, dy = tx - ex.xy[0], ty - ex.xy[1]
+            dist = math.hypot(dx, dy)
+            step_d = self.overpack_lane_speed_mps * dt
+            if dist <= step_d + 1e-6:
+                ex.xy = (tx, ty)
+                ex.state = "AT_OUTFEED"
+                self.outfeed_sealed_320l.append(ex)
+                self.doors.request_close("hotcell_exit_airlock", "arm2_overpack")
+                if self._exiting_overpack_drum is not None:
+                    self._exiting_overpack_drum.delivered_target = "SEALED_EXIT_DOCK"
+                    self._complete_drum_record(self._exiting_overpack_drum)
+                    self._exiting_overpack_drum = None
+                self.exiting_overpack_pallet = None
+            else:
+                ex.xy = (ex.xy[0] + dx / dist * step_d, ex.xy[1] + dy / dist * step_d)
+
+        # 2) Advance newly auto-supplied [1x1 Pallet + Empty 320L Overpack] North from South Tunnel -> `load_xy`
+        if self.pallet_overpack.state == "AUTO_SUPPLYING":
+            sup = self.pallet_overpack
+            tx, ty = self._overpack_load_xy
+            dx, dy = tx - sup.xy[0], ty - sup.xy[1]
+            dist = math.hypot(dx, dy)
+            step_d = self.overpack_lane_speed_mps * dt
+            if dist <= step_d + 1e-6:
+                sup.xy = (tx, ty)
+                sup.state = "LOADING"
+            else:
+                sup.xy = (sup.xy[0] + dx / dist * step_d, sup.xy[1] + dy / dist * step_d)
+
     def _on_drum_arrived(self, drum: ActiveDrum) -> None:
-        pl = self.cfg["pallet_lanes"]
         if drum.route in ("CLEAN_DIRECT", "DECON_PASS"):
             if drum.spec.legal_grade.upper() == "A":
                 self.pallet_load_a.add_drum(drum.spec.drum_id)
@@ -255,33 +446,23 @@ class FacilityConveyorRouter:
                 drum.delivered_target = "LOAD_B"
                 if self.pallet_load_b.is_full:
                     self._enqueue_clean_exchange("B")
-        else:
-            self.doors.request_close("decon_fail_shutter", "conveyor_router")
-            self.doors.step(5.0)
-            self.pallet_overpack.add_drum(drum.spec.drum_id)
-            lid_ok = self.lid_magazine.dispense_lid()
-            self.pallet_overpack.lid_sealed = lid_ok
-            res = self.doors.request_open("hotcell_exit_airlock", "arm2_overpack", lid_sealed=lid_ok)
-            if res.approved:
-                self.doors.step(3.0)
-                self.pallet_overpack.xy = tuple(pl["south_overpack_lane"]["exit_dock_xy"])
-                self.pallet_overpack.state = "AT_OUTFEED"
-                self.outfeed_sealed_320l.append(self.pallet_overpack)
-                self.doors.request_close("hotcell_exit_airlock", "arm2_overpack")
-                self.doors.step(3.0)
-                self.pallet_overpack = self._spawn_pallet(
-                    "1x1_overpack", "OVERPACK", tuple(pl["south_overpack_lane"]["load_xy"]), z=self.overpack_z
-                )
-            drum.delivered_target = "SEALED_EXIT_DOCK"
+            self._complete_drum_record(drum)
+            return
 
-        drum.state = "DELIVERED"
-        self.completed_drums.append({
-            "drum_id": drum.spec.drum_id,
-            "legal_grade": drum.spec.legal_grade,
-            "route": drum.route,
-            "delivered_target": drum.delivered_target,
-            "exposed_to_open_air_while_contam": drum.exposed_to_open_air_while_contam,
-        })
+        # Hot Cell Overpack arrival (`HIGH_DOSE_BYPASS` or `DECON_FAIL`):
+        self.doors.request_close("decon_fail_shutter", "conveyor_router")
+        self.doors.request_close("bypass_entry_shutter", "conveyor_router")
+        # Wait safely at handoff stand if previous overpack is sealing/exiting or fresh 1x1 pallet+overpack is gliding in
+        if self.pallet_overpack.state != "LOADING" or self.pallet_overpack.is_full or self.exiting_overpack_pallet is not None:
+            drum.state = "WAITING_OVERPACK"
+            return
+
+        self.pallet_overpack.add_drum(drum.spec.drum_id)
+        lid_ok = self.lid_magazine.dispense_lid()
+        self.pallet_overpack.lid_sealed = lid_ok
+        self.pallet_overpack.state = "SEALED_WAITING_AIRLOCK"
+        self._exiting_overpack_drum = drum
+        drum.state = "WAITING_OVERPACK"
 
     def step(self, dt: float) -> None:
         dt = max(0.0, float(dt))
@@ -289,10 +470,17 @@ class FacilityConveyorRouter:
             self.doors.step(dt)
             return
 
+        self._step_random_intake(dt)
         self._step_forklift_exchange(dt)
+        self._step_overpack_auto_supply(dt)
 
         for drum in list(self.active_drums.values()):
             if drum.state == "DELIVERED":
+                continue
+            if drum.state == "WAITING_OVERPACK":
+                # Retry encapsulation as soon as fresh [1x1 Pallet + Empty 320L Overpack] arrives at `load_xy`
+                if drum is not self._exiting_overpack_drum and self.pallet_overpack.state == "LOADING" and self.exiting_overpack_pallet is None:
+                    self._on_drum_arrived(drum)
                 continue
             if drum.dwell_remaining > 0.0:
                 drum.dwell_remaining = max(0.0, drum.dwell_remaining - dt)
@@ -341,6 +529,7 @@ class FacilityConveyorRouter:
             "active_drums": [
                 {
                     "drum_id": d.spec.drum_id,
+                    "serial": d.spec.serial,
                     "route": d.route,
                     "legal_grade": d.spec.legal_grade,
                     "xy": [round(d.xy[0], 2), round(d.xy[1], 2)],
@@ -359,9 +548,12 @@ class FacilityConveyorRouter:
             "pallets": {
                 "load_a": self.pallet_load_a.to_dict(),
                 "load_b": self.pallet_load_b.to_dict(),
+                "seating_sensors": dict(self.pallet_seating_sensors),
                 "buffer_a": self.buffer_a_pallet.to_dict() if self.buffer_a_pallet else None,
                 "buffer_b": self.buffer_b_pallet.to_dict() if self.buffer_b_pallet else None,
                 "overpack_in_cell": self.pallet_overpack.to_dict(),
+                "exiting_overpack": self.exiting_overpack_pallet.to_dict() if self.exiting_overpack_pallet else None,
+                "overpack_auto_supplied_count": self.overpack_auto_supplied_count,
                 "delivered_bay_a_count": len(self.delivered_bay_a),
                 "delivered_bay_b_count": len(self.delivered_bay_b),
                 "outfeed_sealed_320l_count": len(self.outfeed_sealed_320l),

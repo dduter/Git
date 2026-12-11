@@ -50,30 +50,28 @@ DECON_BEACON_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, fl
 
 
 def resolve_facility_textures() -> Dict[str, Dict[str, Path]]:
-    """Return local PBR texture triplets already bundled under `isaacsim/scene/`."""
-    conc_dir = SCENE_DIR / "assets" / "concrete_container_16" / "textures"
-    floor_dir = SCENE_DIR / "usd" / "textures"
-    hic_dir = SCENE_DIR / "assets" / "hic" / "textures"
+    """Return local facility wall/floor/steel PBR texture triplets under `isaacsim/scene/usd/textures/`."""
+    tex_dir = SCENE_DIR / "usd" / "textures"
     return {
         "concrete_formed": {
-            "albedo": conc_dir / "concrete_albedo.jpg",
-            "orm": conc_dir / "concrete_orm.jpg",
-            "normal": conc_dir / "concrete_normal.jpg",
+            "albedo": tex_dir / "concrete_albedo.jpg",
+            "orm": tex_dir / "concrete_orm.jpg",
+            "normal": tex_dir / "concrete_normal.jpg",
         },
         "concrete_heavy": {
-            "albedo": conc_dir / "casting_albedo.jpg",
-            "orm": conc_dir / "casting_orm.jpg",
-            "normal": conc_dir / "casting_normal.jpg",
+            "albedo": tex_dir / "casting_albedo.jpg",
+            "orm": tex_dir / "casting_orm.jpg",
+            "normal": tex_dir / "casting_normal.jpg",
         },
         "floor_epoxy": {
-            "albedo": floor_dir / "floor_albedo.jpg",
-            "orm": floor_dir / "floor_orm.jpg",
-            "normal": floor_dir / "floor_normal.jpg",
+            "albedo": tex_dir / "floor_albedo.jpg",
+            "orm": tex_dir / "floor_orm.jpg",
+            "normal": tex_dir / "floor_normal.jpg",
         },
         "steel_brushed": {
-            "albedo": hic_dir / "stainless_brushed_albedo.jpg",
-            "orm": hic_dir / "stainless_brushed_orm.jpg",
-            "normal": hic_dir / "stainless_brushed_normal.jpg",
+            "albedo": tex_dir / "stainless_brushed_albedo.jpg",
+            "orm": tex_dir / "stainless_brushed_orm.jpg",
+            "normal": tex_dir / "stainless_brushed_normal.jpg",
         },
     }
 
@@ -761,6 +759,9 @@ def build_facility_scene(
     include_teammate_robots: bool = True,
     include_storage_mockups: bool = True,
     add_lighting: bool = True,
+    spawn_forklift_placeholder: bool = True,
+    fast_dev: bool = False,
+    include_decor: bool = True,
 ) -> Dict[str, object]:
     """Build the 70+ FPS matte industrial 36.0m x 20.0m Nuclear Waste Facility USD scene on `stage`."""
     from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
@@ -769,7 +770,7 @@ def build_facility_scene(
         cfg = load_facility_config()
     metrics = validate_facility_layout(cfg)
     assets_dir = SCENE_DIR / "assets"
-    tex_sets = resolve_facility_textures()
+    tex_sets = {} if fast_dev else resolve_facility_textures()
 
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
@@ -788,26 +789,27 @@ def build_facility_scene(
     # Semi-transparent glass ONLY: low roughness (0.08, metallic 0.0) for fast 1-ray straight-through transmission!
     mats = {
         "concrete_formed": _matte_textured_mat(
-            stage, f"{looks}/ConcreteFormed", tex_sets["concrete_formed"], (0.58, 0.60, 0.62), tint_rgb=(0.94, 0.95, 0.96), metallic=0.0, roughness=0.94
+            stage, f"{looks}/ConcreteFormed", tex_sets.get("concrete_formed", {}), (0.58, 0.60, 0.62), tint_rgb=(0.94, 0.95, 0.96), metallic=0.0, roughness=0.94
         ),
         "concrete_heavy": _matte_textured_mat(
-            stage, f"{looks}/ConcreteHeavy", tex_sets["concrete_heavy"], (0.42, 0.45, 0.48), tint_rgb=(0.78, 0.81, 0.84), metallic=0.0, roughness=0.95
+            stage, f"{looks}/ConcreteHeavy", tex_sets.get("concrete_heavy", {}), (0.42, 0.45, 0.48), tint_rgb=(0.78, 0.81, 0.84), metallic=0.0, roughness=0.95
         ),
         "floor_clean": _matte_textured_mat(
-            stage, f"{looks}/FloorClean", tex_sets["floor_epoxy"], (0.34, 0.37, 0.40), tint_rgb=(0.88, 0.91, 0.94), metallic=0.0, roughness=0.92
+            stage, f"{looks}/FloorClean", tex_sets.get("floor_epoxy", {}), (0.34, 0.37, 0.40), tint_rgb=(0.88, 0.91, 0.94), metallic=0.0, roughness=0.92
         ),
         "floor_isolation": _matte_textured_mat(
-            stage, f"{looks}/FloorIsolation", tex_sets["floor_epoxy"], (0.36, 0.25, 0.24), tint_rgb=(0.86, 0.66, 0.64), metallic=0.0, roughness=0.92
+            stage, f"{looks}/FloorIsolation", tex_sets.get("floor_epoxy", {}), (0.36, 0.25, 0.24), tint_rgb=(0.86, 0.66, 0.64), metallic=0.0, roughness=0.92
         ),
         "steel_stainless": _matte_textured_mat(
-            stage, f"{looks}/SteelStainless", tex_sets["steel_brushed"], (0.68, 0.71, 0.74), tint_rgb=(0.88, 0.90, 0.93), metallic=0.08, roughness=0.85
+            stage, f"{looks}/SteelStainless", tex_sets.get("steel_brushed", {}), (0.68, 0.71, 0.74), tint_rgb=(0.88, 0.90, 0.93), metallic=0.08, roughness=0.85
         ),
         "steel_carbon": _matte_textured_mat(
-            stage, f"{looks}/SteelCarbon", tex_sets["steel_brushed"], (0.24, 0.27, 0.30), tint_rgb=(0.34, 0.37, 0.41), metallic=0.06, roughness=0.88
+            stage, f"{looks}/SteelCarbon", tex_sets.get("steel_brushed", {}), (0.24, 0.27, 0.30), tint_rgb=(0.34, 0.37, 0.41), metallic=0.06, roughness=0.88
         ),
         "steel_shield_duct": _matte_textured_mat(
-            stage, f"{looks}/SteelShieldDuct", tex_sets["steel_brushed"], (0.30, 0.26, 0.27), tint_rgb=(0.42, 0.37, 0.38), metallic=0.06, roughness=0.88
+            stage, f"{looks}/SteelShieldDuct", tex_sets.get("steel_brushed", {}), (0.30, 0.26, 0.27), tint_rgb=(0.42, 0.37, 0.38), metallic=0.06, roughness=0.88
         ),
+        "decon_blackbox": _preview_mat(stage, f"{looks}/DeconBlackBox", (0.14, 0.16, 0.19), metallic=0.05, roughness=0.92),
         "lead_glass": _preview_mat(stage, f"{looks}/LeadGlass", (0.82, 0.70, 0.20), metallic=0.0, roughness=0.08, opacity=0.42),
         "glass_booth": _preview_mat(stage, f"{looks}/GlassBooth", (0.56, 0.72, 0.80), metallic=0.0, roughness=0.08, opacity=0.30),
         "rubber_dark": _preview_mat(stage, f"{looks}/RubberDark", (0.13, 0.14, 0.16), metallic=0.0, roughness=0.95),
@@ -900,30 +902,86 @@ def build_facility_scene(
                 collide=wb.collide,
             )
             if "concrete" in wb.material and (wb.cz - wb.sz / 2.0) <= 0.05:
+                # Overhang plinth ONLY perpendicular to wall run so adjacent & butt-joined wall plinths never Z-fight!
+                is_y_wall = wb.name.startswith(
+                    ("WestWall", "EastWall", "CentralWall", "HotCell_West", "HotCell_East")
+                )
+                along_x = not is_y_wall
+                psx = wb.sx if along_x else (wb.sx + 0.03)
+                psy = (wb.sy + 0.03) if along_x else max(0.05, wb.sy - 0.03)
                 _add_box(
                     stage,
                     f"{root_path}/WallDetails/{wb.name}_Plinth",
                     (wb.cx, wb.cy, 0.08),
-                    (wb.sx + 0.03, wb.sy + 0.03, 0.16),
+                    (psx, psy, 0.16),
                     mats["plinth_dark"],
                     collide=False,
                 )
 
     db_rect = [float(v) for v in cfg["enclosures"]["decon_booth"]["rect_xy"]]
     db_h = float(cfg["enclosures"]["decon_booth"]["height_m"])
-    for idx, (px, py) in enumerate(((db_rect[0], db_rect[1]), (db_rect[2], db_rect[1]), (db_rect[0], db_rect[3]), (db_rect[2], db_rect[3]))):
-        _add_box(stage, f"{root_path}/WallDetails/DeconBooth_Col_{idx}", (px, py, db_h / 2.0), (0.18, 0.18, db_h), mats["steel_carbon"], collide=False)
-    _add_box(stage, f"{root_path}/WallDetails/DeconBooth_TopFrameW", (db_rect[0], (db_rect[1] + db_rect[3]) / 2.0, db_h + 0.05), (0.20, db_rect[3] - db_rect[1] + 0.20, 0.10), mats["steel_carbon"], collide=False)
-    _add_box(stage, f"{root_path}/WallDetails/DeconBooth_TopFrameS", ((db_rect[0] + db_rect[2]) / 2.0, db_rect[1], db_h + 0.05), (db_rect[2] - db_rect[0] + 0.20, 0.20, 0.10), mats["steel_carbon"], collide=False)
-    _add_tiled_box(stage, f"{root_path}/WallDetails/DeconBooth_HEPA", (4.70, 5.45, db_h + 0.28), (1.10, 0.95, 0.52), mats["steel_stainless"], tile_m=1.0, collide=False)
-    _add_cyl(stage, f"{root_path}/WallDetails/DeconBooth_ExhaustStack", (4.70, 5.45, db_h + 0.85), 0.18, 0.65, mats["steel_carbon"], collide=False)
-
     hc_rect = [float(v) for v in cfg["enclosures"]["overpack_hot_cell"]["rect_xy"]]
     hc_h = float(cfg["enclosures"]["overpack_hot_cell"]["height_m"])
-    _add_tiled_box(stage, f"{root_path}/WallDetails/HotCell_HEPA", (8.35, 2.75, hc_h + 0.34), (1.45, 1.15, 0.66), mats["steel_stainless"], tile_m=1.0, collide=False)
-    _add_cyl(stage, f"{root_path}/WallDetails/HotCell_ExhaustStack", (8.35, 2.75, hc_h + 1.00), 0.22, 0.70, mats["steel_carbon"], collide=False)
+    hc_half = hc_t / 2.0
+    is_decon_blackbox = str(cfg["enclosures"]["decon_booth"].get("mode", "black_box")).lower() == "black_box"
+    if is_decon_blackbox:
+        # Opaque Black-Box Decon Module roof flush against Hot Cell West outer concrete face (zero overlap!)
+        db_x0 = db_rect[0] - 0.10
+        db_x1 = min(db_rect[2], hc_rect[0] - hc_half)
+        _add_tiled_box(
+            stage,
+            f"{root_path}/WallDetails/DeconBlackBox_Roof",
+            ((db_x0 + db_x1) / 2.0, (db_rect[1] + db_rect[3]) / 2.0, db_h + 0.06),
+            (db_x1 - db_x0, db_rect[3] - db_rect[1] + 0.20, 0.12),
+            mats["decon_blackbox"],
+            tile_m=1.6,
+            collide=False,
+        )
+        _add_box(
+            stage,
+            f"{root_path}/WallDetails/DeconBlackBox_Trim",
+            ((db_x0 + db_x1) / 2.0, db_rect[3] + 0.11, db_h - 0.20),
+            (db_x1 - db_x0 - 0.04, 0.04, 0.16),
+            mats["safety_blue"],
+            collide=False,
+        )
+    elif include_decor and not fast_dev:
+        for idx, (px, py) in enumerate(((db_rect[0], db_rect[1]), (db_rect[2], db_rect[1]), (db_rect[0], db_rect[3]), (db_rect[2], db_rect[3]))):
+            _add_box(stage, f"{root_path}/WallDetails/DeconBooth_Col_{idx}", (px, py, db_h / 2.0), (0.18, 0.18, db_h), mats["steel_carbon"], collide=False)
+        _add_box(stage, f"{root_path}/WallDetails/DeconBooth_TopFrameW", (db_rect[0], (db_rect[1] + db_rect[3]) / 2.0, db_h + 0.05), (0.20, db_rect[3] - db_rect[1] + 0.20, 0.10), mats["steel_carbon"], collide=False)
+        _add_box(stage, f"{root_path}/WallDetails/DeconBooth_TopFrameS", ((db_rect[0] + db_rect[2]) / 2.0, db_rect[1], db_h + 0.05), (db_rect[2] - db_rect[0] + 0.20, 0.20, 0.10), mats["steel_carbon"], collide=False)
+        _add_tiled_box(stage, f"{root_path}/WallDetails/DeconBooth_HEPA", (4.70, 5.45, db_h + 0.28), (1.10, 0.95, 0.52), mats["steel_stainless"], tile_m=1.0, collide=False)
+        _add_cyl(stage, f"{root_path}/WallDetails/DeconBooth_ExhaustStack", (4.70, 5.45, db_h + 0.85), 0.18, 0.65, mats["steel_carbon"], collide=False)
 
-    # 3. External Shielded Supply Tunnels (hollow open-ended U-channels)
+    # Precision architectural corner guards & continuous top coping caps on all 4 Overpack Hot Cell vertices
+    hc_x0_out, hc_x1_out = hc_rect[0] - hc_half, hc_rect[2] + hc_half
+    hc_y0_out, hc_y1_out = hc_rect[1] - hc_half, hc_rect[3] + hc_half
+    hc_y0_in, hc_y1_in = hc_rect[1] + hc_half, hc_rect[3] - hc_half
+    cop_h = 0.06
+    _add_box(stage, f"{root_path}/WallDetails/HotCell_Coping_North", ((hc_x0_out + hc_x1_out) / 2.0, hc_rect[3], hc_h + cop_h / 2.0), (hc_x1_out - hc_x0_out + 0.04, hc_t + 0.04, cop_h), mats["steel_carbon"], collide=False)
+    _add_box(stage, f"{root_path}/WallDetails/HotCell_Coping_South", ((hc_x0_out + hc_x1_out) / 2.0, hc_rect[1], hc_h + cop_h / 2.0), (hc_x1_out - hc_x0_out + 0.04, hc_t + 0.04, cop_h), mats["steel_carbon"], collide=False)
+    _add_box(stage, f"{root_path}/WallDetails/HotCell_Coping_West", (hc_rect[0], (hc_y0_in + hc_y1_in) / 2.0, hc_h + cop_h / 2.0), (hc_t + 0.04, hc_y1_in - hc_y0_in - 0.04, cop_h), mats["steel_carbon"], collide=False)
+    _add_box(stage, f"{root_path}/WallDetails/HotCell_Coping_East", (hc_rect[2], (hc_y0_in + hc_y1_in) / 2.0, hc_h + cop_h / 2.0), (hc_t + 0.04, hc_y1_in - hc_y0_in - 0.04, cop_h), mats["steel_carbon"], collide=False)
+    for cname, (cx_c, cy_c) in (
+        ("SW", (hc_x0_out, hc_y0_out)),
+        ("SE", (hc_x1_out, hc_y0_out)),
+        ("NW", (hc_x0_out, hc_y1_out)),
+        ("NE", (hc_x1_out, hc_y1_out)),
+    ):
+        _add_box(
+            stage,
+            f"{root_path}/WallDetails/HotCell_CornerPilaster_{cname}",
+            (cx_c + (0.04 if "W" in cname else -0.04), cy_c + (0.04 if "S" in cname else -0.04), hc_h / 2.0),
+            (0.12, 0.12, hc_h),
+            mats["steel_carbon"],
+            collide=False,
+        )
+
+    if include_decor and not fast_dev:
+        _add_tiled_box(stage, f"{root_path}/WallDetails/HotCell_HEPA", (hc_rect[0] + 1.15, hc_rect[1] + 1.05, hc_h + 0.38), (1.45, 1.15, 0.66), mats["steel_stainless"], tile_m=1.0, collide=False)
+        _add_cyl(stage, f"{root_path}/WallDetails/HotCell_ExhaustStack", (hc_rect[0] + 1.15, hc_rect[1] + 1.05, hc_h + 1.04), 0.22, 0.70, mats["steel_carbon"], collide=False)
+
+    # 3. External Shielded Supply Tunnels (background visual only -> collide=False saves PhysX load)
     UsdGeom.Xform.Define(stage, f"{root_path}/Tunnels")
 
     def _build_tunnel(name: str, rect_xy, height: float):
@@ -931,12 +989,12 @@ def build_facility_scene(
         t = 0.16
         _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_Roof", ((x0 + x1) / 2, (y0 + y1) / 2, height), (x1 - x0, y1 - y0, t), mats["steel_carbon"], tile_m=1.2, collide=False)
         if (x1 - x0) > (y1 - y0):
-            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideN", ((x0 + x1) / 2, y1, height / 2), (x1 - x0, t, height), mats["steel_carbon"], tile_m=1.2, collide=True)
-            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideS", ((x0 + x1) / 2, y0, height / 2), (x1 - x0, t, height), mats["steel_carbon"], tile_m=1.2, collide=True)
+            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideN", ((x0 + x1) / 2, y1, height / 2), (x1 - x0, t, height), mats["steel_carbon"], tile_m=1.2, collide=False)
+            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideS", ((x0 + x1) / 2, y0, height / 2), (x1 - x0, t, height), mats["steel_carbon"], tile_m=1.2, collide=False)
             _add_box(stage, f"{root_path}/Tunnels/{name}_PortalTrim", (x1 - 0.04, (y0 + y1) / 2, height + 0.10), (0.18, (y1 - y0) + 0.24, 0.12), mats["scanner_yellow"], collide=False)
         else:
-            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideW", (x0, (y0 + y1) / 2, height / 2), (t, y1 - y0, height), mats["steel_carbon"], tile_m=1.2, collide=True)
-            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideE", (x1, (y0 + y1) / 2, height / 2), (t, y1 - y0, height), mats["steel_carbon"], tile_m=1.2, collide=True)
+            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideW", (x0, (y0 + y1) / 2, height / 2), (t, y1 - y0, height), mats["steel_carbon"], tile_m=1.2, collide=False)
+            _add_tiled_box(stage, f"{root_path}/Tunnels/{name}_SideE", (x1, (y0 + y1) / 2, height / 2), (t, y1 - y0, height), mats["steel_carbon"], tile_m=1.2, collide=False)
             _add_box(stage, f"{root_path}/Tunnels/{name}_PortalTrim", ((x0 + x1) / 2, y1 - 0.04, height + 0.10), ((x1 - x0) + 0.24, 0.18, 0.12), mats["scanner_yellow"], collide=False)
 
     _build_tunnel("IntakeTunnel", cfg["conveyors"]["intake_mainline"]["tunnel_rect_xy"], 1.80)
@@ -987,7 +1045,7 @@ def build_facility_scene(
 
             door_ops[gate_id] = {"mode": "bipart_y", "center": (gx, gy, h / 2.0), "half_w": half_w, "op_pos": op_n, "op_neg": op_s, "spec": g}
 
-            if "auto_door" in gate_id:
+            if "auto_door" in gate_id and include_decor and not fast_dev:
                 bol_off_x = t_central / 2.0 + 0.42
                 bol_off_y = half_w + 0.36
                 for btag, (bx, by) in (("WN", (gx - bol_off_x, gy + bol_off_y)), ("WS", (gx - bol_off_x, gy - bol_off_y)), ("EN", (gx + bol_off_x, gy + bol_off_y)), ("ES", (gx + bol_off_x, gy - bol_off_y))):
@@ -1087,7 +1145,7 @@ def build_facility_scene(
         if seg_len < 0.05:
             return
 
-        _add_guide_collider(stage, f"{root_path}/Conveyors/{name}_Collider", (cx_s, cy_s, cz / 2.0), (sx_s, sy_s, cz))
+        # Background conveyor decks are kinematic visual structures -> zero PhysX colliders for maximum FPS!
         _add_tiled_box(stage, f"{root_path}/Conveyors/{name}_Bed", (cx_s, cy_s, bed_z), (sx_s, sy_s, bed_h), mats["steel_carbon"], tile_m=1.2, collide=False)
         _add_box(stage, f"{root_path}/Conveyors/{name}_Belt", (cx_s, cy_s, cz - 0.005), (sx_s - 0.04, sy_s - 0.04, 0.03), mats["rubber_dark"], collide=False)
 
@@ -1159,7 +1217,6 @@ def build_facility_scene(
         popup_transfer: bool = False,
     ) -> None:
         """Seamless `bw x bw` 90-degree corner conveyor module with HOLLOW open-interior L-tunnel when `enclosed=True`."""
-        _add_guide_collider(stage, f"{root_path}/Conveyors/{name}_Collider", (cx_c, cy_c, cz / 2.0), (bw, bw, cz))
         _add_tiled_box(stage, f"{root_path}/Conveyors/{name}_Bed", (cx_c, cy_c, bed_z), (bw, bw, bed_h), mats["steel_carbon"], tile_m=1.0, collide=False)
         _add_box(stage, f"{root_path}/Conveyors/{name}_Belt", (cx_c, cy_c, cz - 0.005), (bw - 0.04, bw - 0.04, 0.03), mats["rubber_dark"], collide=False)
 
@@ -1236,14 +1293,32 @@ def build_facility_scene(
     df_end_x = float(cfg["conveyors"]["decon_fail_direct_branch"]["waypoints_xy"][-1][0])
     tt_x, tt_y = [float(v) for v in cfg["enclosures"]["decon_booth"]["turntable_xy"]]
 
+    # Mainline stops its side rails 0.70m before pickup_x so ARM #1 has a 100% obstacle-free open pickup pocket!
     _conv_seg(
         "Mainline_Intake",
         spawn_x - 0.20,
         mainline_y,
-        pickup_x + 0.30,
+        pickup_x - 0.45,
         mainline_y,
         mats["safety_green"],
         south_rail_gaps_x=(by_x0, di_x, dp_x),
+    )
+    _add_tiled_box(
+        stage,
+        f"{root_path}/Conveyors/Mainline_PickupPocket_Bed",
+        (pickup_x - 0.02, mainline_y, bed_z),
+        (0.86, bw, bed_h),
+        mats["steel_carbon"],
+        tile_m=1.0,
+        collide=False,
+    )
+    _add_box(
+        stage,
+        f"{root_path}/Conveyors/Mainline_PickupPocket_Pad",
+        (pickup_x - 0.02, mainline_y, cz - 0.005),
+        (0.82, bw - 0.06, 0.03),
+        mats["rubber_dark"],
+        collide=False,
     )
 
     sx_sc, sy_sc = [float(v) for v in im["scanner_xy"]]
@@ -1264,22 +1339,29 @@ def build_facility_scene(
     _conv_seg("Bypass_East", by_x0 + bw / 2.0, by_y1, hc_west_outer, by_y1, mats["safety_red"], enclosed=True)
     _conv_seg("Bypass_HotCellInfeed", hc_west_outer, by_y1, by_x2 + 0.15, by_y1, mats["safety_red"], enclosed=False)
 
-    # [Branch 2] Gripperless Decon Booth Conveyor Loop
-    r_tt = 0.56
-    _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, tt_y + r_tt, mats["safety_blue"])
-    _build_powered_roller_turntable("Decon_RollerTurntable", tt_x, tt_y)
-    _conv_seg("Decon_TurntableToDiverter", tt_x + r_tt, df_y, dp_x - bw / 2.0, df_y, mats["safety_blue"])
-    _conv_corner_90(
-        "Decon_PopupDiverter",
-        dp_x,
-        df_y,
-        open_dirs=("W", "N", "E"),
-        accent_mat=mats["safety_amber"],
-        enclosed=False,
-        popup_transfer=True,
-    )
-    _conv_seg("Decon_PassReturn", dp_x, df_y + bw / 2.0, dp_x, mainline_south_edge, mats["safety_green"])
-    _conv_seg("Decon_FailDirect", dp_x + bw / 2.0, df_y, df_end_x + 0.15, df_y, mats["safety_red"])
+    # [Branch 2] Decon Conveyor Loop (exterior feed/return links only when Decon is in Black-Box mode)
+    db_north_y = float(db_rect[3])
+    db_east_x = float(db_rect[2])
+    if is_decon_blackbox:
+        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, db_north_y, mats["safety_blue"])
+        _conv_seg("Decon_PassReturn", dp_x, db_north_y, dp_x, mainline_south_edge, mats["safety_green"])
+        _conv_seg("Decon_FailDirect", db_east_x, df_y, df_end_x + 0.15, df_y, mats["safety_red"])
+    else:
+        r_tt = 0.56
+        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, tt_y + r_tt, mats["safety_blue"])
+        _build_powered_roller_turntable("Decon_RollerTurntable", tt_x, tt_y)
+        _conv_seg("Decon_TurntableToDiverter", tt_x + r_tt, df_y, dp_x - bw / 2.0, df_y, mats["safety_blue"])
+        _conv_corner_90(
+            "Decon_PopupDiverter",
+            dp_x,
+            df_y,
+            open_dirs=("W", "N", "E"),
+            accent_mat=mats["safety_amber"],
+            enclosed=False,
+            popup_transfer=True,
+        )
+        _conv_seg("Decon_PassReturn", dp_x, df_y + bw / 2.0, dp_x, mainline_south_edge, mats["safety_green"])
+        _conv_seg("Decon_FailDirect", dp_x + bw / 2.0, df_y, df_end_x + 0.15, df_y, mats["safety_red"])
 
     # Heavy 320L Overpack Pallet Roller Beds with Seamless 90-deg L-Corner at `(so_load_x, so_load_y)`
     op_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"])
@@ -1289,11 +1371,12 @@ def build_facility_scene(
     so_load_x, so_load_y = [float(v) for v in so_lane["load_xy"]]
     so_exit_x, so_exit_y = [float(v) for v in so_lane["exit_dock_xy"]]
 
-    def _heavy_roller_bed(name: str, x0: float, y0: float, x1: float, y1: float):
+    def _heavy_roller_bed(name: str, x0: float, y0: float, x1: float, y1: float, collide: bool = False):
         along_x = abs(x1 - x0) >= abs(y1 - y0)
         cx_r, cy_r = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         sx_r, sy_r = (abs(x1 - x0), op_w) if along_x else (op_w, abs(y1 - y0))
-        _add_guide_collider(stage, f"{root_path}/Conveyors/{name}_Collider", (cx_r, cy_r, op_z / 2.0), (sx_r, sy_r, op_z))
+        if collide:
+            _add_guide_collider(stage, f"{root_path}/Conveyors/{name}_Collider", (cx_r, cy_r, op_z / 2.0), (sx_r, sy_r, op_z))
         if along_x:
             _add_box(stage, f"{root_path}/Conveyors/{name}_SideN", (cx_r, cy_r + op_w / 2.0 - 0.06, op_z / 2.0), (sx_r, 0.12, op_z), mats["steel_carbon"], collide=False)
             _add_box(stage, f"{root_path}/Conveyors/{name}_SideS", (cx_r, cy_r - op_w / 2.0 + 0.06, op_z / 2.0), (sx_r, 0.12, op_z), mats["steel_carbon"], collide=False)
@@ -1309,17 +1392,18 @@ def build_facility_scene(
                 ry = (cy_r - sy_r / 2.0 + 0.22) + k * ((sy_r - 0.44) / max(1, n_rol - 1))
                 _add_cyl(stage, f"{root_path}/Conveyors/{name}_Roller_{k}", (cx_r, ry, op_z - 0.045), 0.045, op_w - 0.24, mats["steel_stainless"], collide=False, axis="X")
 
-    _heavy_roller_bed("SouthOverpack_In", so_load_x, so_spawn_y - 0.30, so_load_x, so_load_y - op_w / 2.0)
-    _add_guide_collider(stage, f"{root_path}/Conveyors/OverpackCorner_Collider", (so_load_x, so_load_y, op_z / 2.0), (op_w, op_w, op_z))
+    _heavy_roller_bed("SouthOverpack_In", so_load_x, so_spawn_y - 0.30, so_load_x, so_load_y - op_w / 2.0, collide=False)
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_Deck", (so_load_x, so_load_y, op_z / 2.0 - 0.02), (op_w, op_w, op_z - 0.04), mats["steel_carbon"], collide=False)
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_SideW", (so_load_x - op_w / 2.0 + 0.06, so_load_y, op_z / 2.0), (0.12, op_w, op_z), mats["steel_carbon"], collide=False)
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_SideN", (so_load_x, so_load_y + op_w / 2.0 - 0.06, op_z / 2.0), (op_w, 0.12, op_z), mats["steel_carbon"], collide=False)
     _add_cyl(stage, f"{root_path}/Conveyors/OverpackCorner_TurnPlate", (so_load_x, so_load_y, op_z - 0.015), op_w * 0.42, 0.03, mats["steel_stainless"], collide=False)
-    _heavy_roller_bed("HotCell_ExitDock", so_load_x + op_w / 2.0, so_exit_y, so_exit_x + 0.70, so_exit_y)
+    # Only the exterior ExitDock roller bed needs a physics support collider for the dynamic 320L Overpack pallet!
+    _heavy_roller_bed("HotCell_ExitDock", so_load_x + op_w / 2.0, so_exit_y, so_exit_x + 0.70, so_exit_y, collide=True)
 
-    # 6. Realistic Decon Pressure Tanks + Piping -> UR10 Nozzle, Lid Magazine & Mockup Pallets
+    # 6. Equipment, Lid Magazine & Mockup Pallets (Decon tanks/piping skipped in Black-Box mode)
     UsdGeom.Xform.Define(stage, f"{root_path}/Equipment")
-    _build_decon_tanks_and_nozzle_piping(stage, root_path, cfg, mats)
+    if not is_decon_blackbox:
+        _build_decon_tanks_and_nozzle_piping(stage, root_path, cfg, mats)
 
     lid_xy = cfg["enclosures"]["overpack_hot_cell"]["lid_magazine_xy"]
     spawn_lid_magazine(stage, f"{root_path}/Equipment/LidMagazine320L", (lid_xy[0], lid_xy[1]), count=6)
@@ -1332,6 +1416,53 @@ def build_facility_scene(
     for k in range(3):
         spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/EmptyStack_{k}", (em_xy[0], em_xy[1], 0.01 + k * 0.16), grade_label="EMPTY", num_drums=0, collide=False)
 
+    # Option 2-Plus: Mechanical L-shaped Pallet Alignment Guides (±5mm datum stops) & Pallet Seating Presence Sensors
+    pal_w, pal_h = float(pz["pallet_size_m"][0]), float(pz["pallet_size_m"][1])
+    for pname, pspec in (("LoadA", pz["load_a"]), ("LoadB", pz["load_b"])):
+        px, py = float(pspec["center_xy"][0]), float(pspec["center_xy"][1])
+        gx_off = pal_w / 2.0 + 0.025
+        gy_off = pal_h / 2.0 + 0.025
+        # North-West & North-East mechanical L-corner alignment brackets (clear of West/East/South Forklift entry!)
+        for side_tag, sx_sign in (("NW", -1.0), ("NE", 1.0)):
+            cx_g = px + sx_sign * gx_off
+            cy_g = py + gy_off
+            _add_box(
+                stage,
+                f"{root_path}/Equipment/{pname}_LGuide_{side_tag}_X",
+                (cx_g - sx_sign * 0.11, cy_g, 0.042),
+                (0.26, 0.045, 0.084),
+                mats["scanner_yellow"],
+                collide=False,
+            )
+            _add_box(
+                stage,
+                f"{root_path}/Equipment/{pname}_LGuide_{side_tag}_Y",
+                (cx_g, cy_g - 0.11, 0.042),
+                (0.045, 0.26, 0.084),
+                mats["scanner_yellow"],
+                collide=False,
+            )
+        # Optical/inductive pallet-seating presence sensor post + green active LED on North datum edge
+        s_xy = pspec.get("seating_sensor_xy", [px, py + pal_h / 2.0 + 0.08])
+        _add_cyl(
+            stage,
+            f"{root_path}/Equipment/{pname}_SeatingSensorPost",
+            (float(s_xy[0]), float(s_xy[1]), 0.14),
+            0.032,
+            0.28,
+            mats["steel_carbon"],
+            collide=False,
+        )
+        _add_cyl(
+            stage,
+            f"{root_path}/Equipment/{pname}_SeatingSensorLED",
+            (float(s_xy[0]), float(s_xy[1]), 0.30),
+            0.038,
+            0.05,
+            mats["safety_green"],
+            collide=False,
+        )
+
     spawn_overpack_320l_on_pallet(stage, f"{root_path}/Pallets/ActiveOverpackInCell", (so_load_x, so_load_y, op_z), lid_sealed=False, collide=False)
     spawn_overpack_320l_on_pallet(stage, f"{root_path}/Pallets/SealedExitDockSample", (so_exit_x, so_exit_y, op_z), lid_sealed=True, collide=False)
 
@@ -1340,17 +1471,55 @@ def build_facility_scene(
     if include_storage_mockups:
         instancer_stats = _build_instanced_storage_bays(stage, root_path, cfg)
 
-    # 8. Fixed Vision Camera Prims (2 total: Cam1_IntakeScanner & Cam2_PalletizingOverhead)
+    # 8. Fixed Vision Camera Prims — Option 2-Plus (2 Low-Elevation Close-Range Conveyor Scanner Brackets, Z-up aligned)
     UsdGeom.Xform.Define(stage, f"{root_path}/Cameras")
     for cam_key, cspec in cfg.get("vision_cameras", {}).items():
         cpath = str(cspec["prim_path"])
-        pos = Gf.Vec3d(*[float(v) for v in cspec["position_xyz"]])
-        tgt = Gf.Vec3d(*[float(v) for v in cspec["look_at_xyz"]])
+        p_raw = [float(v) for v in cspec["position_xyz"]]
+        t_raw = [float(v) for v in cspec["look_at_xyz"]]
+        pos = Gf.Vec3d(*p_raw)
+        tgt = Gf.Vec3d(*t_raw)
         cam = UsdGeom.Camera.Define(stage, cpath)
-        cam.GetFocalLengthAttr().Set(18.0)
+        cam.GetFocalLengthAttr().Set(float(cspec.get("focal_length_mm", 24.0)))
+        h_ap = float(cspec.get("horizontal_aperture_mm", 20.955))
+        res = cspec.get("resolution", [1920, 1080])
+        aspect = (
+            float(res[1]) / float(res[0])
+            if isinstance(res, (list, tuple)) and len(res) == 2 and float(res[0]) > 0.0
+            else (9.0 / 16.0)
+        )
+        v_ap = float(cspec.get("vertical_aperture_mm", round(h_ap * aspect, 4)))
+        cam.CreateHorizontalApertureAttr().Set(h_ap)
+        cam.CreateVerticalApertureAttr().Set(v_ap)
         cam.GetClippingRangeAttr().Set(Gf.Vec2f(0.1, 50.0))
-        mat = Gf.Matrix4d().SetLookAt(pos, tgt, Gf.Vec3d(0.0, 1.0, 0.0)).GetInverse()
+        up_vec = (
+            Gf.Vec3d(0.0, 1.0, 0.0)
+            if (abs(p_raw[0] - t_raw[0]) < 1e-3 and abs(p_raw[1] - t_raw[1]) < 1e-3)
+            else Gf.Vec3d(0.0, 0.0, 1.0)
+        )
+        mat = Gf.Matrix4d().SetLookAt(pos, tgt, up_vec).GetInverse()
         UsdGeom.Xformable(cam).AddTransformOp().Set(mat)
+
+        if include_decor and not fast_dev and p_raw[2] <= 2.20:
+            # Low-elevation rigid scanner camera pedestal & housing (`collide=False`)
+            cname = cpath.rsplit("/", 1)[-1]
+            _add_cyl(
+                stage,
+                f"{root_path}/Equipment/{cname}_StandPost",
+                (p_raw[0], p_raw[1], p_raw[2] / 2.0),
+                0.045,
+                p_raw[2],
+                mats["steel_carbon"],
+                collide=False,
+            )
+            _add_box(
+                stage,
+                f"{root_path}/Equipment/{cname}_Housing",
+                (p_raw[0], p_raw[1], p_raw[2] + 0.04),
+                (0.16, 0.22, 0.14),
+                mats["plinth_dark"],
+                collide=False,
+            )
 
     # 9. Teammate Robot Visual Placeholders (ARM #1, ARM #2, Forklift B)
     if include_teammate_robots:
@@ -1361,11 +1530,14 @@ def build_facility_scene(
         a2 = cfg["cells"]["kuka_2_overpack"]["base_xyz"]
         fk = cfg["robots"]["forklift_b"]["spawn_xyz"]
         if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM1_CleanSorter", fanuc_usd, tuple(a1), yaw_deg=180.0):
-            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM1_Pedestal", (a1[0], a1[1], 0.55), 0.48, 1.10, mats["steel_carbon"], collide=True)
+            # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #1
+            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM1_Pedestal", (a1[0], a1[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
         if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM2_Overpack", fanuc_usd, tuple(a2), yaw_deg=0.0):
-            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM2_Pedestal", (a2[0], a2[1], 0.55), 0.48, 1.10, mats["steel_carbon"], collide=True)
-        if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
-            _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)
+            # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #2
+            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM2_Pedestal", (a2[0], a2[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
+        if spawn_forklift_placeholder:
+            if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
+                _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)
 
     # 10. 70+ FPS Overhead Facility Lighting (1 DomeLight + 1 Hard-Ray DistantLight -> NO CreateAngleAttr soft penumbra!)
     if add_lighting:

@@ -3,16 +3,24 @@
 
 사용법
   1. 씬에 바닥이 있는지 확인 (없으면 Create > Physics > Ground Plane)
-  2. Window > Script Editor 열기 → 이 파일 내용을 전부 붙여 넣기
-  3. 아래 FOLDER 를 압축 푼 폴더 경로로 바꾸고 Run (Ctrl+Enter)
-  4. 다시 Run 하면 기존 드럼(/World/Drums)을 지우고 새로 배치함
+  2. CLI 또는 Window > Script Editor 열기 → 이 파일 내용을 붙여 넣고 Run (Ctrl+Enter)
+     (다른 경로의 에셋 폴더를 쓰려면 환경변수 `TEAM_DRUM_DIR` 지정)
+  3. 다시 Run 하면 기존 드럼(/World/Drums)을 지우고 새로 배치함
 
 결과
   - /World/Drums/Drum_01 ~ 에 드럼 배치
   - 각 드럼에 정답 기록 (drum:defect = "dented" / "none")
-  - FOLDER/ground_truth.csv 에 정답 목록 저장 (YOLO 결과 비교용)
+  - isaacsim/scene/artifacts/ground_truth.csv 에 정답 목록 저장 (YOLO 결과 비교용)
 """
-FOLDER = "/home/사용자이름/Downloads/drum_assets"   # ← 압축 푼 폴더 경로로 바꾸기
+import importlib
+import os
+import sys
+
+FOLDER = os.environ.get("TEAM_DRUM_DIR") or (
+    os.path.dirname(os.path.abspath(__file__))
+    if "__file__" in globals()
+    else os.path.abspath("isaacsim/scene/assets/drum_overpack_band")
+)
 
 COUNT = 10            # 드럼 개수
 DEFECT_RATIO = 0.3    # 찌그러진 드럼 비율 (0.3 = 30%)
@@ -24,15 +32,11 @@ SEED = 0              # 같은 숫자면 매번 같은 결과. 바꾸면 다른 
 OVERPACKS = 1         # 320L 오버팩 개수 (드럼 줄 왼쪽 -X 에 놓임, 0이면 안 놓음)
 OVERPACK_LID = "side" # "none"(덮개 없음) / "side"(옆 바닥에 뒤집어 둠) / "on"(닫힘)
 
-import importlib
-import os
-import sys
-
 import omni.usd
 
 asset = os.path.join(FOLDER, "assets_drums_packs.usd")
 if not os.path.exists(asset):
-    raise SystemExit(f"⚠ 파일이 없음: {asset}  → 위의 FOLDER 경로를 확인하세요")
+    raise SystemExit(f"⚠ 파일이 없음: {asset}  → TEAM_DRUM_DIR 또는 실행 위치를 확인하세요")
 if FOLDER not in sys.path:
     sys.path.insert(0, FOLDER)
 import drum_dent
@@ -45,13 +49,15 @@ truth = drum_dent.spawn_drums(stage, asset, parent="/World/Drums", count=COUNT,
 if OVERPACKS > 0:
     drum_dent.spawn_overpacks(stage, asset, count=OVERPACKS, lid=OVERPACK_LID,
                               origin=(ORIGIN[0] - 1.3, ORIGIN[1], ORIGIN[2]))
-csv_path = os.path.join(FOLDER, "ground_truth.csv")
+artifacts_dir = os.path.normpath(os.path.join(FOLDER, "..", "..", "artifacts"))
+os.makedirs(artifacts_dir, exist_ok=True)
+csv_path = os.path.join(artifacts_dir, "ground_truth.csv")
 drum_dent.save_truth_csv(truth, csv_path)
 
-print(f"{'드럼':<22}{'라벨':<10}{'상태'}")
+print(f"{'드럼':<22}{'일련번호':<14}{'라벨':<10}{'상태'}")
 for t in truth:
     lab = "저준위" if t["label"] == "low" else "중준위"
     st = "찌그러짐" if t["defect"] == "dented" else "정상"
-    print(f"{t['path']:<22}{lab:<10}{st}")
+    print(f"{t['path']:<22}{t['serial']:<14}{lab:<10}{st}")
 print(f"\n정상 {sum(t['defect'] == 'none' for t in truth)}개 / "
       f"찌그러짐 {sum(t['defect'] == 'dented' for t in truth)}개 — 정답 저장: {csv_path}")

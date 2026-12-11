@@ -11,19 +11,12 @@ Isaac Sim에서 쓰는 에셋, USD, 시뮬레이션 코드입니다. `scene`은 
 ```
 scene/
 ├── assets/                       개별 에셋, 폴더 하나가 에셋 하나
-│   ├── drum_200l/                200L 표준 드럼 (USD, textures/, source/ STL, 미리보기)
-│   ├── drum_200l_damaged/        손상 드럼 4종
-│   ├── drum_overpack_band/       밴드 드럼 + 320L 오버팩. 생성 · 배치 스크립트 동봉
-│   ├── overpack_320l/            320L 오버팩 본체와 뚜껑
-│   ├── hic/                      HIC 750L
-│   ├── concrete_container_16/    16-pack 콘크리트 처분용기
-│   ├── wood_pallet/              목재 팔레트
+│   ├── drum_overpack_band/       v3 200L 밴드 드럼(중준위·저준위 Code128 바코드·런타임 파손) + 320L 오버팩 USD 에셋
+│   ├── wood_pallet/              산업용 팔레트 목재 PBR 텍스처
 │   └── {props,robots,materials}/nvidia_*/   NVIDIA 공식 에셋 캐시 (Git 제외, 받아서 생성)
-├── usd/                          에셋을 배치한 씬
-│   ├── radwaste_lineup.usda      용기 전체 일렬 배치
-│   ├── drum_damage_lineup.usda   정상 드럼과 손상 드럼 4개
-│   └── textures/                 씬 바닥 텍스처
-├── tools/                        assets/ 와 usd/ 를 만드는 스크립트
+├── usd/
+│   └── textures/                 시설 벽체·차폐벽·바닥·스테인리스 공용 PBR 텍스처
+├── tools/                        USD 소프트웨어 PBR 미리보기 렌더러 (render_preview.py)
 ├── facility/                     36 m × 20 m 시설 씬 빌더와 실행기
 │   ├── config/                   구역 · 드럼 규격 yaml (src/nuclear_fleet_nav/config 와 같은 내용)
 │   ├── facility_builder.py 외    빌더, 자동문, 컨베이어, 팔레트, 평면도 렌더
@@ -49,14 +42,31 @@ nova_carter/
 └── usd/                          비어 있음 (.gitkeep)
 ```
 
-로봇 USD는 Isaac Sim 내장 `Nova_Carter_ROS.usd`를 실행 중에 불러옵니다. ROS 2 쪽 순찰 코드는 `src/nuclear_fleet_nav`에 있습니다.
+로봇 USD는 Isaac Sim 내장 `Nova_Carter_ROS.usd`를 실행 중에 불러옵니다. ROS 2 쪽 순찰 및 MCR 비상 원격제어 오버라이드 코드는 `src/nuclear_fleet_nav`에 있습니다.
+
+## forklift_b
+
+자율 무인 지게차 (ABB Flexley Stack AMR F702). [forklift_b/README.md](forklift_b/README.md).
+
+```
+forklift_b/
+├── forklift_rig.py               무센서 자율 지게차 컨트롤러 및 무진동 1.36 m 슬랫형 물리 팔레트 빌더
+├── forklift_safety.py            ISO 3691-4 안전 감독기, 3단계 바퀴 제염, 무센서 자율 경로 플래너
+├── test_forklift_b.py            CPU 단위 테스트
+├── assets/                       비어 있음 (.gitkeep)
+└── usd/                          비어 있음 (.gitkeep)
+```
+
+로봇 USD는 Isaac Sim 내장 `forklift_b.usd`를 불러옵니다. 중량 방사성 드럼 전도 방지를 위해 수동 원격제어(Teleop)는 두지 않고 무센서 자율 미션(`/forklift_b/mission_cmd`)으로만 운용합니다.
 
 ## fanuc_m900ib700e
 
-로봇팔과 200L 드럼용 그리퍼. [fanuc_m900ib700e/README.md](fanuc_m900ib700e/README.md).
+로봇팔과 200L 드럼용 그리퍼 (`ARM #1`, `ARM #2`). [fanuc_m900ib700e/README.md](fanuc_m900ib700e/README.md).
 
 ```
 fanuc_m900ib700e/
+├── facility_arm_controller.py    양팔 고공 무충돌 기구학 플래너, 그리퍼 색상 동기화, 안전 실행기
+├── test_facility_arms.py         시설 배치 기준 양팔 리치 · 무충돌 · 인터록 단위 테스트
 ├── assets/
 │   ├── radial_gripper/           그리퍼 URDF와 설계 사양 JSON (gripper/ 가 생성)
 │   └── kinematics/               로봇 USD에서 뽑은 관절 사슬 JSON (motion/ 이 생성)

@@ -487,8 +487,8 @@ class RadialGripper:
             lo, hi = np.asarray(lo, float), np.asarray(hi, float)
             return geom(_rz(yaw) @ (0.5 * (lo + hi)) + off, hi - lo, (0.0, 0.0, yaw), mat)
 
-        out.append('  <material name="gripper_yellow"><color rgba="0.95 0.70 0.27 1"/></material>')
-        out.append('  <material name="gripper_black"><color rgba="0.13 0.13 0.14 1"/></material>')
+        out.append('  <material name="gripper_yellow"><color rgba="0.97 0.78 0.02 1"/></material>')
+        out.append('  <material name="gripper_black"><color rgba="0.08 0.08 0.09 1"/></material>')
         out.append('  <link name="gripper_body">')
         out.append(inertial(self.body_inertial))
         r, h = s.adapter_radius, s.adapter_height
