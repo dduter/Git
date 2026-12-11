@@ -163,17 +163,20 @@ def test_payload_guard_and_executor_safety_interlocks():
     ex_snag.step(0.1, live_test_lift_feedback=(2.4, 0.018))  # 2.4 deg tilt > 1.5 deg limit!
     assert not ex_snag.is_busy and "LUG_SNAG_OR_TILT" in ex_snag.aborted_reason
 
-    # 4. Full ARM #2 Overpack cycle -> latches `overpack_lid_sealed = True` -> unlocks `hotcell_exit_airlock`
+    # 4. Full ARM #2 Overpack encapsulation -> hands off lid sealing to ARM #3 (`Kawasaki RS080N`),
+    #    keeping `hotcell_exit_airlock` locked until ARM #3 finishes seating & fastening the 320L lid!
     ex2 = ArmTaskExecutor("arm_2")
     ex2.start_plan(planner.plan_arm2_overpack("BYPASS", drum_mass_kg=260.0))
-    assert not door_ctrl.request_open("hotcell_exit_airlock", "forklift_b", lid_sealed=ex2.overpack_lid_sealed).approved
+    # Verify mutual zone interlock: if ARM #3 is currently over OverpackLoad, ARM #2 pauses safely!
+    _, _, mv_zone = ex2.step(0.2, arm3_in_shared_zone=True)
+    assert mv_zone is False and ex2.paused_reason == "ISO10218_ARM3_HOTCELL_ZONE_INTERLOCK"
     for _ in range(400):
         if not ex2.is_busy:
             break
-        ex2.step(0.1)
+        ex2.step(0.1, arm3_in_shared_zone=False)
     assert not ex2.is_busy and ex2.completed_count == 1
-    assert ex2.overpack_lid_sealed is True
-    assert door_ctrl.request_open("hotcell_exit_airlock", "forklift_b", lid_sealed=ex2.overpack_lid_sealed).approved
+    assert ex2.overpack_lid_sealed is False
+    assert not door_ctrl.request_open("hotcell_exit_airlock", "forklift_b", lid_sealed=ex2.overpack_lid_sealed).approved
 
 
 def test_v3_drum_assets_label_tex_and_quatd_orient(monkeypatch):

@@ -517,8 +517,14 @@ class DualFanucSafetyPlanner:
         overpack_floor_thickness_m: float = 0.010,
         pickup_surface_z_m: float = 0.65,
         transfer_sec: float = 4.5,
+        lid_seal_on_complete: bool = False,
     ) -> ArmTrajectoryPlan:
-        """Plan `ARM #2` Hot Cell encapsulation of a high-dose/failed 200L drum into a 320L Overpack on a 1x1 pallet."""
+        """Plan `ARM #2` Hot Cell encapsulation of a high-dose/failed 200L drum into a 320L Overpack on a 1x1 pallet.
+
+        By default `lid_seal_on_complete=False`: after lowering & releasing the 200L drum inside the 320L Overpack,
+        `ARM #2` retracts completely to its West safe home pose so `ARM #3` (`Kawasaki RS080N`) can pick up, seat,
+        and fasten the 320L lid!
+        """
         src = source.upper()
         if src == "BYPASS":
             pick_xy = self.bypass_handoff_xy
@@ -542,7 +548,7 @@ class DualFanucSafetyPlanner:
             drum_mass_kg=drum_mass_kg,
             release_mode="release_in_overpack",  # CRITICAL: 14.0 mm stroke protects 3.9 mm inner-wall clearance!
             transfer_sec=transfer_sec,
-            lid_seal_on_complete=True,
+            lid_seal_on_complete=bool(lid_seal_on_complete),
         )
 
 
@@ -602,6 +608,7 @@ class ArmTaskExecutor:
         forklift_in_dock_roi: bool = False,
         pallet_seated_ok: bool = True,
         hotcell_containment_breach: bool = False,
+        arm3_in_shared_zone: bool = False,
         live_test_lift_feedback: Optional[Tuple[float, float]] = None,
     ) -> Tuple[np.ndarray, float, bool]:
         """Advance trajectory by `dt` seconds. Returns `(q6_deg, hook_target_m, is_moving)`."""
@@ -615,6 +622,10 @@ class ArmTaskExecutor:
 
         if forklift_in_dock_roi:
             self.paused_reason = "ISO10218_FORKLIFT_DOCK_INTERLOCK"
+            return (self.current_q_deg.copy(), self.current_hook_m, False)
+
+        if arm3_in_shared_zone and self.arm_id == "arm_2":
+            self.paused_reason = "ISO10218_ARM3_HOTCELL_ZONE_INTERLOCK"
             return (self.current_q_deg.copy(), self.current_hook_m, False)
 
         if not pallet_seated_ok and self.active_plan.task_type == "PALLETIZE_CLEAN":
@@ -921,6 +932,7 @@ class FacilityDualArmRig:
         self._supplying_overpack_xy: Optional[List[float]] = None
         self._overpack_unit_seq: int = 1
         self._arm2_prev_completed: int = 0
+        self.pending_arm3_lid_seals: int = 0
 
         if spawn_workcell_drums:
             self._spawn_workcell_drums_and_overpack()
@@ -1088,6 +1100,8 @@ class FacilityDualArmRig:
         forklift_handoff_arm1: bool = False,
         forklift_handoff_arm2: bool = False,
         pallet_seated_arm1: bool = True,
+        arm3_in_shared_zone: bool = False,
+        delegate_lid_to_arm3: bool = True,
     ) -> Tuple[Dict, Dict]:
         estop = bool(getattr(door_ctrl, "estop_active", False)) if door_ctrl is not None else False
         hotcell_breach = False
@@ -1108,54 +1122,72 @@ class FacilityDualArmRig:
             estop_active=estop,
             forklift_in_dock_roi=forklift_handoff_arm2,
             hotcell_containment_breach=hotcell_breach,
+            arm3_in_shared_zone=arm3_in_shared_zone,
         )
         self._drive_arm("arm_1", q1, hk1, mv1, dt)
         self._drive_arm("arm_2", q2, hk2, mv2, dt)
-        self._step_hotcell_overpack_auto_supply(dt, door_ctrl=door_ctrl)
+        self._step_hotcell_overpack_auto_supply(
+            dt, door_ctrl=door_ctrl, delegate_lid_to_arm3=delegate_lid_to_arm3
+        )
         return (self.exec_arm1.get_status_dict(), self.exec_arm2.get_status_dict())
 
-    def _step_hotcell_overpack_auto_supply(self, dt: float, door_ctrl=None) -> None:
-        """Auto-feed a fresh `[1x1 Pallet + Empty 320L Overpack]` from South Tunnel whenever ARM #2 finishes one."""
-        from pxr import Gf
+    def notify_arm3_lid_sealed_and_clear(self, door_ctrl=None) -> None:
+        """Called once `ARM #3` (`Kawasaki RS080N`) finishes seating & sealing the 320L lid and returns NE clear."""
+        self.exec_arm2.overpack_lid_sealed = True
+        self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
 
+    def _trigger_overpack_outfeed_and_resupply(self, door_ctrl=None) -> None:
         pl = self.cfg["pallet_lanes"]
         op_z = float(pl["pallet_surface_z_m"])
         spawn_xy = tuple(map(float, pl["south_overpack_lane"]["spawn_xy"]))
         load_xy = self.planner.overpack_load_xy
+        if self._active_overpack_t_op is None:
+            return
+        op_prim = self.stage.GetPrimAtPath(self.hotcell_overpack_prim_path)
+        if op_prim and op_prim.IsValid():
+            try:
+                vsets = op_prim.GetVariantSets()
+                if vsets.HasVariantSet("lid"):
+                    vsets.GetVariantSet("lid").SetVariantSelection("on")
+            except Exception:
+                pass
+        if door_ctrl is not None:
+            door_ctrl.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=True)
+        self._exiting_overpack_t_op = self._active_overpack_t_op
+        self._exiting_overpack_xy = [float(load_xy[0]), float(load_xy[1])]
+
+        self._overpack_unit_seq += 1
+        next_unit_path = f"/World/Robots/WorkcellObjects/HotCell_OverpackUnit_{self._overpack_unit_seq:03d}"
+        self._active_overpack_t_op, self.hotcell_overpack_prim_path = spawn_overpack_on_1x1_pallet_unit(
+            self.stage,
+            next_unit_path,
+            (spawn_xy[0], spawn_xy[1], op_z),
+            pallet_size_xy_m=1.14,
+            pallet_height_m=0.15,
+            lid_variant="none",
+            prepare_kinematic_fn=self.grig.prepare_overpack_kinematic,
+        )
+        self._supplying_overpack_xy = [float(spawn_xy[0]), float(spawn_xy[1])]
+
+    def _step_hotcell_overpack_auto_supply(
+        self, dt: float, door_ctrl=None, delegate_lid_to_arm3: bool = True
+    ) -> None:
+        """Coordinate `ARM #2 -> ARM #3` handoff and auto-feed fresh `[1x1 Pallet + Empty 320L Overpack]`."""
+        from pxr import Gf
+
+        pl = self.cfg["pallet_lanes"]
+        op_z = float(pl["pallet_surface_z_m"])
+        load_xy = self.planner.overpack_load_xy
         exit_xy = tuple(map(float, pl["south_overpack_lane"]["exit_dock_xy"]))
         spd = 1.15
 
-        # Trigger outfeed + automatic South Tunnel supply as soon as ARM #2 completes an encapsulation cycle
         if self.enable_arm2 and self.exec_arm2.completed_count > self._arm2_prev_completed:
             self._arm2_prev_completed = self.exec_arm2.completed_count
-            if self._active_overpack_t_op is not None:
-                # Visually close lid on the filled 320L overpack before sliding out through Hot Cell Exit Airlock
-                op_prim = self.stage.GetPrimAtPath(self.hotcell_overpack_prim_path)
-                if op_prim and op_prim.IsValid():
-                    try:
-                        vsets = op_prim.GetVariantSets()
-                        if vsets.HasVariantSet("lid"):
-                            vsets.GetVariantSet("lid").SetVariantSelection("on")
-                    except Exception:
-                        pass
-                if door_ctrl is not None:
-                    door_ctrl.request_open("hotcell_exit_airlock", "arm_2", lid_sealed=True)
-                self._exiting_overpack_t_op = self._active_overpack_t_op
-                self._exiting_overpack_xy = [float(load_xy[0]), float(load_xy[1])]
-
-                # Spawn next [1x1 Pallet + 1 Empty 320L Overpack] at South Overpack Supply Tunnel!
-                self._overpack_unit_seq += 1
-                next_unit_path = f"/World/Robots/WorkcellObjects/HotCell_OverpackUnit_{self._overpack_unit_seq:03d}"
-                self._active_overpack_t_op, self.hotcell_overpack_prim_path = spawn_overpack_on_1x1_pallet_unit(
-                    self.stage,
-                    next_unit_path,
-                    (spawn_xy[0], spawn_xy[1], op_z),
-                    pallet_size_xy_m=1.14,
-                    pallet_height_m=0.15,
-                    lid_variant="none",
-                    prepare_kinematic_fn=self.grig.prepare_overpack_kinematic,
-                )
-                self._supplying_overpack_xy = [float(spawn_xy[0]), float(spawn_xy[1])]
+            if delegate_lid_to_arm3:
+                # Hand off lid pickup + seating + fastening to ARM #3 (Kawasaki RS080N)!
+                self.pending_arm3_lid_seals += 1
+            else:
+                self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
 
         if self._exiting_overpack_t_op is not None and self._exiting_overpack_xy is not None:
             dx = float(exit_xy[0]) - self._exiting_overpack_xy[0]

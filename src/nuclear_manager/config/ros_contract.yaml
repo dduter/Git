@@ -151,6 +151,22 @@ topics:
     type: "std_msgs/msg/Float32"         # Anti-tipping tilt sensor (>10 deg triggers conveyor halt + intake interlock)
     publisher: "팀원 1 (nuclear_sim_bridge)"
     subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_1/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON ARM #1 (FANUC M-900iB/700E Clean Palletizer) telemetry
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_2/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON ARM #2 (FANUC M-900iB/700E Hot Cell 200L Encapsulator) telemetry
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_3/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON ARM #3 (Kawasaki RS080N Overpack Lid Pickup/Seat/Modular Fastening) telemetry
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_3/cmd"
+    type: "std_msgs/msg/String"          # JSON trigger (`{"action":"SEAL_LID","fastening_mode":"PLACEHOLDER_HOLD"}`)
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/facility)"]
 
 services:
   - name: "/manager/evaluate_drum"

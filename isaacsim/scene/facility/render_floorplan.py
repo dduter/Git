@@ -328,6 +328,18 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
     ax.add_patch(patches.Circle((a2[0], a2[1]), 0.48, facecolor="#DC2626", edgecolor="#7F1D1D", lw=1.5, zorder=7))
     ax.text(a2[0], a2[1], "ARM\n#2", ha="center", va="center", fontsize=6.8, fontweight="bold", color="white", zorder=8)
 
+    if "kawasaki_3_lid_sealer" in cells:
+        a3 = cells["kawasaki_3_lid_sealer"]["base_xyz"]
+        r3 = float(cells["kawasaki_3_lid_sealer"]["reach_m"])
+        lid_xy = enc["overpack_hot_cell"]["lid_magazine_xy"]
+        op_xy = enc["overpack_hot_cell"]["overpack_load_xy"]
+        if not muted:
+            ax.add_patch(patches.Circle((a3[0], a3[1]), r3, facecolor="none", edgecolor="#D97706", lw=1.05, ls=":", alpha=0.72, zorder=4))
+            ax.plot([a3[0], lid_xy[0]], [a3[1], lid_xy[1]], color="#D97706", lw=0.9, ls="--", alpha=0.65, zorder=5)
+            ax.plot([a3[0], op_xy[0]], [a3[1], op_xy[1]], color="#D97706", lw=0.9, ls="--", alpha=0.65, zorder=5)
+        ax.add_patch(patches.Circle((a3[0], a3[1]), 0.42, facecolor="#D97706", edgecolor="#78350F", lw=1.5, zorder=7))
+        ax.text(a3[0], a3[1], "ARM#3\nRS080N", ha="center", va="center", fontsize=5.8, fontweight="bold", color="white", zorder=8)
+
     if not decon_black_box:
         ur = enc["decon_booth"]["ur10_base_xyz"]
         ax.add_patch(patches.Circle((ur[0], ur[1]), 0.36, facecolor="#0284C7", edgecolor="#0C4A6E", lw=1.3, zorder=7))

@@ -496,6 +496,7 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     assert by_id["D_FAIL"]["route"] == "DECON_FAIL" and by_id["D_FAIL"]["delivered_target"] == "SEALED_EXIT_DOCK"
     assert not by_id["D_FAIL"]["exposed_to_open_air_while_contam"]
     assert router.lid_magazine.remaining_lids == init_lids - 3
+    assert router.arm2_encapsulated_count == 3 and router.arm3_lid_sealed_count == 3
     assert len(router.outfeed_sealed_320l) == 3
     # Initial 1 + 3 auto-supplied [1x1 Pallet + Empty 320L Overpack] units from South Overpack Tunnel = 4 total
     assert router.overpack_auto_supplied_count == 4
@@ -537,7 +538,16 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
     assert not (SCENE_DIR / "__init__.py").exists(), "isaacsim/scene/__init__.py must NOT exist!"
 
     forbidden_roots = {"isaacpjt", "nuclear_manager", "nuclear_fleet_nav", "nuclear_decon_arm", "nuclear_interfaces"}
-    forbidden_isaacsim_subpkgs = {"scene", "facility", "nova_carter", "forklift_b", "fanuc_m900ib700e", "assets", "config"}
+    forbidden_isaacsim_subpkgs = {
+        "scene",
+        "facility",
+        "nova_carter",
+        "forklift_b",
+        "fanuc_m900ib700e",
+        "kawasaki_rs080n",
+        "assets",
+        "config",
+    }
     pure_builder_files = {
         "layout_spec.py",
         "facility_builder.py",
@@ -549,6 +559,7 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         "forklift_rig.py",
         "forklift_safety.py",
         "facility_arm_controller.py",
+        "kawasaki_lid_controller.py",
     }
 
     target_dirs = (
@@ -557,6 +568,7 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         ISAACSIM_ROOT / "nova_carter",
         ISAACSIM_ROOT / "forklift_b",
         ISAACSIM_ROOT / "fanuc_m900ib700e",
+        ISAACSIM_ROOT / "kawasaki_rs080n",
     )
     py_files = sorted(
         p for d in target_dirs if d.is_dir() for p in d.rglob("*.py") if "__pycache__" not in p.parts

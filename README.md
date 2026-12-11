@@ -13,10 +13,11 @@ rokey_isaacsim_project/
 ├── AGENTS.md                 코딩 에이전트용 저장 규칙
 ├── CLAUDE.md                 Claude Code가 AGENTS.md를 읽게 하는 한 줄
 ├── isaacsim/                 Isaac Sim 쪽 전부: 에셋, USD, 시뮬레이션 코드
-│   ├── scene/                공용 환경: 용기 에셋, 배치 씬, 시설 씬, 방사선 필드
-│   ├── nova_carter/          순찰 로봇 (원격 비상 점검 오버라이드 지원)
-│   ├── forklift_b/           자율 무인 지게차 (무센서 AGV 경로 + 무진동 4방향 팔레트)
-│   └── fanuc_m900ib700e/     양팔 로봇팔 + 200L 드럼 방사상 그리퍼
+│   ├── scene/                공용 환경: v3 드럼·오버팩 에셋, 시설 씬, 방사선 필드
+│   ├── nova_carter/          순찰 로봇 (MCR 비상 원격 점검 오버라이드 지원)
+│   ├── forklift_b/           자율 무인 지게차 (무센서 AGV 경로 + 무진동 1.36 m 슬랫형 팔레트)
+│   ├── fanuc_m900ib700e/     양팔 로봇팔(ARM #1·#2) + 200L 드럼 방사상 4갈고리 그리퍼
+│   └── kawasaki_rs080n/      오버팩 뚜껑 로봇팔(ARM #3) — 뚜껑 픽업·안착·모듈형 체결
 └── src/                      ROS 2 패키지 (colcon 워크스페이스의 src)
     ├── nuclear_interfaces/   공용 msg · srv · action
     ├── nuclear_fleet_nav/    Nova Carter Nav2 순찰 및 MCR 비상 원격제어
@@ -25,11 +26,12 @@ rokey_isaacsim_project/
 
 | 경로 | 내용 | 문서 |
 | --- | --- | --- |
-| `isaacsim/scene` | 200L 드럼, 밴드 드럼(저준위·중준위·파손 찌그러짐), 320L 오버팩, HIC, 16-pack 콘크리트 용기, 목재 팔레트와 배치 씬. 에셋 생성 도구, 방사선 필드 표시 데모 | [README](isaacsim/scene/README.md) |
-| `isaacsim/scene/facility` | 36 m × 20 m 차폐 시설 씬 빌더와 실행기(`sim_runner.py`, `--fast-dev` 고속 디버그 지원). 블랙박스 제염부스, 확장 오버팩 핫셀, 자동문 · 에어락 제염, 16슬롯 저장고 | [README](isaacsim/scene/facility/README.md) |
-| `isaacsim/nova_carter` | Isaac Sim 내장 Nova Carter를 시설 씬에 올릴 때 쓰는 설정 모듈. 미사용 센서 끄기, `/nova_carter` ROS 2 네임스페이스, 스냅샷 카메라 | [README](isaacsim/nova_carter/README.md) |
-| `isaacsim/forklift_b` | ABB Flexley F702 무인 지게차 자율 주행 · 안전 감독기, 무진동 1.36 m 슬랫형 물리 팔레트, 3단계 바퀴 제염 인터록 (수동 원격제어 제외) | [README](isaacsim/forklift_b/README.md) |
-| `isaacsim/fanuc_m900ib700e` | FANUC M-900iB/700E 로봇 USD, FANUC 옐로우/블랙 방사상 4갈고리 그리퍼, 고공 무충돌 기구학 플래너(`ARM #1`, `ARM #2`), Isaac Sim 시험 스크립트 | [README](isaacsim/fanuc_m900ib700e/README.md) |
+| `isaacsim/scene` | v3 200L 밴드 드럼(중준위·저준위 Code128 바코드·10자리 일련번호·런타임 파손), 320L 차폐 오버팩(`"재검출 필요"` 스티커 + 분리형 덮개), 팔레트·시설 공용 PBR 텍스처, USD 미리보기 렌더러, 방사선 필드 표시 데모 | [README](isaacsim/scene/README.md) |
+| `isaacsim/scene/facility` | 36 m × 20 m 차폐 시설 씬 빌더와 실행기(`sim_runner.py`, `--fast-dev` 지원). 블랙박스 제염부스, 확장 오버팩 핫셀, `2안 보완` 저고도 근접 카메라 2대 + 팔레트 L자 가이드/안착 센서, 랜덤 드럼 반입 + 남측 오버팩 자동 공급, 16슬롯 저장고 | [README](isaacsim/scene/facility/README.md) |
+| `isaacsim/nova_carter` | Isaac Sim 내장 Nova Carter를 시설 씬에 올릴 때 쓰는 설정 모듈. 미사용 센서 끄기(2D LiDAR 단독 유지), `/nova_carter` ROS 2 네임스페이스, On-Demand 스냅샷 카메라 | [README](isaacsim/nova_carter/README.md) |
+| `isaacsim/forklift_b` | ABB Flexley F702 무인 지게차 무센서 자율 주행 · 안전 감독기, 무진동 1.36 m 슬랫형 물리 팔레트, 3단계 바퀴 제염 인터록 (수동 원격제어 제외) | [README](isaacsim/forklift_b/README.md) |
+| `isaacsim/fanuc_m900ib700e` | FANUC M-900iB/700E 로봇 USD, FANUC 옐로우/블랙 동기화 방사상 4갈고리 그리퍼, 고공 무충돌 기구학 플래너(`ARM #1`, `ARM #2`), Isaac Sim 시험 스크립트 | [README](isaacsim/fanuc_m900ib700e/README.md) |
+| `isaacsim/kawasaki_rs080n` | Kawasaki RS080N(`ARM #3`, 80 kg · 2.10 m) 6축 기구학, `ARM #2↔#3` 교대 구역 인터록, 320L 오버팩 뚜껑 픽업 · 정밀 안착 · 모듈형 체결 제어기 | [README](isaacsim/kawasaki_rs080n/README.md) |
 | `src/nuclear_interfaces` | 프로젝트 공용 인터페이스. msg 5개, srv 2개, action 4개 (`ament_cmake`) | 없음 |
 | `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰 노드, 시설 정적 맵, 방사선 안전 대피 및 MCR 비상 원격제어 오버라이드 (`ament_python`) | 없음 |
 | `src/nuclear_manager` | NSSC/KORAD 규정 검증기, 지게차·순찰 오케스트레이터, 실시간 관제 대시보드 (`ament_python`) | 없음 |

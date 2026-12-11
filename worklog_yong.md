@@ -416,3 +416,65 @@
 ### 2. 검증 결과
 - 활성 코드/설정 대상 잔존 `v6` 참조 검색: **0건**.
 - `colcon build --symlink-install` 전 4개 패키지(`nuclear_interfaces`, `nuclear_decon_arm`, `nuclear_fleet_nav`, `nuclear_manager`) 통과 및 `pytest` **`48 / 48 PASS`** (`3.42s`, 0 skipped).
+
+
+---
+
+## 세션 추가 기록 — 2026-12-11 (개인 PC · `36×20m` 전면 고도화 · v3 드럼 에셋 일원화 · `2안 보완` 근접 비전 · `ARM #3 Kawasaki RS080N` 오버팩 뚜껑 로봇 구축)
+
+### 1. 타임라인별 작업 이력
+| 단계 (Phase) | 커밋 해시 | 핵심 산출물 및 변경 내용 |
+|---|---|---|
+| **1. 지게차·양팔 FANUC·밴드 드럼 1차 통합** | `fddaade` | `isaacsim/forklift_b`, `isaacsim/fanuc_m900ib700e`(`ARM #1`, `ARM #2`), 밴드 드럼·오버팩 USD 및 산업안전 인터록 1차 통합 |
+| **2. 12개 피드백 전면 반영 & `2안 보완` 비전 구축** | `e64939f` (`project`) / `087cde3` (`yongsoo`) | `1.36 m` 무진동 슬랫형 팔레트, 그리퍼 FANUC 옐로우/블랙 색상 동기화, 중앙 차폐벽 `X=19.60→23.00 m` 이동(동측 16슬롯 축소 · 핫셀 `7.60×7.80 m` 확장 · 4코너 결손 마감), 제염부스 `black_box` 전환, 배경 물리(`collide=False`) 제거, `--fast-dev`/`--only` 추가, 지게차 무센서 자율화(Teleop 제거) + 순찰로봇 MCR 비상 원격제어 단독 유지, `2안 보완` 저고도 카메라 2대(`Cam #1`, `Cam #2`) + `Load A/B` L자 가이드·안착 센서 인터록 구축 |
+| **3. v3 드럼 에셋 일원화 · 미사용 에셋 정리 · `project` 반영** | `e64939f` (`project`) / `087cde3` (`yongsoo`) | `origin/project`의 v3 드럼 에셋(Code128C 바코드 + 10자리 고유번호 `label_tex.py`, 320L `"재검출 필요"` 스티커, `drum_dent.py`)을 표준 경로 `isaacsim/scene/assets/drum_overpack_band/`로 단일 통합. 구형/미사용 용기(`drum_200l`, `drum_200l_damaged`, `overpack_320l`, `hic`, `concrete_container_16`, `radwaste_lineup.usda`) 및 오프라인 YOLO 학습 스크립트 제거. `project` 브랜치에는 `isaacsim/` 파일만 무결성 검증 후 푸시(`e64939f`) |
+| **4. 오버팩 뚜껑 로봇 `ARM #3` (`Kawasaki RS080N`) 및 문서 완성** | 본 커밋 (`yongsoo`) | `isaacsim/kawasaki_rs080n` 신규 구축(공식 `rs080n_onrobot_rg2.usd` 6축 사슬 추출, 기본 RG2 그리퍼 비활성화, 모듈형 뚜껑 핸들링 어댑터 장착). 핫셀 북동 대각 `(13.15, 6.45, 0.35)` + 매거진 `(13.15, 7.95)` 배치 및 `ARM #2 → ARM #3 → 핫셀 반출 에어락/남측 자동 보충` 순차 핸드셰이크 완성. 전체 README · `worklog_yong.md` · `handoff_yong.md` 최신화 |
+
+### 2. 주요 시행착오 & 트러블슈팅
+1. **팔레트 위 `2×2` 4드럼 미세 떨림(Jitter) 현상**
+   - **근본 원인**: 기존 `1.30 m` 팔레트의 상단 테두리 턱 콜라이더 내측(`±0.615 m`)과 200L 드럼 하단 차임 외곽(`±0.605 m + contactOffset`)이 미세 중첩됐고, 가벼운 팔레트(`28 kg`) 위에 `720~1400 kg` 드럼 4개가 올라가 질량비 불균형이 발생함.
+   - **해결**: `forklift_rig.py`에서 팔레트 규격을 표준 `1.36 m × 1.36 m` (`55 kg`)로 확장하고 상판 물리 충돌체를 **단일 평면 가이드 콜라이더**로 단순화(7슬랫 목재·4코너 강철 초크는 `collide=False` 시각 메쉬로 분리), PhysX TGS `24 pos / 8 vel` 반복·`contactOffset = 0.004 m`·`maxDepenetrationVelocity = 0.5 m/s`·`sleepThreshold = 0.005` 적용.
+   - **검증**: 드럼 간 간격 `625 mm > 585 mm` 및 테두리 간섭 `0 mm` 확보 (`test_forklift_b.py` 통과).
+2. **`ARM #1` 이송 중 컨베이어 가드레일·인접 드럼 충돌 및 리치 한계**
+   - **근본 원인**: 낮은 수평 이송 높이에서 드럼 바닥이 컨베이어 측면 레일이나 이미 적재된 드럼 상단(`Z = 1.194 m`)과 간섭할 수 있었고, 구 배치에서는 최외곽 팔레트 슬롯이 수직 손목 리치 경계에 걸림.
+   - **해결**: `ARM #1`을 `(14.60, 15.88, 0.35)`, 픽업 포켓을 무레일 `(12.80, 15.85)`(`r = 1.80 m`), `Load A/B`를 `(13.55/15.65, 14.40)`(`r = 1.82 m`)로 재배치하고 `HIGH_CLEARANCE_EE_Z_WORLD_M = 2.38 m`(드럼 바닥 `1.296 m > 1.194 m`, 여유 `+102 mm`) 및 남향 전용 스윙(`J1: -179° → -40°`) 적용.
+   - **검증**: `ARM #1`·`ARM #2` 전 작업점 IK 오차 `< 0.1 mm`, 가반 모멘트 `≤ 80.5%` (`test_facility_arms.py` 통과).
+3. **확장 오버팩 핫셀 4개 외벽 꼭짓점 `30×30 cm` 결손(Notch) 및 Z-fighting**
+   - **근본 원인**: `0.60 m` 두께 중심선 벽 4개를 같은 꼭짓점 구간(`[hc[0]..hc[2]]`, `[hc[1]..hc[3]]`)으로 생성해 외곽 모서리에 `hc_t/2 × hc_t/2`(`30×30 cm`) 빈틈과 내부 중첩면이 동시 발생.
+   - **해결**: `layout_spec.py`에서 북·남벽은 외곽 전체 폭(`[hc[0]-0.30 .. hc[2]+0.30]`)을 덮고 서·동벽은 내측 구간(`[hc[1]+0.30 .. hc[3]-0.30]`)에 맞대기(Butt-joint) 결합하도록 수정하고, `facility_builder.py`에 4코너 강철 필라스터·상단 코핑 트림 추가.
+   - **검증**: `test_facility.py`에서 내·외측 8개 코너 샘플점 모두 정확히 단일 벽체(`len(hits) == 1`)만 점유함을 수학적으로 검증.
+4. **v3 드럼 에셋 `xformOp:orient`(`Quatd`) 회전 풀림 및 `forklift_rig` `sys` 누락**
+   - **근본 원인**: v3 `assets_drums_packs.usd`는 `["xformOp:translate", "xformOp:orient", "xformOp:scale"]`(`Vec3d` + `Quatd`) 변환 스택을 쓰는데, `UsdGeom.XformCommonAPI`는 오일러 `rotateXYZ`만 지원해 `False`를 반환하며 `ClearXformOpOrder()` 폴백 시 `90°` 바코드 지향 회전이 소실될 수 있었음. 또한 `forklift_rig.py` 상단에 `import sys`가 빠져 일련번호 라벨 적용 블록이 예외 폴백되고 있었음.
+   - **해결**: `facility_arm_controller.py` 및 `forklift_rig.py`에서 네이티브 `xformOp:translate`·`xformOp:orient`(`Gf.Quatd`) 속성을 직접 갱신하도록 수정하고 `import sys` 추가.
+   - **검증**: `yaw_deg = 90.0°` 쿼터니언(`cos 45°, 0, 0, sin 45°`) 유지 및 `compose_label` `1440×960` 바코드 라벨 합성 단위 테스트 통과.
+5. **제염 실패(`DECON_FAIL`) 드럼 투입 직후 핫셀 반출 에어락 개방 거부**
+   - **근본 원인**: `conveyor_router.py`에서 `decon_fail_shutter` 닫힘 명령과 `hotcell_exit_airlock` 개방 요청이 동일 틱에 호출되어, 아직 닫히는 중인 셔터 때문에 상호 배타 에어락 인터록이 정상적으로 개방을 거부함.
+   - **해결**: `"ARM3_SEALING_LID" → "SEALED_WAITING_AIRLOCK"` 상태 전이를 도입해 반입 셔터가 완전히 `CLOSED`되고 `ARM #3` 뚜껑 밀봉이 끝난 뒤 개방을 재요청하도록 보완.
+   - **검증**: 4종 드럼 라우팅 + 남측 오버팩 자동 공급 3회 연속 사이클 `100%` 통과 (`airlock_invariant_ok = True`).
+6. **`Kawasaki RS080N` 공식 USD의 소형 `OnRobot RG2` 분리 프림 및 월드 고정 조인트(`root_joint`)**
+   - **근본 원인**: 공식 `rs080n_onrobot_rg2.usd`를 `usd-core`로 분석한 결과, 기본 부착된 `OnRobot RG2`의 핑거 링크 8개가 `link6` 하위가 아닌 `/khi_rs080n` 직속 형제 프림으로 퍼져 있고, `/khi_rs080n/root_joint`가 `body0 = []`(월드 원점 `(0,0,0)`)에 고정되어 있어 단순 루트 이동 시 `world.reset()`에서 원점으로 끌려가는 구조였음.
+   - **해결**: `kawasaki_lid_controller.py`에서 `link6/rs080n2rg2` 및 8개 RG2 형제 프림 총 9개를 초기화 전 `SetActive(False)`로 완전 제거해 순수 6-DOF(`joint1~joint6`)만 남기고, `root_joint`의 `localPos0`/`localRot0`를 받침대 좌표 `(13.15, 6.45, 0.35)` 및 `yaw = 180°`로 함께 시프트함.
+   - **검증**: 매거진 픽업·상공 스윙·오버팩 안착 전 경로 IK 오차 `0.0000 mm` 및 `ARM #2 → ARM #3` 교대 인터록 테스트(`test_kawasaki_rs080n.py`) 통과.
+
+### 3. 기술 전환 및 최적화 사례
+| 영역 | Before | After | 정량 효과 |
+|---|---|---|---|
+| **작업홀 vs 동측 저장고 비율** | 중앙벽 `X = 19.60 m`, 동측 32슬롯, 비좁은 핫셀 | 중앙벽 `X = 23.00 m`, 동측 **16슬롯**, 핫셀 **`7.60 m × 7.80 m`** 확장 (`36×20 m` 외곽 유지) | `ARM #2`·`ARM #3` 대각 `3.11 m` 이격 수용 및 지게차 통로 `7.70 m` 확보 |
+| **제염부스 & 배경 물리 경량화** | 투명 부스 + 액체/탱크/배관/UR10 + 전 컨베이어 콜라이더 | **`mode: black_box` 밀폐 하우징** + 배경 컨베이어·상부 인방 `collide=False` + `--fast-dev` 플래그 | 스테이지 총 프림 `≤ 840` 유지, 불필요 물리 접촉 연산 대폭 제거 |
+| **비전 카메라 & 팔레트 정위치 (`2안 보완`)** | `4.4 m` 천장 카메라 검토 (측면 Code128 바코드 거리 초과·인식 불가) | 천장 카메라 `0대` + **북측 `Z = 1.26 m`, 거리 `1.25 m` 근접 카메라 2대(`24 mm / 20.955 mm`)** + 바닥 **기계식 L자 가이드·안착 센서** + DB 슬롯 관리 | 바코드 인식 한계(`≤ 1.50 m`) 이내 정면 판독 보장 + 빈 바닥 드럼 낙하 사고 원천 차단 |
+| **다중 이동로봇 센서 · 원격제어 정책** | 지게차·순찰로봇 모두 RTX 센서 + 지게차 키보드/Twist Teleop 포함 | **지게차(`Forklift B`)**: RTX 센서 `0개` 자율 전용(Teleop 제거) / **순찰로봇(`Nova Carter`)**: 2D LiDAR 1개 + MCR 비상 원격점검 단독 유지 | RTX 센서 렌더링 부하 최소화 및 중량 방사성 드럼 수동 오조작 전도 위험 `0%` |
+| **핫셀 재포장 분업 (`ARM #2` + `ARM #3`)** | `ARM #2` 단독 적입 + 가상 즉시 밀봉 | **`ARM #2`(`FANUC` 200L 적입)** + **`ARM #3`(`Kawasaki RS080N` 뚜껑 픽업·안착·모듈형 체결)** 교대 핸드셰이크 | 기존 v3 오버팩 뚜껑 에셋 무수정 활용 + 체결 그리퍼(C/D/E/F) 플러그인 확장 구조 확보 |
+
+### 4. 시도했으나 미채택 · 아카이빙 · 보류한 접근 (Tried & Discarded / Deferred)
+| 항목 | 미채택 / 삭제 / 보류 사유 | 대안 / 현재 상태 |
+|---|---|---|
+| **구형 고폴리곤 STL 파손 드럼(`drum_200l_damaged`) 및 구형 용기 4종(`drum_200l`, `overpack_320l`, `hic`, `concrete_container_16`)** | 용량·폴리곤 중복 및 v3 바코드 라벨 미지원 | 로컬 및 `project` 브랜치에서 완전 삭제 후 `isaacsim/scene/assets/drum_overpack_band/`(v3 + `drum_dent.py`) 단일 세트로 통일 (벽체·금속 텍스처 9종만 `scene/usd/textures/`로 보존) |
+| **드럼 에셋 폴더 내 오프라인 Replicator / YOLOv8 학습 스크립트 5종** | 순수 USD 에셋 폴더에 비전 학습 파이프라인 코드가 혼재됨 | `replicator_drums.py`, `rep_scene.py`, `convert_to_yolo.py`, `train_yolo.py`, `README_replicator.md` 삭제 후 순수 에셋·라벨·찌그러짐 모듈만 유지 |
+| **지게차(`Forklift B`) 원격/수동 조종(`forklift_teleop.py`)** | 실제 방폐물 처리장에서 중량 드럼 운반 AGV는 전도·충돌 방지를 위해 수동 원격주행을 금지함 | `forklift_teleop.py` 삭제, 비상 원격 조종은 육안 점검용 순찰로봇(`Nova Carter`)에만 속도(`≤ 0.45 m/s`)·차폐벽 Keepout 클램프와 함께 유지 |
+| **천장 팔레트 비전 카메라 (`Cam #3`)** | 개발 속도·렌더링 경량화 및 기계식 가이드의 높은 현장 신뢰성 | 천장 카메라 제외 → `Load A/B` 기계식 L자 정렬 스토퍼(`±5 mm`) + 안착 감지 센서 인터록 + DB 슬롯 추적으로 대체 (`2안 보완`) |
+| **`ARM #3` (`Kawasaki RS080N`) 최종 체결 그리퍼 세부 형상 확정** | 앞단 반입~뚜껑 안착~반출까지의 전체 공정 연결성 먼저 확인 후 C/D/E/F 체결 방식 비교 결정 예정 | `fastening_mode = "PLACEHOLDER_HOLD"` 모듈형 어댑터로 전 공정 연결 완료 (추후 확정 시 체결 헤드만 즉시 교체) |
+
+### 5. 핵심 성과 지표 요약 (발표 · 포트폴리오용)
+- **빌드 및 자동화 테스트**: ROS 2 `colcon build --symlink-install` **3/3 패키지 성공(`1.97s`)**, 통합 단위 테스트 **`116 / 116 PASS` (`8.67s`)**, `isaacsim/` 순수 격리 테스트(`PYTHONPATH` 해제) **`21 / 21 PASS` (`3.58s`)**, OpenUSD 방사선 단위 테스트 **`7 / 7 PASS`**.
+- **아키텍처 분리 무결성**: `isaacsim/` ↔ `src/` 간 교차 import **0건** AST 자동 검증 유지 및 `origin/project`(`e64939f`)에 `isaacsim/` 단독 무결성 반영 완료.
+- **공정 완결성 & 경량화**: 연속 랜덤 드럼 반입 → `1.25 m` 근접 바코드 스캔 → 청정 `2×2` 무진동 팔레타이징(`ARM #1` + L자 가이드/안착 센서) & 핫셀 재포장(`ARM #2` 적입 → `ARM #3 Kawasaki RS080N` 뚜껑 안착·밀봉 → 남측 오버팩 자동 공급) → 무센서 지게차·순찰로봇 공존까지 스테이지 프림 예산 **`≤ 840`** 이내로 구현 완료.

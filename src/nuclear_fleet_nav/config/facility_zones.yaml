@@ -206,7 +206,8 @@ enclosures:
     lead_glass_windows: true
     pressure_pa: -40.0
     arm2_base_xyz: [10.30, 5.20, 0.35]
-    lid_magazine_xy: [10.30, 7.00]
+    arm3_base_xyz: [13.15, 6.45, 0.35]      # ARM #3 (Kawasaki RS080N) NE diagonal collision-free plinth
+    lid_magazine_xy: [13.15, 7.95]          # Placed adjacent to Kawasaki RS080N (r=1.50m)
     overpack_load_xy: [11.95, 5.20]
     decon_fail_handoff_xy: [8.85, 6.40]
     bypass_handoff_xy: [8.85, 4.00]
@@ -316,13 +317,24 @@ cells:
       B: [15.65, 14.40]
     pickup_xy: [12.80, 15.85]
   kuka_2_overpack:
-    display_name: "ARM #2 (FANUC M-900iB/700E Overpack Hot Cell)"
+    display_name: "ARM #2 (FANUC M-900iB/700E Overpack 200L Encapsulator)"
     base_xyz: [10.30, 5.20, 0.35]
     yaw_deg: 0.0
     reach_m: 2.45
-    role: "overpack_encapsulation_and_lid_seal"
+    role: "overpack_200l_drum_encapsulation"
     overpack_pallet_dock_xy: [11.95, 5.20]
-    overpack_lid_stand_xy: [10.30, 7.00]
+    overpack_lid_stand_xy: [13.15, 7.95]
+  kawasaki_3_lid_sealer:
+    display_name: "ARM #3 (Kawasaki RS080N Overpack Lid Placement & Fastening)"
+    model: "Kawasaki_RS080N"
+    base_xyz: [13.15, 6.45, 0.35]
+    yaw_deg: 180.0
+    reach_m: 2.10
+    payload_rated_kg: 80.0
+    role: "overpack_lid_pickup_seat_and_modular_fasten"
+    fastening_mode: "PLACEHOLDER_HOLD"      # Deferred tool choice (C/D/E/F plug-in ready)
+    overpack_pallet_dock_xy: [11.95, 5.20]
+    overpack_lid_stand_xy: [13.15, 7.95]
   decon_booth:
     mode: "black_box"
     booth_prim_path: "/World/Facility/Enclosures/DeconBooth"

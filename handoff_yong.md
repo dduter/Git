@@ -1,29 +1,33 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
 - **마지막 작업 PC**: 개인 PC (Ubuntu 24.04 / ROS 2 Jazzy, 로컬 GPU/Isaac Sim 미설치)
-- **마지막 갱신**: 2026-12-11 17:52 · **현재 브랜치**: `yongsoo` (`origin/project` `e64939f`에 `isaacsim/` 반영 완료 · `colcon build` 3/3 & `pytest` 113/113 PASS)
-- **주의**: `project` 브랜치는 사용자 명시 지시 시에만 반영 (`src/`·개인 문서 제외, 이번에는 사용자 지시로 `isaacsim/` 파일만 푸시)
+- **마지막 갱신**: 2026-12-11 18:20 · **현재 브랜치**: `yongsoo` (`ARM #3 Kawasaki RS080N` 통합 + 전체 문서화 완료 · `pytest` 116/116 PASS)
+- **주의**: `project` 브랜치는 사용자 명시 지시 시에만 반영 (`origin/project`는 `e64939f`에 `isaacsim/` 반영 완료 상태)
 
 ## 1. 완료 및 검증 요약
-- **`nuclear_drum_assets_v3` (`origin/project` `efc8fab`) 정식 통합 및 보정**:
-  - `AGENTS.md` 저장소 구조 원칙에 맞춰 중복 폴더(`isaacsim/nuclear_drum_assets_v3/`) 및 미사용 구형 용기 에셋(`drum_200l`, `drum_200l_damaged`, `overpack_320l`, `hic`, `concrete_container_16`, `radwaste_lineup.usda`)을 모두 제거(시설 벽체·스테인리스 텍스처는 `isaacsim/scene/usd/textures/`로 보존)하고 표준 경로 `isaacsim/scene/assets/drum_overpack_band/` 하나로 완전 일원화.
-  - 하드코딩 경로(`/home/사용자이름/...`) 제거, 에셋 폴더에 섞여 있던 오프라인 Replicator/YOLO 학습 스크립트(`replicator_drums.py`, `rep_scene.py`, `convert_to_yolo.py`, `train_yolo.py`, `README_replicator.md`) 삭제 후 순수 USD 에셋·라벨·찌그러짐 모듈만 유지.
-  - v3 USD 네이티브 `xformOp:translate`(`Vec3d`) + `xformOp:orient`(`Quatd`) 스택을 보존하도록 `facility_arm_controller.py` 및 `forklift_rig.py` 보완 (`yaw_deg=90.0°` 회전 유지로 북측 근접 카메라 정면 지향 보장).
-- **무진동 `1.36m` 팔레트 · 랜덤 반입 · 오버팩 자동공급 · 그리퍼 색상 · `2안 보완` 비전**:
-  - 반입 컨베이어 연속 랜덤 스폰(`중준위`/`저준위`/`파손` + Code128 일련번호) 및 남측 터널 `[1×1 팔레트 + 빈 320L 오버팩]` 자동 슬라이드 보충(`[11.95, -0.80] → [11.95, 5.20]`).
-  - 비전(`2안 보완`): 천장 카메라 0대, 북측 저고도(`Z=1.26m`, 거리 `1.25m`, `24mm / 20.955mm` Replicator 동일 광학계) 근접 카메라 2대(`Cam #1`, `Cam #2`) + `Load A/B` 기계식 L자 가이드·안착 센서 인터록 적용 (`Kawasaki RS080N` 체결 로봇은 그리퍼 수정 후 연동).
-  - 중앙 차폐벽 `X=23.00m`(동측 16슬롯, 핫셀 `7.60m×7.80m` 코너 결손 완전 마감, 제염부스 `black_box`), `Forklift B` 무센서 자율 전용(Teleop 제거), `Nova Carter` MCR 비상 원격점검 단독 유지.
+- **v3 드럼 에셋 단일화 및 정리**: 표준 경로 `isaacsim/scene/assets/drum_overpack_band/`(200L 중·저준위 Code128 바코드·10자리 일련번호 `label_tex.py` + `drum_dent.py` 파손 + 320L `"재검출 필요"` 스티커)로 통합하고, 미사용 구형 용기(`drum_200l*`, `overpack_320l`, `hic`, `concrete_container_16`, `radwaste_lineup.usda`) 및 오프라인 YOLO 학습 스크립트를 모두 제거(`Quatd` `90°` 회전 스택 보존 적용).
+- **오버팩 뚜껑 로봇 `ARM #3` (`Kawasaki RS080N`, `isaacsim/kawasaki_rs080n`) 구축**:
+  - 핫셀 북동 대각(`[13.15, 6.45, 0.35]`, `yaw=180°`) + 옆 뚜껑 매거진(`[13.15, 7.95]`, 거리 `1.50m`) 배치, 공식 USD 기본 소형 `OnRobot RG2` 비활성화 및 모듈형 뚜껑 핸들링 어댑터 장착.
+  - `ARM #2`(200L 적입·서측 퇴피) ↔ `ARM #3` 교대 안전 인터록(`ISO10218_ARM2/ARM3_HOTCELL_ZONE_INTERLOCK`) → 뚜껑 픽업·정밀 수직 안착(`lid: none→on`) → 모듈형 체결 단계(`fastening_mode="PLACEHOLDER_HOLD"`, 추후 C/D/E/F 체결 헤드 교체 가능) → 북동 홈 복귀 → 핫셀 반출 에어락 개방 및 남측 `[1×1 팔레트 + 빈 320L 오버팩]` 자동 보충 전 구간 연결 완료.
+- **시설·비전·로봇 고도화 유지**: 중앙벽 `X=23.00m`(동측 16슬롯, 핫셀 `7.60×7.80m` 코너 마감, 블랙박스 제염), `2안 보완` 저고도 카메라 2대(`1.25m`, `24mm/20.955mm`) + `Load A/B` L자 가이드·안착 센서, `1.36m` 무진동 팔레트, `Forklift B` 무센서 자율 전용, `Nova Carter` MCR 비상 원격점검 단독 유지.
+- **검증 수치**: `colcon build` **3/3 성공**, 통합 `pytest` **116/116 PASS**, `isaacsim/` 순수 격리 `pytest` **21/21 PASS**, OpenUSD 방사선 테스트 **7/7 PASS**.
 
-## 2. 다음 PC별 할 일 (GPU PC 실주행 확인)
-1. **고속 디버그 단독 실행**:
+## 2. 다음 PC별 할 일 (GPU PC 실주행 확인 및 후속 결정)
+1. **고속 디버그 전체 흐름 실행 (`ARM #1` + `ARM #2 → ARM #3` + `Forklift B`)**:
    ```bash
    env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
      ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py --no-ros2 --fast-dev --demo-arms --demo-forklift
    ```
-2. **전체 씬 + ROS 2 통합 실행 (`ROS_DOMAIN_ID=129`)**:
+2. **`ARM #3` (`Kawasaki RS080N`) 단독 동작 확인**:
+   ```bash
+   env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
+     ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py --no-ros2 --fast-dev --only arm3 --demo-arms
+   ```
+3. **전체 씬 + ROS 2 통합 실행 (`ROS_DOMAIN_ID=129`)**:
    - 터미널 1: `sim_runner.py --enable-ros2 --demo-arms --demo-forklift`
    - 터미널 2: `ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_sim_time:=true use_mock_nav:=false`
    - 터미널 3: `ros2 launch nuclear_manager manager.launch.py use_sim_time:=true dashboard_port:=8090`
+4. **후속 검토**: GPU PC에서 앞단~뚜껑 안착~반출 흐름 확인 후 `ARM #3` 체결 그리퍼 방안(C/D/E/F) 확정 및 필요 시 `nuclear_manager` 대시보드에 `/arm_1~3/state`·원격제어 UI 연동.
 
 ## 3. 환경 주의사항
 - Isaac Sim 실행 시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH` 필수 (`isaacsim/__init__.py` 생성 금지).
