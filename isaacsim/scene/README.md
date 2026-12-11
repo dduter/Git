@@ -18,6 +18,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `assets/overpack_320l/Overpack320L_Lid.usda` | Ø728 레버링 뚜껑 (별도 강체) | 6.5 kg | convex hull |
 | `assets/hic/HIC_750L.usda` | 본체 Ø1000, 플랜지 Ø1104, 러그 포함 H 1344 mm, 내부 약 750 L. 주철 도장 본체, 스테인리스 선반가공 뚜껑, M30×24 / M16×8 볼트, 인양 러그, 경고 라벨 | 1400 kg | convex hull ×2 |
 | `assets/concrete_container_16/ConcreteContainer16.usda` | 2.73 × 2.73 × 1.14 m, 벽 0.12 m, 내부 2.49 × 2.49 × 0.94 m, 포크리프트 포켓, 코너 캐스팅, 모따기 | 4937 kg (2.06 m³ × 2400) | 박스 14개 |
+| `assets/drum_overpack_band/assets_drums_packs.usd`, `overpack_320L.usd` | 팀원 제작 200L 밴드 드럼(밴드 V 단면 Ø615, 러그, 보강 링 3개, 중준위/저준위 라벨 variant, 런타임 찌그러짐)과 속이 빈 320L 오버팩 + 별도 덮개. 텍스처 · 생성 · 배치 스크립트와 README 동봉. `overpack_320L.usd`는 `assets_drums_packs.usd`를 상대 경로로 참조 | 드럼 기본 240 kg (배치 시 100–380 kg 랜덤) | 볼록 조각(convex piece) 6개 (몸체, 밴드 V 단면 윗부분, 바닥, 보강 링 ×3) |
 | `usd/radwaste_lineup.usda` | 위 용기들을 참조 시트처럼 일렬 배치. 오버팩 안에 드럼 1, 뚜껑은 기대어 세움, 콘크리트 용기에 드럼 4×4. 드럼은 instanceable. 물리 씬, 바닥, Dome/Distant 조명, `Camera_Hero` | | |
 
 ### 손상 드럼 (`assets/drum_200l_damaged/`, 바이너리 `.usd`, 원본 형상과 같은 단면을 6 mm 간격으로 재샘플링한 12만 삼각형)

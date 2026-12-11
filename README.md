@@ -25,6 +25,7 @@ USD끼리는 상대 경로로 참조하므로 `assets/`와 `usd/`의 상대 위�
 | 경로 | 내용 | 문서 |
 | --- | --- | --- |
 | `isaacsim/scene` | 200L 드럼, 손상 드럼 4종, 320L 오버팩, HIC, 16-pack 콘크리트 용기와 배치 씬 2개. 생성 도구 포함 | [README](isaacsim/scene/README.md) |
+| `isaacsim/fanuc_m900ib700e` | FANUC M-900iB/700E 로봇팔 + 방사상 4갈고리 그리퍼(200L 드럼용). 로봇 · 그리퍼 USD, 그리퍼 생성기, CPU 기구학, Isaac Sim 시험 코드(G1~G13) | [README](isaacsim/fanuc_m900ib700e/README.md) |
 
 ## 원본에서 가져오지 않은 것
 
