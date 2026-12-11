@@ -1,7 +1,7 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
 - **마지막 작업 PC**: 개인 PC (Ubuntu 24.04 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-11 13:25 · **브랜치**: `yongsoo` & `project` 동시 반영 완료
+- **마지막 갱신**: 2026-12-11 13:38 · **브랜치**: `yongsoo` & `project` 동시 반영 완료
 - **담당 범위**: 시설 씬(`isaacsim/scene/facility/`) + 순찰로봇(`isaacsim/nova_carter/` · `src/nuclear_fleet_nav`) + 관제 대시보드(`src/nuclear_manager`)
 
 ## 1. 완료 및 검증 요약 (100% PASS)

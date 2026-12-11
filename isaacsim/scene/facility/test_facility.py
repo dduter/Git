@@ -279,11 +279,19 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     assert "/World/Facility/Equipment/DeconSupplySystem/WallBulkheadFlange" in stage.prims
     assert "/World/Facility/Equipment/DeconSupplySystem/UR10_SprayArm/FlexibleNozzleHose_Seg_0" in stage.prims
     assert "/World/Facility/Equipment/DeconSupplySystem/UR10_SprayArm/NozzleTip" in stage.prims
-    # Verify seamless 90-deg L-corners & gripperless Decon roller turntable + pop-up diverter
+    # Verify seamless 90-deg L-corners, open-ended hollow 1st-branch tunnel, & gripperless Decon roller turntable
+    assert "/World/Facility/Conveyors/Bypass_South_ShieldSideW" in stage.prims
+    assert "/World/Facility/Conveyors/Bypass_South_ShieldSideE" in stage.prims
+    assert "/World/Facility/Conveyors/Bypass_South_PortalHeader" in stage.prims
+    assert "/World/Facility/Conveyors/Bypass_Corner_L_ShieldOuterW" in stage.prims
+    assert "/World/Facility/Conveyors/Bypass_Corner_L_ShieldOuterS" in stage.prims
     assert "/World/Facility/Conveyors/Bypass_Corner_L_ShieldHood" in stage.prims
+    assert "/World/Facility/Conveyors/Bypass_HotCellInfeed_Bed" in stage.prims
+    assert "/World/Facility/Conveyors/Bypass_HotCellInfeed_ShieldHood" not in stage.prims
     assert "/World/Facility/Conveyors/Decon_RollerTurntable/TurntableDeck" in stage.prims
     assert "/World/Facility/Conveyors/Decon_PopupDiverter_Bed" in stage.prims
     assert "/World/Facility/Conveyors/OverpackCorner_Deck" in stage.prims
+    assert len(stage.prims) <= 710, f"Keep scene prim budget lean for 70+ FPS (got {len(stage.prims)})"
     assert "/World/Facility/WallDetails/HotCell_North_LeadGlass_Bezel_Header" in stage.prims
     assert "/World/Facility/WallDetails/HotCell_HEPA" in stage.prims
     assert "/World/Facility/Doors/CleanAutoDoor/FrameHeader" in stage.prims
