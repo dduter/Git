@@ -104,7 +104,9 @@ def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots
 
     # All unused legacy drum/container assets and duplicate folders must stay removed
     # in favor of canonical `isaacsim/scene/assets/drum_overpack_band` (`AGENTS.md` layout rule)
-    for unused_dir in ("drum_200l", "drum_200l_damaged", "overpack_320l", "hic", "concrete_container_16"):
+    # `drum_200l` is back on purpose: `scene/drum_decon` paints contamination on its side/top GeomSubset UVs
+    # (decontamination simulation only; the facility keeps using `drum_overpack_band`).
+    for unused_dir in ("drum_200l_damaged", "overpack_320l", "hic", "concrete_container_16"):
         assert not (SCENE_DIR / "assets" / unused_dir).exists(), f"Unused asset folder must stay deleted: {unused_dir}"
     assert not (SCENE_DIR / "usd" / "drum_damage_lineup.usda").exists()
     assert not (SCENE_DIR / "usd" / "radwaste_lineup.usda").exists()

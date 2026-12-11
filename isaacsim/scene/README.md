@@ -1,6 +1,6 @@
 # scene
 
-Isaac Sim용 방사성폐기물 처리 시설 공용 에셋 및 방사선 필드 데모 디렉토리입니다. (시설 전체 36m × 20m 레이아웃과 실행기는 [facility/README.md](facility/README.md) 참조)
+Isaac Sim용 방사성폐기물 처리 시설 공용 에셋, 방사선 필드 데모, 드럼 표면 오염 · 세척(제염) 시뮬레이션 디렉토리입니다. (시설 전체 36m × 20m 레이아웃과 실행기는 [facility/README.md](facility/README.md) 참조)
 
 모든 에셋 공통: m 단위, Z-up, 원점은 바닥 중심. UsdPreviewSurface PBR 재질, 강체(RigidBody), 충돌체, 물리 재질(마찰/반발)이 포함되어 있습니다.
 
@@ -19,6 +19,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `assets/overpack_320l_flange/Overpack320L_FlangeLid.usda` | 뚜껑(별도 강체). 플랜지 Ø800×8 mm, Ø17.5 관통 구멍 8개, O링 홈(EPDM), 센터링 스피곳 Ø686, 인양 핀틀 Ø70 | 23.2 kg | 볼록 조각 + 구멍마다 10각 안내면 |
 | `assets/overpack_320l_flange/M16_Bolt.usda` | 회색 M16 육각볼트(머리 24 mm × 10, 나사부 25 mm, 선단 파일럿 4 mm). NVIDIA Factory M16 볼트 참조. 머리가 위로 가도록 뒤집어(rotateX 180) 사용 | 0.5 kg (시뮬레이션용) | 나사 SDF(암나사 전용) + 머리 · 축 · 파일럿 볼록체 |
 | `assets/overpack_320l_flange/Overpack320L_FlangeReady.usda`, `…Closed.usda` | 본체 + 뚜껑 + 볼트 8개. `Ready`는 조이기 전(볼트가 뚜껑 구멍에 서 있음), `Closed`는 체결된 상태. 충돌 그룹 포함. `flange_closure.json`에 볼트 좌표, 높이, 피치, 회전수 | | |
+| `assets/drum_200l/Drum200L_Radioactive.usda` | 제염 시뮬레이션용 200L 드럼(Ø567 몸통, 링 Ø600, H 884 mm). 옆면 · 윗면 · 바닥 · 안쪽이 GeomSubset과 UV · PBR 텍스처로 나뉘어 `drum_decon/`이 오염을 표면에 칠함. 시설 씬에는 쓰지 않음 | 20 kg (빈 드럼, 제염 씬에서 250 kg으로 덮어씀) | convex hull |
+| `usd/drum_decon_h2515_ceiling.usda` | 드럼 세척 스테이션 씬(배수조 · 그레이팅, 두 벽 + 천장 부스, 천장에 매달린 Doosan H2515, 랜스 노즐, 물 입자계). `drum_decon/nozzle_scene.py`가 실행할 때마다 다시 쓰는 파일이라 직접 고치지 않음. 드럼은 실행 중 세션 레이어에 올라가므로 이 파일에는 없음 | — | 배수조 · 벽 · 천장 |
 | `usd/textures/` | 시설 벽체(`concrete_*`), 중량 차폐벽(`casting_*`), 에폭시 바닥(`floor_*`), 브러시드 스테인리스(`stainless_brushed_*`) 공용 PBR 텍스처 | — | — |
 
 ## 에셋 재생성 및 미리보기 렌더
@@ -55,8 +57,23 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - 뚜껑은 따로 `Lid` 그룹이라 암나사 윗면에 계속 얹힙니다. 이걸 빼면 8개 동시 체결 후 1개가 풀리지 않았습니다.
 - 볼트 질량 0.5 kg은 실제의 10배입니다. 0.05 kg에서는 240 Hz, 솔버 32회 조건에서 2~5 kN 인발에 뚜껑이 빠졌습니다.
 
+## 드럼 표면 오염 · 세척 (제염)
+200L 드럼의 옆면 · 윗면 UV 맵에 오염을 두고, 로봇이 든 노즐의 분사가 닿는 만큼 지웁니다. 오염 맵이 방사선원이 되어 고정 감시 계측기가 선량률을 잽니다. 모델, 실행 옵션, 측정값은 [drum_decon/README.md](drum_decon/README.md), 로봇 셀(Doosan H2515 천장 부스 · 받침대)은 [../doosan_h2515/README.md](../doosan_h2515/README.md)에 있습니다. 시설 씬에는 아직 연결하지 않았습니다.
+
+| 경로 | 내용 |
+|---|---|
+| `drum_decon/` | 오염 모델(`contamination_*.py`, `surface_atlas.py`), 분사 커버리지(`spray_coverage.py`), 세척 스테이션 씬과 물(`nozzle_scene.py`, `nozzle_controller.py`), 세척 경로 플래너(`wash_trajectory.py`, `lula_robot.py`), 실행 루프(`sim_runner.py`), `config/nozzle_spray.yaml`, `tests/` |
+| `assets/drum_200l/` | 오염을 칠하는 드럼 에셋 |
+| `usd/drum_decon_h2515_*.usda` | 실행할 때 다시 쓰이는 세척 스테이션 씬 |
+| `artifacts/drum_decon/` | 보고서, 이미지, 오염 맵, 계획 캐시 (Git 제외) |
+
+```bash
+bash ../doosan_h2515/sim/drum_decon.sh --headless --validate --preview   # Isaac Sim, 이 디렉토리에서 실행
+python3 -m pytest -q drum_decon/tests                                    # numpy, pytest
+```
+
 ## 방사선 필드 데모
-드럼을 점 선원으로 보고 주변의 상대 세기를 계산해 Isaac Sim 화면에 점으로 표시합니다. 값은 상대 세기이며 보정된 선량률이 아닙니다. 조작법과 옵션은 [RADIATION_DEMO.md](RADIATION_DEMO.md)에 있습니다.
+드럼을 점 선원으로 보고 주변의 상대 세기를 계산해 Isaac Sim 화면에 점으로 표시합니다. 필드 값은 상대 세기이며 보정된 선량률이 아닙니다. 필드에 가우시안 요동을 얹을 수 있고(`FieldNoise`), GM 계수관 서베이미터 모델(`GeigerCounter`)이 프로브 위치의 값을 실제 계측기처럼(푸아송 계수, 불감시간, 레이트미터 지연, 교정 오차, 경보) 읽습니다. 조작법과 옵션은 [RADIATION_DEMO.md](RADIATION_DEMO.md)에 있습니다.
 
 ```bash
 bash launch/radiation.sh                  # Isaac Sim이 설치된 PC에서 실행
@@ -66,10 +83,11 @@ bash launch/radiation.sh                  # Isaac Sim이 설치된 PC에서 실�
 |---|---|
 | `launch/radiation.sh` | Isaac Sim Python으로 데모를 실행. 설치 경로는 `config/isaac.env` (기본 `$HOME/isaacsim`) |
 | `scripts/radiation_demo.py` | 드럼 한 개를 새 씬에 올리고 필드를 PointInstancer 또는 DebugDraw로 표시. 드럼을 옮기면 필드가 따라감 |
-| `config/radiation.yaml` | 선원 에셋(`assets/drum_overpack_band/assets_drums_packs.usd`), 선원 위치(`center_local`, 드럼 높이의 절반인 0.442 m), 1 m 기준 세기, 표시 반경·간격·색 범위 |
-| `runtime/radiation_field.py` | `evaluate`(여러 선원의 세기 합산, 거리 제곱 반비례), `color_bins`(로그 색 구간), `sample_grid`(선원 주변 구형 격자) |
-| `runtime/radiation_sources.py` | `source_center`: 드럼 mesh의 월드 변환을 읽어 선원 중심을 구함 |
-| `tests/test_radiation_*.py` | 위 두 모듈의 단위 테스트 |
+| `config/radiation.yaml` | 선원 에셋(`assets/drum_overpack_band/assets_drums_packs.usd`), 선원 위치(`center_local`, 드럼 높이의 절반인 0.442 m), 1 m 기준 세기, 표시 반경·간격·색 범위, 필드 노이즈(`noise:`), 계측기 상수(`sensor:`) |
+| `runtime/radiation_field.py` | `evaluate`(여러 선원의 세기 합산, 거리 제곱 반비례), `color_bins`(로그 색 구간), `sample_grid`(선원 주변 구형 격자), `FieldNoise`(선원별 시간 상관 요동 + 샘플별 산포) |
+| `runtime/radiation_sources.py` | `source_center`: 드럼 mesh의 월드 변환을 읽어 선원 중심을 구함. `prim_position`, `SurveyMeterPrim`(계측기 프로브 프림, 측정값 속성, 경보 램프) |
+| `runtime/radiation_sensor.py` | `GeigerCounter`, `DetectorConfig`, `Reading`: GM 계수관 서베이미터 모델. NumPy만 사용하며 `drum_decon/`의 감시 계측기도 이 모델을 씀 |
+| `tests/test_radiation_*.py` | 위 세 모듈의 단위 테스트 (`test_radiation_sensor.py`는 NumPy만 필요) |
 
 ```bash
 python -m unittest discover -s tests      # numpy, usd-core 필요. 이 디렉토리에서 실행

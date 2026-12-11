@@ -54,8 +54,10 @@
   - `isaacsim/scene/assets/overpack_320l_flange/` ← `scene/tools/build_flange_bolt_overpack.py`
   - `isaacsim/doosan_p3020/assets/p3020_bolt_runner_description/` ← `bolt_runner/build_p3020_bolt_runner.py`
   - `isaacsim/doosan_p3020/usd/p3020_bolt_runner/` ← `bolt_runner/import_p3020_bolt_runner.py`
+  - `isaacsim/doosan_h2515/usd/h2515/` ← `drum_wash/import_h2515.py`
+  - `isaacsim/scene/usd/drum_decon_h2515_*.usda` ← `scene/drum_decon/nozzle_scene.py` (세척을 실행할 때마다 다시 씀)
   - `src/nuclear_fleet_nav/maps/` ← `generate_facility_map`
-- **받아 온 에셋은 수정하지 않습니다.** `usd/m900ib700e/`(Isaac Sim 공식 에셋 사본), `doosan_p3020/assets/doosan_robot2/`(Doosan 공식 설명 파일 사본)는 `LICENSE`와 함께 그대로 둡니다. 배치나 물리 값은 이를 참조하는 쪽에서 덮어씁니다.
+- **받아 온 에셋은 수정하지 않습니다.** `usd/m900ib700e/`(Isaac Sim 공식 에셋 사본), `doosan_p3020/assets/doosan_robot2/` · `doosan_h2515/assets/doosan_robot2/`(Doosan 공식 설명 파일 사본)는 `LICENSE`와 함께 그대로 둡니다. 배치나 물리 값은 이를 참조하는 쪽에서 덮어씁니다.
 
 ## 커밋하지 않는 것
 
@@ -85,6 +87,7 @@ python3 -m pytest -q isaacsim/scene/facility/test_facility.py
 python3 -m pytest -q isaacsim/fanuc_m900ib700e/gripper/tests isaacsim/fanuc_m900ib700e/motion/tests
 python3 -m pytest -q src/nuclear_fleet_nav/test
 python3 -m pytest -q isaacsim/doosan_p3020/bolt_runner/tests isaacsim/scene/flange_closure/tests
+python3 -m pytest -q isaacsim/scene/drum_decon/tests isaacsim/doosan_h2515/drum_wash/tests
 (cd isaacsim/scene && python3 -m unittest discover -s tests)
 ```
 

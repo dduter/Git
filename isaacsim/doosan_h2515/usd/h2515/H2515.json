@@ -1,0 +1,167 @@
+{
+ "usd": "doosan_h2515/usd/h2515/H2515.usd",
+ "default_prim": "/h2515",
+ "articulation_roots": [
+  "/h2515/root_joint"
+ ],
+ "links": [
+  "base_link",
+  "link_1",
+  "link_2",
+  "link_3",
+  "link_4",
+  "link_5",
+  "link_6"
+ ],
+ "mass_kg": 75.61,
+ "joints": {
+  "joint_1": {
+   "path": "/h2515/joints/joint_1",
+   "axis": "Z",
+   "limits_deg": [
+    -360.0,
+    360.0
+   ],
+   "max_velocity_deg_s": 100.0,
+   "max_torque": 372.0
+  },
+  "joint_2": {
+   "path": "/h2515/joints/joint_2",
+   "axis": "Z",
+   "limits_deg": [
+    -125.0,
+    125.0
+   ],
+   "max_velocity_deg_s": 80.0,
+   "max_torque": 372.0
+  },
+  "joint_3": {
+   "path": "/h2515/joints/joint_3",
+   "axis": "Z",
+   "limits_deg": [
+    -160.0,
+    160.0
+   ],
+   "max_velocity_deg_s": 100.0,
+   "max_torque": 372.0
+  },
+  "joint_4": {
+   "path": "/h2515/joints/joint_4",
+   "axis": "Z",
+   "limits_deg": [
+    -360.0,
+    360.0
+   ],
+   "max_velocity_deg_s": 180.0,
+   "max_torque": 163.0
+  },
+  "joint_5": {
+   "path": "/h2515/joints/joint_5",
+   "axis": "Z",
+   "limits_deg": [
+    -360.0,
+    360.0
+   ],
+   "max_velocity_deg_s": 180.0,
+   "max_torque": 96.0
+  },
+  "joint_6": {
+   "path": "/h2515/joints/joint_6",
+   "axis": "Z",
+   "limits_deg": [
+    -360.0,
+    360.0
+   ],
+   "max_velocity_deg_s": 225.0,
+   "max_torque": 50.0
+  }
+ },
+ "link_extents_m": {
+  "base_link": [
+   [
+    -0.124,
+    -0.124,
+    0.0
+   ],
+   [
+    0.124,
+    0.124,
+    0.222
+   ]
+  ],
+  "link_1": [
+   [
+    -0.107,
+    -0.105,
+    -0.121
+   ],
+   [
+    0.107,
+    0.128,
+    0.143
+   ]
+  ],
+  "link_2": [
+   [
+    -0.106,
+    -0.107,
+    0.12
+   ],
+   [
+    0.84,
+    0.107,
+    0.404
+   ]
+  ],
+  "link_3": [
+   [
+    -0.077,
+    -0.082,
+    -0.069
+   ],
+   [
+    0.077,
+    0.111,
+    0.128
+   ]
+  ],
+  "link_4": [
+   [
+    -0.072,
+    -0.066,
+    -0.536
+   ],
+   [
+    0.072,
+    0.309,
+    0.069
+   ]
+  ],
+  "link_5": [
+   [
+    -0.066,
+    -0.066,
+    -0.053
+   ],
+   [
+    0.066,
+    0.116,
+    0.114
+   ]
+  ],
+  "link_6": [
+   [
+    -0.046,
+    -0.046,
+    -0.06
+   ],
+   [
+    0.046,
+    0.046,
+    0.0
+   ]
+  ]
+ },
+ "meters_per_unit": 1.0,
+ "up": "Z"
+}
