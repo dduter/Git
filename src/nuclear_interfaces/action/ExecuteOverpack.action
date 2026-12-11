@@ -1,0 +1,14 @@
+# Goal: KUKA #2 Overpack encapsulation only (200L drum -> 320L hollow overpack on pallet)
+string drum_id
+geometry_msgs/Pose drum_pose_world
+geometry_msgs/Pose overpack_pose_world
+---
+# Result
+bool success
+string error_code          # "OK", "GRASP_FAIL", "INSERT_COLLISION", "HANDOFF_INTERLOCK", "SAFETY_STOP"
+float32 post_shield_dose_msvh
+float32 elapsed_sec
+---
+# Feedback
+string current_phase       # "APPROACH_DRUM", "LIFT_DRUM", "ALIGN_OVERPACK", "INSERT_VERTICAL", "RELEASE"
+float32 progress_ratio

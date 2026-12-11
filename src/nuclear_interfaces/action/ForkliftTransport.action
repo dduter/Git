@@ -1,0 +1,20 @@
+# Goal: Forklift B autonomous pallet pickup, shielded gate transit, and bay drop-off
+string[] drum_ids           # 4 drums (2x2 Clean batch) or 1 drum (immediate Quarantine overpack)
+string lane                 # "CLEAN" or "QUARANTINE"
+string target_zone          # "A", "B", "C", "Q1", "Q2"
+int32 target_slot_index
+geometry_msgs/Pose pickup_dock_pose
+geometry_msgs/Pose dropoff_slot_pose
+float32 payload_mass_kg     # ~745kg for 4-drum Clean pallet, ~240kg for 320L overpack -> 0.5 m/s limit
+bool strap_lock_required    # True: engage virtual FixedJoint strap lock during transit
+---
+# Result
+bool success
+string error_code           # "OK", "PATH_BLOCKED", "GATE_LOCK_TIMEOUT", "DOCK_FAIL", "SAFETY_STOP"
+bool used_detour_aisle
+float32 elapsed_sec
+---
+# Feedback
+string current_phase        # "APPROACH_DOCK", "STRAP_LOCK", "LIFT_PALLET", "WAIT_GATE", "TRANSIT", "DETOUR", "DROP_PALLET", "RETURN"
+float32 distance_remaining_m
+float32 current_speed_mps

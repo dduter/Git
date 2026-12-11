@@ -1,16 +1,23 @@
-# ROS 2 빌드 결과
+# ROS 2 빌드 및 런타임 로그
 build/
 install/
 log/
+logs/
 
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 .venv/
 
 # 실행 산출물 (디렉토리는 유지)
 isaacsim/*/artifacts/*
 !isaacsim/*/artifacts/.gitkeep
+
+# 다운로드 가능한 대용량 NVIDIA 공식 에셋 캐시 및 런타임 익스포트 USD
+isaacsim/scene/assets/*/nvidia_*/
+isaacsim/scene/assets/nvidia_*/
+isaacsim/scene/facility/*.usd
 
 # Omniverse collect 결과
 Collected_*/
