@@ -51,8 +51,11 @@
   - `isaacsim/fanuc_m900ib700e/assets/radial_gripper/` ← `gripper/radial_gripper.py`
   - `isaacsim/fanuc_m900ib700e/assets/kinematics/` ← `motion/extract_chain.py`
   - `isaacsim/scene/assets/drum_overpack_band/` ← 같은 폴더의 `make_drum_assets.py` (유일한 표준 드럼·오버팩 에셋 세트)
+  - `isaacsim/scene/assets/overpack_320l_flange/` ← `scene/tools/build_flange_bolt_overpack.py`
+  - `isaacsim/doosan_p3020/assets/p3020_bolt_runner_description/` ← `bolt_runner/build_p3020_bolt_runner.py`
+  - `isaacsim/doosan_p3020/usd/p3020_bolt_runner/` ← `bolt_runner/import_p3020_bolt_runner.py`
   - `src/nuclear_fleet_nav/maps/` ← `generate_facility_map`
-- **받아 온 에셋은 수정하지 않습니다.** `usd/m900ib700e/`(Isaac Sim 공식 에셋 사본)는 `LICENSE`와 함께 그대로 둡니다. 배치나 물리 값은 이를 참조하는 쪽에서 덮어씁니다.
+- **받아 온 에셋은 수정하지 않습니다.** `usd/m900ib700e/`(Isaac Sim 공식 에셋 사본), `doosan_p3020/assets/doosan_robot2/`(Doosan 공식 설명 파일 사본)는 `LICENSE`와 함께 그대로 둡니다. 배치나 물리 값은 이를 참조하는 쪽에서 덮어씁니다.
 
 ## 커밋하지 않는 것
 
@@ -81,6 +84,7 @@ Isaac Sim 없이 돌릴 수 있는 테스트입니다. 저장소 루트에서 �
 python3 -m pytest -q isaacsim/scene/facility/test_facility.py
 python3 -m pytest -q isaacsim/fanuc_m900ib700e/gripper/tests isaacsim/fanuc_m900ib700e/motion/tests
 python3 -m pytest -q src/nuclear_fleet_nav/test
+python3 -m pytest -q isaacsim/doosan_p3020/bolt_runner/tests isaacsim/scene/flange_closure/tests
 (cd isaacsim/scene && python3 -m unittest discover -s tests)
 ```
 

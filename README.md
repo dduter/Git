@@ -17,7 +17,8 @@ rokey_isaacsim_project/
 │   ├── nova_carter/          순찰 로봇 (MCR 비상 원격 점검 오버라이드 지원)
 │   ├── forklift_b/           자율 무인 지게차 (무센서 AGV 경로 + 무진동 1.36 m 슬랫형 팔레트)
 │   ├── fanuc_m900ib700e/     양팔 로봇팔(ARM #1·#2) + 200L 드럼 방사상 4갈고리 그리퍼
-│   └── kawasaki_rs080n/      오버팩 뚜껑 로봇팔(ARM #3) — 뚜껑 픽업·안착·모듈형 체결
+│   ├── kawasaki_rs080n/      오버팩 뚜껑 로봇팔(ARM #3) — 뚜껑 픽업·안착·모듈형 체결
+│   └── doosan_p3020/         볼트 러너 로봇팔 — 플랜지 볼트 체결형 320L 오버팩의 M16 볼트 체결 (시설 씬 미연결)
 └── src/                      ROS 2 패키지 (colcon 워크스페이스의 src)
     ├── nuclear_interfaces/   공용 msg · srv · action
     ├── nuclear_fleet_nav/    Nova Carter Nav2 순찰 및 MCR 비상 원격제어
@@ -27,11 +28,13 @@ rokey_isaacsim_project/
 | 경로 | 내용 | 문서 |
 | --- | --- | --- |
 | `isaacsim/scene` | v3 200L 밴드 드럼(중준위·저준위 Code128 바코드·10자리 일련번호·런타임 파손), 320L 차폐 오버팩(`"재검출 필요"` 스티커 + 분리형 덮개), 팔레트·시설 공용 PBR 텍스처, USD 미리보기 렌더러, 방사선 필드 표시 데모 | [README](isaacsim/scene/README.md) |
+| `isaacsim/scene/assets/overpack_320l_flange`, `isaacsim/scene/flange_closure` | 플랜지 볼트 체결형 320L 오버팩(본체 + 뚜껑 + M16 볼트 8개, SDF 나사산)과 그 충돌 그룹 · NVIDIA 에셋 캐시 스크립트. 시설 씬에는 아직 쓰이지 않음 | [README](isaacsim/scene/README.md) |
 | `isaacsim/scene/facility` | 36 m × 20 m 차폐 시설 씬 빌더와 실행기(`sim_runner.py`, `--fast-dev` 지원). 블랙박스 제염부스, 확장 오버팩 핫셀, `2안 보완` 저고도 근접 카메라 2대 + 팔레트 L자 가이드/안착 센서, 랜덤 드럼 반입 + 남측 오버팩 자동 공급, 16슬롯 저장고 | [README](isaacsim/scene/facility/README.md) |
 | `isaacsim/nova_carter` | Isaac Sim 내장 Nova Carter를 시설 씬에 올릴 때 쓰는 설정 모듈. 미사용 센서 끄기(2D LiDAR 단독 유지), `/nova_carter` ROS 2 네임스페이스, On-Demand 스냅샷 카메라 | [README](isaacsim/nova_carter/README.md) |
 | `isaacsim/forklift_b` | ABB Flexley F702 무인 지게차 무센서 자율 주행 · 안전 감독기, 무진동 1.36 m 슬랫형 물리 팔레트, 3단계 바퀴 제염 인터록 (수동 원격제어 제외) | [README](isaacsim/forklift_b/README.md) |
 | `isaacsim/fanuc_m900ib700e` | FANUC M-900iB/700E 로봇 USD, FANUC 옐로우/블랙 동기화 방사상 4갈고리 그리퍼, 고공 무충돌 기구학 플래너(`ARM #1`, `ARM #2`), Isaac Sim 시험 스크립트 | [README](isaacsim/fanuc_m900ib700e/README.md) |
 | `isaacsim/kawasaki_rs080n` | Kawasaki RS080N(`ARM #3`, 80 kg · 2.10 m) 6축 기구학, `ARM #2↔#3` 교대 구역 인터록, 320L 오버팩 뚜껑 픽업 · 정밀 안착 · 모듈형 체결 제어기 | [README](isaacsim/kawasaki_rs080n/README.md) |
+| `isaacsim/doosan_p3020` | Doosan P3020 + 임팩트 볼트 러너 + 손목 RealSense D455. URDF · xacro 설명 패키지, 로봇 USD, 볼트 8개 체결 · 인발 · 풀기 검증과 손목 카메라 검증 | [README](isaacsim/doosan_p3020/README.md) |
 | `src/nuclear_interfaces` | 프로젝트 공용 인터페이스. msg 5개, srv 2개, action 4개 (`ament_cmake`) | 없음 |
 | `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰 노드, 시설 정적 맵, 방사선 안전 대피 및 MCR 비상 원격제어 오버라이드 (`ament_python`) | 없음 |
 | `src/nuclear_manager` | NSSC/KORAD 규정 검증기, 지게차·순찰 오케스트레이터, 실시간 관제 대시보드 (`ament_python`) | 없음 |
@@ -108,7 +111,7 @@ ROS 2 패키지 표준 구조를 따릅니다. 저장소 루트가 colcon 워크
 | --- | --- |
 | ROS 2 빌드 결과와 로그 | `build/`, `install/`, `log/`, `logs/` |
 | 실행 산출물 | `isaacsim/*/artifacts/` 안의 파일 (`.gitkeep` 제외) |
-| NVIDIA 공식 에셋 캐시 | `isaacsim/scene/assets/*/nvidia_*/`. `scene/facility/cache_facility_assets.py`로 다시 받습니다 |
+| NVIDIA 공식 에셋 캐시 | `isaacsim/scene/assets/*/nvidia_*/`. `scene/facility/cache_facility_assets.py`(시설), `scene/flange_closure/cache_assets.py`(Factory M16 볼트 · 너트, RealSense D455)로 다시 받습니다 |
 | 시설 씬을 내보낸 USD | `isaacsim/scene/facility/*.usd` |
 | 파이썬 캐시, 가상환경 | `__pycache__/`, `.pytest_cache/`, `.venv/` |
 
@@ -136,5 +139,8 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_sim_ti
 | `scene/assets/drum_overpack_band` | 팀원이 제원서를 바탕으로 만든 에셋. 폴더 안 README 참고 |
 | FANUC 로봇 USD | Isaac Sim 6.0 공식 에셋 사본 (CC BY 4.0, `usd/m900ib700e/LICENSE`) |
 | 시설 씬의 NVIDIA 에셋 | [NVIDIA_FACILITY_ASSETS.md](isaacsim/scene/facility/NVIDIA_FACILITY_ASSETS.md) |
+| `isaacsim/scene/assets/overpack_320l_flange`, `scene/flange_closure`, `isaacsim/doosan_p3020` | `wonjun` 브랜치의 `isaac_sim/` |
+| Doosan P3020 URDF · mesh | [doosan-robot2](https://github.com/DoosanRobotics/doosan-robot2) `dsr_description2` 사본 (Apache-2.0, `isaacsim/doosan_p3020/assets/doosan_robot2/LICENSE`) |
+| Factory M16 볼트 · 너트, RealSense D455 | NVIDIA Isaac Sim 5.1 공식 에셋 (캐시, Git 제외) |
 
 원본 브랜치에 있던 ROBOTIS K1 + HX5, Doosan M0609, 수업 예제, 실행 기록은 이 프로젝트에서 쓰지 않아 가져오지 않았습니다.

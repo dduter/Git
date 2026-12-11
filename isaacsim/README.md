@@ -13,10 +13,13 @@ scene/
 ├── assets/                       개별 에셋, 폴더 하나가 에셋 하나
 │   ├── drum_overpack_band/       v3 200L 밴드 드럼(중준위·저준위 Code128 바코드·런타임 파손) + 320L 오버팩 USD 에셋
 │   ├── wood_pallet/              산업용 팔레트 목재 PBR 텍스처
-│   └── {props,robots,materials}/nvidia_*/   NVIDIA 공식 에셋 캐시 (Git 제외, 받아서 생성)
+│   ├── overpack_320l_flange/     플랜지 볼트 체결형 320L 오버팩: 본체 · 뚜껑 · M16 볼트 · 조립 USD (tools/ 가 생성)
+│   └── {props,robots,materials,sensors}/nvidia_*/   NVIDIA 공식 에셋 캐시 (Git 제외, 받아서 생성)
 ├── usd/
 │   └── textures/                 시설 벽체·차폐벽·바닥·스테인리스 공용 PBR 텍스처
-├── tools/                        USD 소프트웨어 PBR 미리보기 렌더러 (render_preview.py)
+├── tools/                        USD 소프트웨어 PBR 미리보기 렌더러 (render_preview.py),
+│                                 플랜지 오버팩 생성기 (build_flange_bolt_overpack.py 와 container_parts · usdkit · cylasset · texgen)
+├── flange_closure/               플랜지 오버팩의 충돌 그룹, NVIDIA Factory · RealSense 캐시 스크립트, tests/
 ├── facility/                     36 m × 20 m 시설 씬 빌더와 실행기
 │   ├── config/                   구역 · 드럼 규격 yaml (src/nuclear_fleet_nav/config 와 같은 내용)
 │   ├── facility_builder.py 외    빌더, 자동문, 컨베이어, 팔레트, 평면도 렌더
@@ -80,6 +83,24 @@ fanuc_m900ib700e/
 ```
 
 드럼과 오버팩은 `scene/assets/drum_overpack_band/`를 씁니다.
+
+## doosan_p3020
+
+플랜지 볼트 체결형 320L 오버팩의 M16 볼트 8개를 조이는 로봇팔 (Doosan P3020 + 볼트 러너 + 손목 RealSense D455). [doosan_p3020/README.md](doosan_p3020/README.md).
+
+```
+doosan_p3020/
+├── assets/
+│   ├── doosan_robot2/                  Doosan 공식 dsr_description2 의 P3020 URDF · xacro · mesh + LICENSE (수정 없는 사본)
+│   ├── p3020_bolt_runner_description/  공구를 붙인 URDF · xacro · mesh · JSON (bolt_runner/ 가 생성)
+│   └── COLCON_IGNORE                   루트 colcon build 에서 위 두 패키지를 제외
+├── usd/p3020_bolt_runner/              로봇 + 공구 + D455 USD + configuration/
+├── bolt_runner/                        공구 생성기, URDF → USD 임포트, URDF 기구학 · 중력 보상, tests/
+├── sim/                                Isaac Sim 검증 (체결 · 인발 · 풀기, 손목 카메라), flange_bolt.sh
+└── artifacts/                          검증 결과 (Git 제외)
+```
+
+오버팩은 `scene/assets/overpack_320l_flange/`를 씁니다. 시설 씬에는 아직 연결하지 않았습니다.
 
 ## kawasaki_rs080n
 
