@@ -1,0 +1,72 @@
+# isaacsim
+
+Isaac Sim에서 쓰는 에셋, USD, 시뮬레이션 코드입니다. `scene`은 공용 환경이고 나머지는 로봇 종류별 디렉토리입니다. 무엇을 어디에 두는지는 [최상위 README의 저장 규칙](../README.md#저장-규칙)을 따릅니다.
+
+이 디렉토리와 `scene/`에는 `__init__.py`를 만들지 않습니다. 만들면 Isaac Sim의 `isaacsim` 파이썬 패키지를 가립니다.
+
+## scene
+
+공용 환경. 자세한 내용은 [scene/README.md](scene/README.md), 시설 씬은 [scene/facility/README.md](scene/facility/README.md).
+
+```
+scene/
+├── assets/                       개별 에셋, 폴더 하나가 에셋 하나
+│   ├── drum_200l/                200L 표준 드럼 (USD, textures/, source/ STL, 미리보기)
+│   ├── drum_200l_damaged/        손상 드럼 4종
+│   ├── drum_overpack_band/       밴드 드럼 + 320L 오버팩. 생성 · 배치 스크립트 동봉
+│   ├── overpack_320l/            320L 오버팩 본체와 뚜껑
+│   ├── hic/                      HIC 750L
+│   ├── concrete_container_16/    16-pack 콘크리트 처분용기
+│   ├── wood_pallet/              목재 팔레트
+│   └── {props,robots,materials}/nvidia_*/   NVIDIA 공식 에셋 캐시 (Git 제외, 받아서 생성)
+├── usd/                          에셋을 배치한 씬
+│   ├── radwaste_lineup.usda      용기 전체 일렬 배치
+│   ├── drum_damage_lineup.usda   정상 드럼과 손상 드럼 4개
+│   └── textures/                 씬 바닥 텍스처
+├── tools/                        assets/ 와 usd/ 를 만드는 스크립트
+├── facility/                     36 m × 20 m 시설 씬 빌더와 실행기
+│   ├── config/                   구역 · 드럼 규격 yaml (src/nuclear_fleet_nav/config 와 같은 내용)
+│   ├── facility_builder.py 외    빌더, 자동문, 컨베이어, 팔레트, 평면도 렌더
+│   ├── sim_runner.py             Isaac Sim 실행 진입점
+│   └── test_facility.py          단위 테스트
+├── launch/radiation.sh           방사선 필드 데모 실행
+├── scripts/radiation_demo.py     방사선 필드를 Isaac Sim에 그리는 코드
+├── config/                       radiation.yaml, isaac.env
+├── runtime/                      방사선 세기 계산 모델
+├── tests/                        방사선 모델 단위 테스트
+├── RADIATION_DEMO.md             방사선 데모 조작법
+└── requirements.txt              tools/ 실행용 파이썬 패키지
+```
+
+## nova_carter
+
+순찰 로봇. [nova_carter/README.md](nova_carter/README.md).
+
+```
+nova_carter/
+├── carter_usd_setup.py           센서 끄기, ROS 2 네임스페이스, 스냅샷 카메라 설정
+├── assets/                       비어 있음 (.gitkeep)
+└── usd/                          비어 있음 (.gitkeep)
+```
+
+로봇 USD는 Isaac Sim 내장 `Nova_Carter_ROS.usd`를 실행 중에 불러옵니다. ROS 2 쪽 순찰 코드는 `src/nuclear_fleet_nav`에 있습니다.
+
+## fanuc_m900ib700e
+
+로봇팔과 200L 드럼용 그리퍼. [fanuc_m900ib700e/README.md](fanuc_m900ib700e/README.md).
+
+```
+fanuc_m900ib700e/
+├── assets/
+│   ├── radial_gripper/           그리퍼 URDF와 설계 사양 JSON (gripper/ 가 생성)
+│   └── kinematics/               로봇 USD에서 뽑은 관절 사슬 JSON (motion/ 이 생성)
+├── usd/
+│   ├── m900ib700e/               로봇 USD + configuration/ + LICENSE
+│   └── radial_gripper/           그리퍼 USD + configuration/
+├── gripper/                      그리퍼 생성기, 가반하중 검사, tests/
+├── motion/                       CPU 기구학, 관절 사슬 추출, tests/
+├── sim/                          Isaac Sim 시험 스크립트 (test_gripper_g*.py 는 pytest가 아님)
+└── artifacts/                    시험 로그 (Git 제외)
+```
+
+드럼과 오버팩은 `scene/assets/drum_overpack_band/`를 씁니다.
