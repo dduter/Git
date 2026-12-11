@@ -32,6 +32,7 @@
 | `mockup_pallet_factory.py` | KORAD 2×2 4드럼 목업 팔레트, 320L 오버팩+1×1 팔레트, 내부 뚜껑 매거진 생성기 | ✅ |
 | `sim_runner.py` | Isaac Sim 5.1.0 실실행기 + ROS 2 브리지 + 3D 뷰/On-Demand 스냅샷 캡처 + FPS 벤치마크 | - |
 | `test_facility.py` | 배치·맵·자동문 인터락·4케이스 컨베이어·ALARA `Q_SAFE`·SCADA API 단위 테스트 | ✅ |
+| `render_floorplan.py` | `config/facility_zones.yaml` 기반 2D CAD 평면도([facility_floorplan.png](./facility_floorplan.png)) · 동선 평면도([facility_floorplan_routes.png](./facility_floorplan_routes.png)) 생성기 | ✅ |
 
 ---
 
