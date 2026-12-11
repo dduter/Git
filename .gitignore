@@ -1,0 +1,21 @@
+# ROS 2 빌드 결과
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 실행 산출물 (디렉토리는 유지)
+isaacsim/*/artifacts/*
+!isaacsim/*/artifacts/.gitkeep
+
+# Omniverse collect 결과
+Collected_*/
+.collect.mapping.json
+
+# 로컬 환경
+.DS_Store
+.claude/

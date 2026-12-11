@@ -1,0 +1,7 @@
+numpy
+trimesh
+manifold3d
+usd-core
+pillow
+scipy
+shapely
