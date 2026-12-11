@@ -10,24 +10,18 @@ __pycache__/
 .pytest_cache/
 .venv/
 
-# Isaac Sim 실행 산출물 (project 브랜치 규칙 동기화)
+# 실행 산출물 (디렉토리는 유지)
 isaacsim/*/artifacts/*
 !isaacsim/*/artifacts/.gitkeep
 
-# 대용량 다운로드 가능한 NVIDIA 공식 에셋 캐시 및 생성 USD (isaacsim/assets/cache_*.py 로 복원)
-isaacsim/assets/*/nvidia_*/
-isaacsim/facility/*.usd
-isaacsim/facility/usd/*.usd
-isaacsim/decon_booth/*.usd
-isaacsim/decon_booth/usd/*.usd
+# 다운로드 가능한 대용량 NVIDIA 공식 에셋 캐시 및 런타임 익스포트 USD
+isaacsim/scene/assets/*/nvidia_*/
+isaacsim/scene/assets/nvidia_*/
+isaacsim/scene/facility/*.usd
 
-# Omniverse collect 및 모델 가중치
+# Omniverse collect 결과
 Collected_*/
 .collect.mapping.json
-#*.usd
-*.onnx
-*.pt
-*.pth
 
 # 로컬 환경
 .DS_Store

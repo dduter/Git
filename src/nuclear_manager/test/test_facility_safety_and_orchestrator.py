@@ -628,9 +628,9 @@ def test_independent_configs_remain_synced_across_packages():
     """Ensure independent package configs stay aligned across ROS 2 packages (and isaacsim/ when co-located)."""
     mgr_cfg = PKG_ROOT / "config"
     fleet_cfg = PKG_ROOT.parent / "nuclear_fleet_nav" / "config"
-    isaac_cfg = PKG_ROOT.parents[1] / "isaacsim" / "config"
+    isaac_cfg = PKG_ROOT.parents[1] / "isaacsim" / "scene" / "facility" / "config"
 
-    for fname in ("facility_zones.yaml", "facility_2lane_zones.yaml", "drum_specs.yaml"):
+    for fname in ("facility_zones.yaml", "drum_specs.yaml"):
         base_data = yaml.safe_load((mgr_cfg / fname).read_text(encoding="utf-8"))
         if (fleet_cfg / fname).is_file():
             assert yaml.safe_load((fleet_cfg / fname).read_text(encoding="utf-8")) == base_data, (
@@ -638,5 +638,5 @@ def test_independent_configs_remain_synced_across_packages():
             )
         if (isaac_cfg / fname).is_file():
             assert yaml.safe_load((isaac_cfg / fname).read_text(encoding="utf-8")) == base_data, (
-                f"isaacsim/config/{fname} drifted from nuclear_manager/config/{fname}"
+                f"isaacsim/scene/facility/config/{fname} drifted from nuclear_manager/config/{fname}"
             )
