@@ -761,6 +761,7 @@ def build_facility_scene(
     include_teammate_robots: bool = True,
     include_storage_mockups: bool = True,
     add_lighting: bool = True,
+    spawn_forklift_placeholder: bool = True,
 ) -> Dict[str, object]:
     """Build the 70+ FPS matte industrial 36.0m x 20.0m Nuclear Waste Facility USD scene on `stage`."""
     from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
@@ -1361,11 +1362,14 @@ def build_facility_scene(
         a2 = cfg["cells"]["kuka_2_overpack"]["base_xyz"]
         fk = cfg["robots"]["forklift_b"]["spawn_xyz"]
         if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM1_CleanSorter", fanuc_usd, tuple(a1), yaw_deg=180.0):
-            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM1_Pedestal", (a1[0], a1[1], 0.55), 0.48, 1.10, mats["steel_carbon"], collide=True)
+            # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #1
+            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM1_Pedestal", (a1[0], a1[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
         if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM2_Overpack", fanuc_usd, tuple(a2), yaw_deg=0.0):
-            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM2_Pedestal", (a2[0], a2[1], 0.55), 0.48, 1.10, mats["steel_carbon"], collide=True)
-        if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
-            _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)
+            # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #2
+            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM2_Pedestal", (a2[0], a2[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
+        if spawn_forklift_placeholder:
+            if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
+                _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)
 
     # 10. 70+ FPS Overhead Facility Lighting (1 DomeLight + 1 Hard-Ray DistantLight -> NO CreateAngleAttr soft penumbra!)
     if add_lighting:

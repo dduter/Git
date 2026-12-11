@@ -1,0 +1,219 @@
+{
+  "model": "m900ib700e",
+  "source_usd": "/tmp/claude-1000/s/566737055311/scratchpad/fanuc700e/m900ib700e.usd",
+  "note": "values are read from the Isaac 6.0 official asset via usd-core",
+  "base_world": {
+    "pos": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "rot": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "joints": [
+    {
+      "name": "J1",
+      "parent": "robot_base",
+      "child": "J1_link",
+      "axis": "Z",
+      "local_pos0": [
+        0.0,
+        0.0,
+        0.9399999976158142
+      ],
+      "local_rot0": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot1": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "lower_deg": -180.0,
+      "upper_deg": 180.0,
+      "max_vel_deg_s": 79.99999237060547
+    },
+    {
+      "name": "J2",
+      "parent": "J1_link",
+      "child": "J2_link",
+      "axis": "Y",
+      "local_pos0": [
+        0.4099999964237213,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot1": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "lower_deg": -63.999996185302734,
+      "upper_deg": 90.0,
+      "max_vel_deg_s": 79.99999237060547
+    },
+    {
+      "name": "J3",
+      "parent": "J2_link",
+      "child": "J3_link",
+      "axis": "Y",
+      "local_pos0": [
+        0.0,
+        0.0,
+        1.1200000047683716
+      ],
+      "local_rot0": [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot1": [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "lower_deg": -69.99999237060547,
+      "upper_deg": 69.99999237060547,
+      "max_vel_deg_s": 79.99999237060547
+    },
+    {
+      "name": "J4",
+      "parent": "J3_link",
+      "child": "J4_link",
+      "axis": "X",
+      "local_pos0": [
+        0.0,
+        0.0,
+        0.25
+      ],
+      "local_rot0": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot1": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "lower_deg": -360.0,
+      "upper_deg": 360.0,
+      "max_vel_deg_s": 99.99999237060547
+    },
+    {
+      "name": "J5",
+      "parent": "J4_link",
+      "child": "J5_link",
+      "axis": "Y",
+      "local_pos0": [
+        1.284999966621399,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot1": [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "lower_deg": -122.0,
+      "upper_deg": 122.0,
+      "max_vel_deg_s": 99.99999237060547
+    },
+    {
+      "name": "J6",
+      "parent": "J5_link",
+      "child": "J6_link",
+      "axis": "X",
+      "local_pos0": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot1": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "lower_deg": -360.0,
+      "upper_deg": 360.0,
+      "max_vel_deg_s": 159.99998474121094
+    }
+  ],
+  "ee_in_j6": {
+    "pos": [
+      0.30000001192092896,
+      0.0,
+      0.0
+    ],
+    "rot": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

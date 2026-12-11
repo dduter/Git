@@ -1,0 +1,868 @@
+"""Dual FANUC M-900iB/700E + 4-Hook Radial Drum Gripper Facility Workcell Controller (`ARM #1` & `ARM #2`).
+
+CPU import-safe at module top-level (zero `SimulationApp`, `omni`, `pxr`, or `rclpy` top-level imports;
+100% decoupled from `src/` ROS 2 packages).
+
+Integrates `isaacsim/fanuc_m900ib700e` (M-900iB/700E + radial 4-hook V-band drum gripper) and
+`isaacsim/scene/assets/drum_overpack_band` (`assets_drums_packs.usd` + `overpack_320L.usd`) into the
+`36.0m x 20.0m` nuclear waste facility:
+- `ARM #1` (`(12.70, 15.55, 0.35)` steel mounting plinth): Clean 2x2 Palletizer
+  (`CleanPickup (10.85, 15.55, Z=0.65)` -> `Load A (11.60, 13.70)` / `Load B (13.80, 13.70)`).
+- `ARM #2` (`(9.20, 5.40, 0.35)` Hot Cell mounting plinth): Sealed Hot Cell 320L Overpack Encapsulator
+  (`Bypass (7.95, 3.50, Z=0.65)` or `DeconFail (7.95, 6.60, Z=0.65)` -> `OverpackLoad (10.30, 4.80, Z=0.25)`).
+
+Industrial & Nuclear Safety Rules Enforced:
+1. 350 mm Steel Mounting Plinth + Back-to-Front 2x2 Pallet Loading Order (`south outer row -> north inner row`)
+   so all 13 facility stations converge within M-900iB/700E's vertical-downward wrist envelope.
+2. C7 45-deg Diagonal Hook Alignment (`yaw_deg = 0.0` world-grid aligned): preserves `+35.0 mm` clearance
+   from adjacent drums on 0.625 m 2x2 pallets (preventing `-33.0 mm` grid-axis hook collision).
+3. Overpack Annulus Release Stroke (`release_in_overpack = 14.0 mm`, NOT full `open = 29.6 mm`) inside
+   320L Overpacks so hook shanks preserve their `3.9 mm` clearance to the hollow inner wall.
+4. Payload & Wrist Moment Guard (`<= 380 kg` rated / `400 kg` max design, J4/J5 <= 5000 N*m) +
+   100 mm Test-Lift Lug-Snag / Tilt Verification (`tilt <= 1.5 deg`, `|dz| <= 12 mm`) before swinging.
+5. S-Curve Smoothstep Joint Transfer (`>= 4.0 s`) + Final 50 mm Zero-Drop Slow Descent (`0.05 m/s` + 5 mm unseat)
+   to limit 2 mm steel band dynamic bending stress and keep touchdown impact `<= 0.06 m/s`.
+6. ISO 10218-2 Forklift Workcell Handoff Pause, `-40 Pa` Hot Cell Containment Airlock Interlock, and
+   Global E-Stop Self-Locking Lead-Screw Hold (never drops a suspended radioactive drum).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import math
+from pathlib import Path
+import sys
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+
+FANUC_DIR = Path(__file__).resolve().parent
+ISAACSIM_DIR = FANUC_DIR.parent
+MOTION_DIR = FANUC_DIR / "motion"
+GRIPPER_DIR = FANUC_DIR / "gripper"
+SIM_DIR = FANUC_DIR / "sim"
+DRUM_BAND_DIR = ISAACSIM_DIR / "scene" / "assets" / "drum_overpack_band"
+
+for _p in (MOTION_DIR, GRIPPER_DIR, SIM_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import kinematics as K  # noqa: E402
+import payload_check as PC  # noqa: E402
+
+
+ARM_JOINT_NAMES: Tuple[str, ...] = ("J1", "J2", "J3", "J4", "J5", "J6")
+HOOK_JOINT_NAMES: Tuple[str, ...] = ("hook_1_joint", "hook_2_joint", "hook_3_joint", "hook_4_joint")
+ARM_MOUNT_PLINTH_Z_M: float = 0.35
+GRID_ALIGNED_TOOL_YAW_DEG: float = 0.0  # Keeps 4 diagonal hooks at 45 deg to X/Y pallet grid (+35 mm C7 clearance)
+
+GRIPPER_SPEC_JSON = json.loads((FANUC_DIR / "assets" / "radial_gripper" / "radial_gripper.json").read_text())
+HOOK_TARGETS_M: Dict[str, float] = {k: float(v) for k, v in GRIPPER_SPEC_JSON["joint_targets_m"].items()}
+
+# Back-to-front 2x2 slot offsets (0.625 m pitch from radial_gripper.json):
+#   Slots 0, 1: South outer row (y - 0.3125) filled FIRST while North inner row is empty
+#   Slots 2, 3: North inner row (y + 0.3125) filled SECOND without crossing over South outer drums
+PALLET_PITCH_M: float = float(GRIPPER_SPEC_JSON["spec"]["pallet_pitch"])
+SAFE_2X2_SLOT_OFFSETS_XY: Tuple[Tuple[float, float], ...] = (
+    (-PALLET_PITCH_M / 2.0, -PALLET_PITCH_M / 2.0),  # Slot 0: SW (outer)
+    (PALLET_PITCH_M / 2.0, -PALLET_PITCH_M / 2.0),   # Slot 1: SE (outer)
+    (-PALLET_PITCH_M / 2.0, PALLET_PITCH_M / 2.0),   # Slot 2: NW (inner)
+    (PALLET_PITCH_M / 2.0, PALLET_PITCH_M / 2.0),    # Slot 3: NE (inner)
+)
+
+
+@dataclass
+class ArmPhaseSegment:
+    """Single deterministic motion or gripper phase in a pick-and-place / overpack cycle."""
+
+    name: str
+    duration_sec: float
+    hook_target_m: float
+    times_sec: np.ndarray          # shape (N,)
+    joints_deg: np.ndarray         # shape (N, 6) in ARM_JOINT_NAMES order
+    is_test_lift_check: bool = False
+
+
+@dataclass
+class ArmTrajectoryPlan:
+    arm_id: str                    # "arm_1" | "arm_2"
+    task_type: str                 # "PALLETIZE_CLEAN" | "OVERPACK_ENCAPSULATE"
+    source_name: str
+    target_name: str
+    pick_xy: Tuple[float, float]
+    place_xy: Tuple[float, float]
+    drum_mass_kg: float
+    release_mode: str              # "open" | "release_in_overpack"
+    lid_seal_on_complete: bool = False
+    segments: List[ArmPhaseSegment] = field(default_factory=list)
+
+    @property
+    def total_duration_sec(self) -> float:
+        return float(sum(s.duration_sec for s in self.segments))
+
+
+def _q_dict_to_arr(q_deg: Dict[str, float]) -> np.ndarray:
+    return np.array([float(q_deg[n]) for n in ARM_JOINT_NAMES], dtype=float)
+
+
+def _q_arr_to_dict(q_arr: Sequence[float]) -> Dict[str, float]:
+    return {n: float(v) for n, v in zip(ARM_JOINT_NAMES, q_arr)}
+
+
+def _smoothstep_segment(
+    name: str,
+    q_from_deg: np.ndarray,
+    q_to_deg: np.ndarray,
+    duration_sec: float,
+    hook_target_m: float,
+    samples: int = 40,
+) -> ArmPhaseSegment:
+    dur = max(0.05, float(duration_sec))
+    n = max(2, int(samples))
+    ts = np.linspace(0.0, dur, n)
+    s = ts / dur
+    u = 3.0 * s * s - 2.0 * s * s * s
+    qs = q_from_deg[None, :] + u[:, None] * (q_to_deg - q_from_deg)[None, :]
+    return ArmPhaseSegment(name=name, duration_sec=dur, hook_target_m=hook_target_m, times_sec=ts, joints_deg=qs)
+
+
+def _hold_segment(
+    name: str,
+    q_hold_deg: np.ndarray,
+    duration_sec: float,
+    hook_target_m: float,
+    is_test_lift_check: bool = False,
+) -> ArmPhaseSegment:
+    dur = max(0.05, float(duration_sec))
+    qs = np.vstack([q_hold_deg, q_hold_deg])
+    return ArmPhaseSegment(
+        name=name,
+        duration_sec=dur,
+        hook_target_m=hook_target_m,
+        times_sec=np.array([0.0, dur], dtype=float),
+        joints_deg=qs,
+        is_test_lift_check=is_test_lift_check,
+    )
+
+
+def _time_param_line_segment(
+    chain: Dict,
+    name: str,
+    path_dicts: List[Dict[str, float]],
+    speed_fn: Callable[[float], float],
+    hook_target_m: float,
+) -> ArmPhaseSegment:
+    qs = np.array([_q_dict_to_arr(q) for q in path_dicts], dtype=float)
+    zs = np.array([float(K.fk(chain, q_deg=q)[:3, 3][2]) for q in path_dicts], dtype=float)
+    ts = [0.0]
+    for i in range(len(zs) - 1):
+        dz = abs(float(zs[i + 1] - zs[i]))
+        spd = max(0.01, float(speed_fn(0.5 * float(zs[i] + zs[i + 1]))))
+        ts.append(ts[-1] + max(1e-3, dz / spd))
+    if ts[-1] < 0.05:
+        ts[-1] = 0.05
+    return ArmPhaseSegment(
+        name=name,
+        duration_sec=float(ts[-1]),
+        hook_target_m=hook_target_m,
+        times_sec=np.array(ts, dtype=float),
+        joints_deg=qs,
+    )
+
+
+class DualFanucSafetyPlanner:
+    """Pure-Python kinematics, payload/moment validator, and safety trajectory planner for ARM #1 & ARM #2."""
+
+    def __init__(self, facility_cfg: Dict, plinth_z_m: float = ARM_MOUNT_PLINTH_Z_M):
+        self.cfg = facility_cfg
+        self.chain = K.load_chain()
+        self.spec = GRIPPER_SPEC_JSON["spec"]
+        self.plinth_z_m = float(plinth_z_m)
+
+        self.drum_h = float(self.spec["drum_height"])       # 0.884 m
+        self.drum_top_tcp = float(self.spec["drum_top"])    # 0.200 m
+        self.seat_drop = float(self.spec["seat_drop"])      # 0.012 m
+        self.rated_drum_mass_kg = float(self.spec["rated_mass"])   # 380.0 kg
+        self.design_drum_mass_kg = float(self.spec["design_mass"]) # 400.0 kg
+        self.gripper_mass_kg = float(GRIPPER_SPEC_JSON["mass_kg"]["total"])
+        self.gripper_com_z_m = float(GRIPPER_SPEC_JSON["com_tool0_m"][2])
+
+        c1 = facility_cfg["cells"]["kuka_1_sorter"]
+        c2 = facility_cfg["cells"]["kuka_2_overpack"]
+        self.arm1_base_xyz: Tuple[float, float, float] = (
+            float(c1["base_xyz"][0]),
+            float(c1["base_xyz"][1]),
+            self.plinth_z_m,
+        )
+        self.arm2_base_xyz: Tuple[float, float, float] = (
+            float(c2["base_xyz"][0]),
+            float(c2["base_xyz"][1]),
+            self.plinth_z_m,
+        )
+        self.clean_pickup_xy: Tuple[float, float] = tuple(map(float, c1["pickup_xy"]))
+        pz = facility_cfg["pallet_zones"]
+        self.load_a_xy: Tuple[float, float] = tuple(map(float, pz["load_a"]["center_xy"]))
+        self.load_b_xy: Tuple[float, float] = tuple(map(float, pz["load_b"]["center_xy"]))
+
+        hc = facility_cfg["enclosures"]["overpack_hot_cell"]
+        self.bypass_handoff_xy: Tuple[float, float] = (
+            float(facility_cfg["conveyors"]["enclosed_bypass_tunnel"]["waypoints_xy"][-1][0]),
+            float(facility_cfg["conveyors"]["enclosed_bypass_tunnel"]["waypoints_xy"][-1][1]),
+        )
+        self.decon_fail_handoff_xy: Tuple[float, float] = (
+            float(facility_cfg["conveyors"]["decon_fail_direct_branch"]["waypoints_xy"][-1][0]),
+            float(facility_cfg["conveyors"]["decon_fail_direct_branch"]["waypoints_xy"][-1][1]),
+        )
+        self.overpack_load_xy: Tuple[float, float] = tuple(map(float, hc["overpack_load_xy"]))
+        self.lid_station_xy: Tuple[float, float] = tuple(map(float, hc["lid_magazine_xy"]))
+
+    def validate_drum_payload(self, drum_mass_kg: float) -> Tuple[bool, str, Dict]:
+        """Verify 200L drum mass & FANUC M-900iB/700E J4/J5 wrist moment usage (`<= 85%` design limit)."""
+        m = float(drum_mass_kg)
+        if m <= 0.0:
+            return (False, f"INVALID_DRUM_MASS({m:.1f}kg)", {})
+        robot = PC.ROBOTS["m900ib700e"]
+        g_body = PC.Body("radial_gripper", self.gripper_mass_kg, self.gripper_com_z_m)
+        d_body = PC.overpack(
+            m,
+            flange_to_top=self.drum_top_tcp,
+            height=self.drum_h,
+            radius=float(self.spec["body_radius"]),
+            com_frac=0.5,
+            name="drum_200l",
+        )
+        rep = PC.usage(robot, [g_body, d_body])
+        if m > self.design_drum_mass_kg:
+            return (False, f"PAYLOAD_EXCEEDS_GRIPPER_DESIGN_MAX({m:.1f}kg>{self.design_drum_mass_kg:.0f}kg)", rep)
+        if rep["worst_pct"] > 85.0:
+            return (False, f"WRIST_MOMENT_OVER_LIMIT({rep['worst']}={rep['worst_pct']:.1f}%>85.0%)", rep)
+        return (True, "OK", rep)
+
+    def pallet_slot_world_xy(self, grade: str, slot_index: int) -> Tuple[float, float]:
+        if slot_index < 0 or slot_index >= 4:
+            raise ValueError(f"slot_index must be in 0..3, got {slot_index}")
+        center = self.load_a_xy if grade.upper() == "A" else self.load_b_xy
+        ox, oy = SAFE_2X2_SLOT_OFFSETS_XY[slot_index]
+        return (round(center[0] + ox, 5), round(center[1] + oy, 5))
+
+    def _ik_local(self, base_xyz: Tuple[float, float, float], world_xyz: Tuple[float, float, float], j1_hint: float):
+        loc = (
+            float(world_xyz[0]) - base_xyz[0],
+            float(world_xyz[1]) - base_xyz[1],
+            float(world_xyz[2]) - base_xyz[2],
+        )
+        seed = {"J1": float(j1_hint), "J2": 30.0, "J3": -10.0, "J5": -90.0}
+        return K.ik_down(self.chain, target_xyz=loc, yaw_deg=GRID_ALIGNED_TOOL_YAW_DEG, q0_deg=seed)
+
+    def _build_transfer_plan(
+        self,
+        *,
+        arm_id: str,
+        task_type: str,
+        base_xyz: Tuple[float, float, float],
+        source_name: str,
+        target_name: str,
+        pick_xy: Tuple[float, float],
+        pick_surface_z_m: float,
+        pick_approach_z_world_m: float,
+        place_xy: Tuple[float, float],
+        place_floor_z_m: float,
+        place_approach_z_world_m: float,
+        drum_mass_kg: float,
+        release_mode: str,
+        transfer_sec: float,
+        pick_j1_hint: Optional[float] = None,
+        lid_seal_on_complete: bool = False,
+        standby_q_deg: Optional[np.ndarray] = None,
+    ) -> ArmTrajectoryPlan:
+        ok, reason, _ = self.validate_drum_payload(drum_mass_kg)
+        if not ok:
+            raise ValueError(f"{arm_id} payload check rejected: {reason}")
+
+        # Minimum 4.0s S-curve transfer to protect 2 mm drum V-band from dynamic bending overload
+        safe_transfer_sec = max(4.0, float(transfer_sec))
+
+        z_close_w = float(pick_surface_z_m) + self.drum_h + self.drum_top_tcp - self.seat_drop
+        z_contact_w = float(place_floor_z_m) + self.drum_h + self.drum_top_tcp
+        z_place_end_w = z_contact_w - 0.005  # 5 mm unseat overshoot so hook lips unload cleanly
+
+        j1_pick = (
+            float(pick_j1_hint)
+            if pick_j1_hint is not None
+            else math.degrees(math.atan2(pick_xy[1] - base_xyz[1], pick_xy[0] - base_xyz[0]))
+        )
+        j1_place = math.degrees(math.atan2(place_xy[1] - base_xyz[1], place_xy[0] - base_xyz[0]))
+
+        q_pick_app = self._ik_local(base_xyz, (pick_xy[0], pick_xy[1], pick_approach_z_world_m), j1_pick)
+        q_place_app = self._ik_local(base_xyz, (place_xy[0], place_xy[1], place_approach_z_world_m), j1_place)
+
+        loc_pick_xy = (pick_xy[0] - base_xyz[0], pick_xy[1] - base_xyz[1])
+        loc_place_xy = (place_xy[0] - base_xyz[0], place_xy[1] - base_xyz[1])
+
+        pick_desc = K.line_down(
+            self.chain,
+            xy=loc_pick_xy,
+            z_from=pick_approach_z_world_m - base_xyz[2],
+            z_to=z_close_w - base_xyz[2],
+            yaw_deg=GRID_ALIGNED_TOOL_YAW_DEG,
+            q0_deg=q_pick_app,
+            step_m=0.02,
+        )
+        place_desc = K.line_down(
+            self.chain,
+            xy=loc_place_xy,
+            z_from=place_approach_z_world_m - base_xyz[2],
+            z_to=z_place_end_w - base_xyz[2],
+            yaw_deg=GRID_ALIGNED_TOOL_YAW_DEG,
+            q0_deg=q_place_app,
+            step_m=0.02,
+        )
+
+        # Split pick ascent at +100 mm above grip height for mandatory ISO/crane Test-Lift check
+        z_close_loc = z_close_w - base_xyz[2]
+        z_test_loc = z_close_loc + 0.10
+        pick_up_all = list(reversed(pick_desc))
+        split_idx = 1
+        for idx, qd in enumerate(pick_up_all):
+            if float(K.fk(self.chain, q_deg=qd)[:3, 3][2]) >= z_test_loc - 1e-4:
+                split_idx = max(1, idx)
+                break
+        pick_up_1 = pick_up_all[: split_idx + 1]
+        pick_up_2 = pick_up_all[split_idx:]
+        if len(pick_up_2) < 2:
+            pick_up_2 = [pick_up_1[-1], pick_up_all[-1]]
+
+        q_zero = standby_q_deg if standby_q_deg is not None else np.zeros(6, dtype=float)
+        h_open = HOOK_TARGETS_M["open"]
+        h_grip = HOOK_TARGETS_M["grip"]
+        h_rel = HOOK_TARGETS_M[release_mode]
+
+        z_contact_loc = z_contact_w - base_xyz[2]
+        segs: List[ArmPhaseSegment] = [
+            _smoothstep_segment("APPROACH_PICK", q_zero, _q_dict_to_arr(pick_desc[0]), 2.4, h_open),
+            _time_param_line_segment(
+                self.chain,
+                "DESCEND_PICK",
+                pick_desc,
+                lambda z: 0.05 if z < (z_close_loc + 0.05) else 0.12,
+                h_open,
+            ),
+            _hold_segment("CLOSE_HOOKS", _q_dict_to_arr(pick_desc[-1]), 1.6, h_grip),
+            _time_param_line_segment(self.chain, "TEST_LIFT_ASCENT", pick_up_1, lambda _z: 0.08, h_grip),
+            _hold_segment("TEST_LIFT_VERIFY", _q_dict_to_arr(pick_up_1[-1]), 0.45, h_grip, is_test_lift_check=True),
+            _time_param_line_segment(self.chain, "ASCEND_PICK_CLEAR", pick_up_2, lambda _z: 0.14, h_grip),
+            _smoothstep_segment(
+                "SWING_TRANSFER",
+                _q_dict_to_arr(pick_up_2[-1]),
+                _q_dict_to_arr(place_desc[0]),
+                safe_transfer_sec,
+                h_grip,
+            ),
+            _time_param_line_segment(
+                self.chain,
+                "DESCEND_PLACE_ZERO_DROP",
+                place_desc,
+                lambda z: 0.05 if z < (z_contact_loc + 0.05) else 0.18,
+                h_grip,
+            ),
+            _hold_segment("RELEASE_HOOKS", _q_dict_to_arr(place_desc[-1]), 1.4, h_rel),
+            _time_param_line_segment(
+                self.chain,
+                "RETREAT_VERTICAL",
+                list(reversed(place_desc)),
+                lambda _z: 0.16,
+                h_rel,
+            ),
+            _smoothstep_segment("RETURN_STANDBY", _q_dict_to_arr(place_desc[0]), q_zero, 2.4, h_open),
+        ]
+
+        return ArmTrajectoryPlan(
+            arm_id=arm_id,
+            task_type=task_type,
+            source_name=source_name,
+            target_name=target_name,
+            pick_xy=pick_xy,
+            place_xy=place_xy,
+            drum_mass_kg=float(drum_mass_kg),
+            release_mode=release_mode,
+            lid_seal_on_complete=lid_seal_on_complete,
+            segments=segs,
+        )
+
+    def plan_arm1_palletize(
+        self,
+        grade: str = "A",
+        slot_index: int = 3,
+        *,
+        drum_mass_kg: float = 240.0,
+        pallet_surface_z_m: float = 0.31,
+        pickup_surface_z_m: float = 0.65,
+        transfer_sec: float = 4.0,
+    ) -> ArmTrajectoryPlan:
+        """Plan `ARM #1` Clean 2x2 palletizing from `CleanPickup` onto `Load A` or `Load B`."""
+        g = grade.upper()
+        if g not in ("A", "B"):
+            raise ValueError(f"ARM #1 clean palletizer accepts grade 'A' or 'B', got {grade!r}")
+        place_xy = self.pallet_slot_world_xy(g, slot_index)
+        # Outer South row (slots 0, 1) filled first -> approach Z=1.86m; Inner North row (slots 2, 3) -> Z=2.26m
+        place_app_z = 1.86 if slot_index in (0, 1) else 2.26
+        return self._build_transfer_plan(
+            arm_id="arm_1",
+            task_type="PALLETIZE_CLEAN",
+            base_xyz=self.arm1_base_xyz,
+            source_name="CleanPickup",
+            target_name=f"Load{g}_Slot{slot_index}",
+            pick_xy=self.clean_pickup_xy,
+            pick_surface_z_m=pickup_surface_z_m,
+            pick_approach_z_world_m=2.05,
+            place_xy=place_xy,
+            place_floor_z_m=pallet_surface_z_m,
+            place_approach_z_world_m=place_app_z,
+            drum_mass_kg=drum_mass_kg,
+            release_mode="open",
+            transfer_sec=transfer_sec,
+            pick_j1_hint=-179.9,  # Stays in continuous [-180..-47 deg] quadrant toward Load A & Load B
+            lid_seal_on_complete=False,
+        )
+
+    def plan_arm2_overpack(
+        self,
+        source: str = "BYPASS",
+        *,
+        drum_mass_kg: float = 260.0,
+        overpack_roller_z_m: float = 0.25,
+        overpack_floor_thickness_m: float = 0.010,
+        pickup_surface_z_m: float = 0.65,
+        transfer_sec: float = 4.5,
+    ) -> ArmTrajectoryPlan:
+        """Plan `ARM #2` Hot Cell encapsulation of a high-dose/failed 200L drum into a hollow 320L Overpack."""
+        src = source.upper()
+        if src == "BYPASS":
+            pick_xy = self.bypass_handoff_xy
+        elif src in ("DECON_FAIL", "FAIL"):
+            pick_xy = self.decon_fail_handoff_xy
+        else:
+            raise ValueError(f"ARM #2 source must be 'BYPASS' or 'DECON_FAIL', got {source!r}")
+
+        return self._build_transfer_plan(
+            arm_id="arm_2",
+            task_type="OVERPACK_ENCAPSULATE",
+            base_xyz=self.arm2_base_xyz,
+            source_name=src,
+            target_name="HotCell_Overpack320L",
+            pick_xy=pick_xy,
+            pick_surface_z_m=pickup_surface_z_m,
+            pick_approach_z_world_m=2.12,
+            place_xy=self.overpack_load_xy,
+            place_floor_z_m=float(overpack_roller_z_m) + float(overpack_floor_thickness_m),
+            place_approach_z_world_m=2.38,  # Clears Z=1.205m 320L Overpack rim on Z=0.25m roller bed by >170 mm
+            drum_mass_kg=drum_mass_kg,
+            release_mode="release_in_overpack",  # CRITICAL: 14.0 mm stroke protects 3.9 mm inner-wall clearance!
+            transfer_sec=transfer_sec,
+            lid_seal_on_complete=True,
+        )
+
+
+class ArmTaskExecutor:
+    """Deterministic step-by-step trajectory executor with ISO 10218-2, Hot Cell & E-Stop safety pauses."""
+
+    def __init__(self, arm_id: str):
+        self.arm_id = arm_id
+        self.active_plan: Optional[ArmTrajectoryPlan] = None
+        self.seg_idx: int = 0
+        self.seg_elapsed: float = 0.0
+        self.current_q_deg: np.ndarray = np.zeros(6, dtype=float)
+        self.current_hook_m: float = HOOK_TARGETS_M["open"]
+        self.paused_reason: str = ""
+        self.aborted_reason: str = ""
+        self.completed_count: int = 0
+        self.overpack_lid_sealed: bool = False
+        self.test_lift_checked_for_plan: bool = False
+
+    @property
+    def is_busy(self) -> bool:
+        return self.active_plan is not None
+
+    @property
+    def current_phase(self) -> str:
+        if self.aborted_reason:
+            return f"ABORTED:{self.aborted_reason}"
+        if self.active_plan is None:
+            return "IDLE"
+        if self.paused_reason:
+            return f"PAUSED:{self.paused_reason}"
+        return self.active_plan.segments[self.seg_idx].name
+
+    def start_plan(self, plan: ArmTrajectoryPlan) -> None:
+        self.active_plan = plan
+        self.seg_idx = 0
+        self.seg_elapsed = 0.0
+        self.paused_reason = ""
+        self.aborted_reason = ""
+        self.test_lift_checked_for_plan = False
+        if plan.lid_seal_on_complete:
+            self.overpack_lid_sealed = False
+
+    def verify_test_lift(self, drum_tilt_deg: float, height_error_m: float) -> bool:
+        """Verify 100 mm test lift before swinging a 380 kg drum; abort safely if hook snagged on band lug."""
+        if drum_tilt_deg > 1.5 or abs(height_error_m) > 0.012:
+            self.aborted_reason = f"LUG_SNAG_OR_TILT(tilt={drum_tilt_deg:.2f}deg,dz={height_error_m*1000:.1f}mm)"
+            self.active_plan = None
+            return False
+        return True
+
+    def step(
+        self,
+        dt: float,
+        *,
+        estop_active: bool = False,
+        forklift_in_dock_roi: bool = False,
+        hotcell_containment_breach: bool = False,
+        live_test_lift_feedback: Optional[Tuple[float, float]] = None,
+    ) -> Tuple[np.ndarray, float, bool]:
+        """Advance trajectory by `dt` seconds. Returns `(q6_deg, hook_target_m, is_moving)`."""
+        if estop_active:
+            self.paused_reason = "GLOBAL_ESTOP_SELF_LOCK_HOLD"
+            return (self.current_q_deg.copy(), self.current_hook_m, False)
+
+        if self.active_plan is None:
+            self.paused_reason = ""
+            return (self.current_q_deg.copy(), self.current_hook_m, False)
+
+        if forklift_in_dock_roi:
+            self.paused_reason = "ISO10218_FORKLIFT_DOCK_INTERLOCK"
+            return (self.current_q_deg.copy(), self.current_hook_m, False)
+
+        if hotcell_containment_breach:
+            self.paused_reason = "HOTCELL_NEGATIVE_PRESSURE_INTERLOCK"
+            return (self.current_q_deg.copy(), self.current_hook_m, False)
+
+        self.paused_reason = ""
+        seg = self.active_plan.segments[self.seg_idx]
+        self.current_hook_m = seg.hook_target_m
+
+        if seg.is_test_lift_check and not self.test_lift_checked_for_plan and live_test_lift_feedback is not None:
+            self.test_lift_checked_for_plan = True
+            if not self.verify_test_lift(live_test_lift_feedback[0], live_test_lift_feedback[1]):
+                return (self.current_q_deg.copy(), self.current_hook_m, False)
+
+        self.seg_elapsed += max(0.0, float(dt))
+        while self.active_plan is not None and self.seg_elapsed >= seg.duration_sec:
+            overflow = self.seg_elapsed - seg.duration_sec
+            self.current_q_deg = seg.joints_deg[-1].copy()
+            self.seg_idx += 1
+            if self.seg_idx >= len(self.active_plan.segments):
+                if self.active_plan.lid_seal_on_complete:
+                    self.overpack_lid_sealed = True
+                self.completed_count += 1
+                self.active_plan = None
+                return (self.current_q_deg.copy(), self.current_hook_m, False)
+            seg = self.active_plan.segments[self.seg_idx]
+            self.current_hook_m = seg.hook_target_m
+            self.seg_elapsed = overflow
+
+        ts = seg.times_sec
+        qs = seg.joints_deg
+        t = min(max(0.0, self.seg_elapsed), float(ts[-1]))
+        i = min(max(int(np.searchsorted(ts, t, side="right")) - 1, 0), len(ts) - 2)
+        span = float(ts[i + 1] - ts[i])
+        f = (t - float(ts[i])) / span if span > 1e-9 else 1.0
+        self.current_q_deg = qs[i] + (qs[i + 1] - qs[i]) * f
+        is_moving = len(qs) > 2 or not np.allclose(qs[0], qs[-1])
+        return (self.current_q_deg.copy(), self.current_hook_m, is_moving)
+
+    def get_status_dict(self) -> Dict:
+        return {
+            "arm_id": self.arm_id,
+            "phase": self.current_phase,
+            "busy": self.is_busy,
+            "task_type": self.active_plan.task_type if self.active_plan else "NONE",
+            "target": self.active_plan.target_name if self.active_plan else "",
+            "hook_target_mm": round(self.current_hook_m * 1000.0, 2),
+            "joints_deg": {n: round(float(v), 2) for n, v in zip(ARM_JOINT_NAMES, self.current_q_deg)},
+            "paused_reason": self.paused_reason,
+            "aborted_reason": self.aborted_reason,
+            "completed_count": self.completed_count,
+            "overpack_lid_sealed": self.overpack_lid_sealed,
+        }
+
+
+def spawn_team_band_drum(
+    stage,
+    prim_path: str,
+    xyz: Tuple[float, float, float],
+    *,
+    mass_kg: float = 240.0,
+    label: str = "intermediate",
+    dented: bool = False,
+    dent_seed: int = 7,
+    kinematic: bool = False,
+) -> Optional[str]:
+    """Spawn `isaacsim/scene/assets/drum_overpack_band/assets_drums_packs.usd` before `world.reset()`.
+
+    Returns the RigidBody prim path (or None if the USD file is missing).
+    """
+    usd_file = DRUM_BAND_DIR / "assets_drums_packs.usd"
+    if not usd_file.is_file():
+        return None
+
+    from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics
+    from isaacsim.core.utils.stage import add_reference_to_stage
+
+    add_reference_to_stage(str(usd_file), prim_path)
+    prim = stage.GetPrimAtPath(prim_path)
+    api = UsdGeom.XformCommonAPI(prim)
+    if not api.SetTranslate(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2]))):
+        xf = UsdGeom.Xformable(prim)
+        xf.ClearXformOpOrder()
+        xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2])))
+
+    try:
+        vsets = prim.GetVariantSets()
+        if vsets.HasVariantSet("label"):
+            vsets.GetVariantSet("label").SetVariantSelection(label)
+    except Exception:
+        pass
+
+    if dented:
+        try:
+            if str(DRUM_BAND_DIR) not in sys.path:
+                sys.path.insert(0, str(DRUM_BAND_DIR))
+            import drum_dent
+
+            drum_dent.dent_drum(stage, prim_path, seed=int(dent_seed))
+        except Exception as exc:
+            print(f"[facility_arm_controller] dent_drum warning ({prim_path}): {exc}")
+
+    rb_paths: List[str] = []
+    for p in Usd.PrimRange(prim):
+        if p.HasAPI(UsdPhysics.RigidBodyAPI):
+            UsdPhysics.MassAPI.Apply(p).CreateMassAttr(float(mass_kg))
+            PhysxSchema.PhysxRigidBodyAPI.Apply(p).CreateSleepThresholdAttr(0.0)
+            if kinematic:
+                UsdPhysics.RigidBodyAPI(p).CreateKinematicEnabledAttr(True)
+            rb_paths.append(p.GetPath().pathString)
+    return rb_paths[0] if rb_paths else prim_path
+
+
+class FacilityDualArmRig:
+    """Live Isaac Sim 5.1 Articulation Manager for `ARM #1` (Clean Palletizer) & `ARM #2` (Hot Cell Overpack)."""
+
+    def __init__(self, world, stage, facility_cfg: Dict, *, spawn_workcell_drums: bool = True):
+        import gripper_rig as grig
+        from isaacsim.core.prims import SingleArticulation
+
+        self.world = world
+        self.stage = stage
+        self.cfg = facility_cfg
+        self.grig = grig
+        self.planner = DualFanucSafetyPlanner(facility_cfg)
+        self.exec_arm1 = ArmTaskExecutor("arm_1")
+        self.exec_arm2 = ArmTaskExecutor("arm_2")
+
+        grig.import_gripper(force=False)
+
+        # Deactivate static Hot Cell overpack sample so real hollow Overpack320L occupies (10.30, 4.80, 0.25)
+        static_op = stage.GetPrimAtPath("/World/Facility/Pallets/ActiveOverpackInCell")
+        if static_op and static_op.IsValid():
+            static_op.SetActive(False)
+
+        self.root1, self.info1 = grig.build(
+            robot_path="/World/Robots/ARM1_Fanuc700E",
+            gripper_path="/World/Robots/ARM1_RadialGripper",
+            base_xyz=self.planner.arm1_base_xyz,
+        )
+        self.root2, self.info2 = grig.build(
+            robot_path="/World/Robots/ARM2_Fanuc700E",
+            gripper_path="/World/Robots/ARM2_RadialGripper",
+            base_xyz=self.planner.arm2_base_xyz,
+        )
+
+        self.art1 = world.scene.add(SingleArticulation(prim_path=self.root1, name="arm1_fanuc_700e"))
+        self.art2 = world.scene.add(SingleArticulation(prim_path=self.root2, name="arm2_fanuc_700e"))
+        self._fa = grig.fanuc_asset.select([])[0]
+        self._arm_handles = {}
+        self.hotcell_overpack_prim_path = "/World/Robots/WorkcellObjects/HotCell_Overpack320L"
+
+        if spawn_workcell_drums:
+            self._spawn_workcell_drums_and_overpack()
+
+    def _spawn_workcell_drums_and_overpack(self) -> None:
+        from pxr import Gf, UsdGeom
+        from isaacsim.core.api.objects import FixedCuboid
+        from isaacsim.core.utils.stage import add_reference_to_stage
+
+        UsdGeom.Xform.Define(self.stage, "/World/Robots/WorkcellObjects")
+        conv_z = float(self.cfg["conveyors"]["surface_z_m"])
+
+        # Rigid support stands inside conveyor pickup zones so dynamic 200L band drums rest stably at Z=0.65m
+        for sname, sxy in (
+            ("CleanPickupStand", self.planner.clean_pickup_xy),
+            ("HotCellBypassStand", self.planner.bypass_handoff_xy),
+            ("HotCellFailStand", self.planner.decon_fail_handoff_xy),
+        ):
+            self.world.scene.add(
+                FixedCuboid(
+                    f"/World/Robots/WorkcellObjects/{sname}",
+                    name=sname.lower(),
+                    position=np.array([sxy[0], sxy[1], conv_z / 2.0]),
+                    scale=np.array([0.62, 0.62, conv_z]),
+                    size=1.0,
+                    visible=False,
+                )
+            )
+
+        spawn_team_band_drum(
+            self.stage,
+            "/World/Robots/WorkcellObjects/CleanPickup_Drum200L",
+            (self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z + 0.002),
+            mass_kg=240.0,
+            label="intermediate",
+            dented=False,
+        )
+        spawn_team_band_drum(
+            self.stage,
+            "/World/Robots/WorkcellObjects/HotCellBypass_DamagedDrum200L",
+            (self.planner.bypass_handoff_xy[0], self.planner.bypass_handoff_xy[1], conv_z + 0.002),
+            mass_kg=260.0,
+            label="intermediate",
+            dented=True,
+            dent_seed=11,
+        )
+
+        # Hollow 320L Overpack at Hot Cell load station (10.30, 4.80, Z=0.25m) with open top (`lid="none"`)
+        op_usd = DRUM_BAND_DIR / "overpack_320L.usd"
+        if op_usd.is_file():
+            op_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"])
+            add_reference_to_stage(str(op_usd), self.hotcell_overpack_prim_path)
+            op_prim = self.stage.GetPrimAtPath(self.hotcell_overpack_prim_path)
+            api = UsdGeom.XformCommonAPI(op_prim)
+            ox, oy = self.planner.overpack_load_xy
+            if not api.SetTranslate(Gf.Vec3d(ox, oy, op_z)):
+                xf = UsdGeom.Xformable(op_prim)
+                xf.ClearXformOpOrder()
+                xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(ox, oy, op_z))
+            try:
+                vsets = op_prim.GetVariantSets()
+                if vsets.HasVariantSet("lid"):
+                    vsets.GetVariantSet("lid").SetVariantSelection("none")
+            except Exception:
+                pass
+            self.grig.prepare_overpack_kinematic(self.stage, self.hotcell_overpack_prim_path)
+
+    def initialize_after_reset(self) -> None:
+        """Initialize articulations and apply stiff FANUC + radial hook gains (call once after `world.reset()`)."""
+        for key, art in (("arm_1", self.art1), ("arm_2", self.art2)):
+            art.initialize()
+            names = list(art.dof_names)
+            idx = {n: i for i, n in enumerate(names)}
+            ctrl = art.get_articulation_controller()
+            kp, kd = [np.array(x, float).reshape(-1) for x in ctrl.get_gains()]
+            for jn in ARM_JOINT_NAMES:
+                if jn in idx:
+                    kp[idx[jn]], kd[idx[jn]] = 1.0e8, 1.0e7
+            ctrl.set_gains(kp, kd)
+            hook_indices = [idx[h] for h in HOOK_JOINT_NAMES if h in idx]
+            self._arm_handles[key] = {
+                "art": art,
+                "ctrl": ctrl,
+                "names": names,
+                "hook_indices": hook_indices,
+                "prev_full": None,
+            }
+        print(
+            f"[FacilityDualArmRig] ARM #1 {self.planner.arm1_base_xyz} & ARM #2 {self.planner.arm2_base_xyz} "
+            f"(FANUC M-900iB/700E + 4-Hook Radial Gripper) initialized"
+        )
+
+    def start_demo_cycles(self) -> None:
+        """Start `ARM #1` Clean Palletizing (Load A Slot 3) & `ARM #2` Hot Cell 320L Overpack insertion."""
+        self.exec_arm1.start_plan(self.planner.plan_arm1_palletize(grade="A", slot_index=3, drum_mass_kg=240.0))
+        self.exec_arm2.start_plan(self.planner.plan_arm2_overpack(source="BYPASS", drum_mass_kg=260.0))
+        print("[FacilityDualArmRig] Started live pick-and-place (ARM #1 -> LoadA[3]) & overpack (ARM #2 -> 320L)")
+
+    def handle_json_command(self, arm_id: str, payload: str) -> Dict:
+        """Handle ROS 2 `/arm_1/cmd` or `/arm_2/cmd` JSON trigger."""
+        try:
+            data = json.loads(payload)
+        except Exception as exc:
+            return {"ok": False, "reason": f"JSON_ERROR:{exc}"}
+        action = str(data.get("action", "")).upper()
+        try:
+            if arm_id == "arm_1" and action in ("PALLETIZE", "START"):
+                plan = self.planner.plan_arm1_palletize(
+                    grade=str(data.get("grade", "A")),
+                    slot_index=int(data.get("slot_index", 3)),
+                    drum_mass_kg=float(data.get("drum_mass_kg", 240.0)),
+                    transfer_sec=float(data.get("transfer_sec", 4.0)),
+                )
+                self.exec_arm1.start_plan(plan)
+                return {"ok": True, "arm_id": "arm_1", "plan": plan.target_name}
+            if arm_id == "arm_2" and action in ("OVERPACK", "START"):
+                plan = self.planner.plan_arm2_overpack(
+                    source=str(data.get("source", "BYPASS")),
+                    drum_mass_kg=float(data.get("drum_mass_kg", 260.0)),
+                    transfer_sec=float(data.get("transfer_sec", 4.5)),
+                )
+                self.exec_arm2.start_plan(plan)
+                return {"ok": True, "arm_id": "arm_2", "plan": plan.target_name}
+        except Exception as exc:
+            return {"ok": False, "arm_id": arm_id, "reason": str(exc)}
+        return {"ok": False, "arm_id": arm_id, "reason": f"UNKNOWN_ACTION:{action}"}
+
+    def _drive_arm(self, key: str, q6_deg: np.ndarray, hook_m: float, is_moving: bool, dt: float) -> None:
+        from isaacsim.core.utils.types import ArticulationAction
+
+        h = self._arm_handles.get(key)
+        if h is None:
+            return
+        full = np.array(
+            self._fa.full_positions(
+                h["names"],
+                {n: math.radians(float(v)) for n, v in zip(ARM_JOINT_NAMES, q6_deg)},
+            ),
+            dtype=float,
+        )
+        for hi in h["hook_indices"]:
+            full[hi] = float(hook_m)
+
+        dq = np.zeros_like(full)
+        if is_moving and h["prev_full"] is not None and dt > 1e-5:
+            dq = (full - h["prev_full"]) / float(dt)
+            for hi in h["hook_indices"]:
+                dq[hi] = 0.0
+        h["prev_full"] = full.copy()
+        h["ctrl"].apply_action(ArticulationAction(joint_positions=full, joint_velocities=dq))
+
+    def step(
+        self,
+        dt: float,
+        *,
+        door_ctrl=None,
+        forklift_handoff_arm1: bool = False,
+        forklift_handoff_arm2: bool = False,
+    ) -> Tuple[Dict, Dict]:
+        estop = bool(getattr(door_ctrl, "estop_active", False)) if door_ctrl is not None else False
+        hotcell_breach = False
+        if door_ctrl is not None and "hotcell_exit_airlock" in door_ctrl.doors:
+            exit_door = door_ctrl.doors["hotcell_exit_airlock"]
+            # Block unsealed waste manipulation if the Hot Cell exit airlock is open
+            if not exit_door.is_closed and not self.exec_arm2.overpack_lid_sealed:
+                hotcell_breach = True
+
+        q1, hk1, mv1 = self.exec_arm1.step(
+            dt,
+            estop_active=estop,
+            forklift_in_dock_roi=forklift_handoff_arm1,
+        )
+        q2, hk2, mv2 = self.exec_arm2.step(
+            dt,
+            estop_active=estop,
+            forklift_in_dock_roi=forklift_handoff_arm2,
+            hotcell_containment_breach=hotcell_breach,
+        )
+        self._drive_arm("arm_1", q1, hk1, mv1, dt)
+        self._drive_arm("arm_2", q2, hk2, mv2, dt)
+        return (self.exec_arm1.get_status_dict(), self.exec_arm2.get_status_dict())

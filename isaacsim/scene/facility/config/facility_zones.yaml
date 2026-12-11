@@ -402,8 +402,13 @@ lanes:
 
 robots:
   forklift_b:
+    prim_path: "/World/Robots/ForkliftB"
+    model: "ABB_Flexley_Stack_AMR_F702"
     spawn_xyz: [16.60, 10.20, 0.0]
+    spawn_z_m: 0.05
+    fork_heading_deg: 90.0                  # Forks facing North (+Y) along 7.25m central corridor
     home_xy: [16.60, 10.20]
+    decon_east_pad_xy: [21.10, 3.00]        # East Quarantine wheel-decon pad before returning West
   patrol_carter:
     spawn_xyz: [33.60, 13.20, 0.0]
     home_safe_xy: [33.60, 13.20]
