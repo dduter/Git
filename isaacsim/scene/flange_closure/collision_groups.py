@@ -18,8 +18,8 @@ and one bolt of eight then would not come loose again at 1.5 x the tightening to
 (doosan_p3020/sim/flange_bolt_check.py --driver joint).
 
 Measured (Isaac Sim 5.1, 240 Hz, P3020 driving two bolts, three runs each): 14.2 -> 10.8 ms per physics step.
-A collider that may touch a bolt and is left out of `Other` still works, it only costs more: it then meets the
-SDF mesh as well as the convex head.
+A collider that may touch a bolt and is left out of `Other` still works: it then meets the SDF mesh as well as
+the convex head. (Step time was the same with a socket resting on a bolt; not measured while tightening.)
 """
 from __future__ import annotations
 

@@ -70,6 +70,40 @@ bash isaacsim/doosan_p3020/sim/flange_bolt.sh --import                          
 - 카메라를 볼트 위에 수직으로 세우기: `Kinematics(tip='camera_color_optical_frame').ik_down((x, y, z))`.
 - 영상 아래쪽 가운데는 공구 하우징과 소켓이 가립니다.
 
+## 팀 코드에서 쓰기
+
+동작하는 전체 예시는 `sim/flange_bolt_check.py`입니다. 뼈대만 옮기면 이렇습니다.
+
+```python
+import sys; sys.path[:0] = ["isaacsim", "isaacsim/scene"]
+import numpy as np
+from doosan_p3020.bolt_runner import p3020_bolt_runner as p3020
+from flange_closure import collision_groups
+
+robot_prim = stage.DefinePrim("/World/Robot", "Xform")
+robot_prim.GetReferences().AddReference(str(p3020.USD))               # 로봇 베이스를 원하는 곳에 배치
+collision_groups.add_to_other(stage, "/World/Overpack/CollisionGroups", ["/World/Robot"])
+# … World 생성, robot = Articulation("/World/Robot"), world.reset() …
+
+tool = p3020.tool_info()                                              # config/bolt_runner.json
+kin = p3020.Kinematics()                                              # tip = bolt_runner_tcp
+arm = [robot.get_dof_index(name) for name in p3020.ARM]
+spindle = robot.get_dof_index(tool["joints"]["spindle"])
+
+q = kin.ik_down(np.array([x, y, z]) - robot_base_xyz)                 # 소켓 입구를 (x, y, z)에, 공구는 수직 아래
+robot.set_joint_position_targets(np.array([[q[n] for n in p3020.ARM]]), joint_indices=arm)
+p3020.gravity_feedforward(robot, arm)                                 # 초당 60회 반복
+
+# 모터 곡선: 정지토크 8 N·m, 무부하 240 rpm (+가 조임). 멈추면 kd = 0.5, 속도 0 으로 브레이크
+w = 240 * np.pi / 30
+kps, kds = robot.get_gains()
+kps[0, spindle], kds[0, spindle] = 0.0, 8.0 / w
+robot.set_gains(kps=kps, kds=kds)
+robot.set_joint_velocity_targets(np.array([[w]]), joint_indices=[spindle])
+```
+
+체결 순서는 볼트마다 이렇습니다: 볼트 머리 위 30 mm로 이동 → 30 rpm · 2 N·m로 천천히 돌리며 내려가 소켓을 머리에 씌움 → 240 rpm · 8 N·m로 조임 → 스핀들이 멈추면 즉시 모터 끔 → 상승. 대각 순서(0, 4, 2, 6, 1, 5, 3, 7)로 조입니다.
+
 ## 검증 결과
 
 Isaac Sim 5.1, 240 Hz, 볼트 0.5 kg(시뮬레이션용, 실제의 10배), 정지토크 8 N·m, 240 rpm, 본체 고정, RTX 5080 Laptop.

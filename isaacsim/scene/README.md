@@ -34,7 +34,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
 ## 플랜지 볼트 체결형 320L 오버팩
-너트 없이 볼트만 위에서 아래로 조이는 뚜껑 구조입니다. 볼트를 조이는 로봇과 검증은 [../doosan_p3020/README.md](../doosan_p3020/README.md)에 있습니다. 시설 씬의 표준 오버팩은 여전히 `assets/drum_overpack_band/overpack_320L.usd`이고, 이 에셋은 시설 씬에 아직 쓰이지 않습니다.
+너트 없이 볼트만 위에서 아래로 조이는 뚜껑 구조입니다. 에셋 사용법은 [assets/overpack_320l_flange/README.md](assets/overpack_320l_flange/README.md), 충돌 그룹은 [flange_closure/README.md](flange_closure/README.md), 볼트를 조이는 로봇과 검증은 [../doosan_p3020/README.md](../doosan_p3020/README.md)에 있습니다. 시설 씬의 표준 오버팩은 여전히 `assets/drum_overpack_band/overpack_320L.usd`이고, 이 에셋은 시설 씬에 아직 쓰이지 않습니다.
 
 | 경로 | 내용 |
 |---|---|
@@ -51,7 +51,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 - 볼트와 암나사는 NVIDIA Isaac Lab Factory M16 에셋(`factory_bolt_m16.usd`, `factory_nut_m16.usd`)을 수정 없이 참조합니다. 암나사는 Factory 너트의 SDF 충돌체를 뒤집어 플랜지 안에 고정한 것입니다. SDF 나사 접촉에는 GPU PhysX가 필요합니다.
 - 볼트는 뒤집힌 상태로, 원점(머리 윗면)이 `seated_origin_z`일 때 yaw `seated_yaw_deg`에서 나사산이 맞물립니다. 2 mm 올릴 때마다 한 바퀴입니다.
-- `FlangeReady/Closed.usda`에는 충돌 그룹이 들어 있습니다. 장면에 로봇을 더할 때는 `collision_groups.add_to_other(stage, '<조립 경로>/CollisionGroups', ['/World/Robot'])`로 `Other` 그룹에 넣습니다. 빠뜨려도 동작하지만 느려집니다(로봇이 볼트 2개를 조일 때 물리 스텝 10.8 → 14.2 ms).
+- `FlangeReady/Closed.usda`에는 충돌 그룹이 들어 있습니다. 장면에 로봇을 더할 때는 `collision_groups.add_to_other(stage, '<조립 경로>/CollisionGroups', ['/World/Robot'])`로 `Other` 그룹에 넣습니다. 그룹이 아예 없을 때와 비교해 로봇이 볼트 2개를 조이는 동안 물리 스텝이 14.2 → 10.8 ms로 줄었습니다.
 - 뚜껑은 따로 `Lid` 그룹이라 암나사 윗면에 계속 얹힙니다. 이걸 빼면 8개 동시 체결 후 1개가 풀리지 않았습니다.
 - 볼트 질량 0.5 kg은 실제의 10배입니다. 0.05 kg에서는 240 Hz, 솔버 32회 조건에서 2~5 kN 인발에 뚜껑이 빠졌습니다.
 
