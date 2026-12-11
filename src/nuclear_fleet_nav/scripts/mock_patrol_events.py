@@ -10,7 +10,7 @@ nuclear_sim_bridge (팀원 1), nuclear_vision (팀원 4), or Forklift B Nav2:
 Usage (after `ros_set && source install/setup.bash`):
   python3 src/nuclear_fleet_nav/scripts/mock_patrol_events.py --dose 1.8 --duration 15
   python3 src/nuclear_fleet_nav/scripts/mock_patrol_events.py --fallen-drum B
-  python3 src/nuclear_fleet_nav/scripts/mock_patrol_events.py --forklift-yield --x 23.0 --y 11.4 --hold-sec 10
+  python3 src/nuclear_fleet_nav/scripts/mock_patrol_events.py --forklift-yield --x 26.2 --y 12.35 --hold-sec 10
 """
 
 from __future__ import annotations
@@ -104,9 +104,9 @@ class MockPatrolEventInjector(Node):
             self._send_forklift_xy(block_x, block_y)
             time.sleep(0.25)
 
-        self.get_logger().info("[MOCK 지게차] Moving Forklift B away to West Hall (16.1, 9.5) so Nova Carter resumes...")
+        self.get_logger().info("[MOCK 지게차] Moving Forklift B away to West Hall (16.6, 10.2) so Nova Carter resumes...")
         for _ in range(12):
-            self._send_forklift_xy(16.1, 9.5)
+            self._send_forklift_xy(16.6, 10.2)
             time.sleep(0.25)
         self.get_logger().info("[MOCK 지게차] Yield test complete.")
 
@@ -152,8 +152,8 @@ def main() -> None:
     parser.add_argument("--estop", action="store_true", help="Trigger /nova_carter/estop=True")
     parser.add_argument("--reset-estop", action="store_true", help="Call /nova_carter/reset_estop service")
     parser.add_argument("--battery", type=float, default=None, help="Inject /nova_carter/battery_pct (e.g. 15.0)")
-    parser.add_argument("--x", type=float, default=23.0, help="X coordinate for mock fallen drum or forklift")
-    parser.add_argument("--y", type=float, default=11.4, help="Y coordinate for mock fallen drum or forklift")
+    parser.add_argument("--x", type=float, default=26.2, help="X coordinate for mock fallen drum or forklift")
+    parser.add_argument("--y", type=float, default=12.35, help="Y coordinate for mock fallen drum or forklift")
     parser.add_argument("--hold-sec", type=float, default=10.0, help="Seconds Forklift B holds position before clearing")
     args = parser.parse_args()
 

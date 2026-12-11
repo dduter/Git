@@ -1,11 +1,16 @@
-"""Isaac Sim 5.1.0 Modular USD Builder for Revised 29.5m x 17.8m Nuclear Waste Facility.
+"""Isaac Sim 5.1.0 Modular USD Builder for Realistic Mid-Scale 36.0m x 20.0m Nuclear Waste Facility.
 
 Pure Isaac Sim builder (zero ROS 2 imports, CPU import-safe with lazy pxr imports):
+- Zone-graded concrete radiation shielding (0.80m outer, 1.00m central/divider, 0.60m Hot Cell)
+  + lightweight UsdPreviewSurface Lead-Glass viewing windows (opacity=0.42, zero refraction overhead)
 - Solid North wall (no north empty-pallet tunnels or cross-transfer rails)
 - FloorBase raised +2mm (top surface Z=+0.002m) to eliminate ground-plane grid bleed-through
 - Painted grid-aligned floor marking squares for Load A (7 o'clock), Load B (5 o'clock),
   immediate south Buffer A/B (0.70m edge gap), and NE Empty Pallet Stack
-- Extended intake mainline conveyor to X=10.65m for ARM #1 at (12.50, 14.55)
+- 32-Slot East Storage rendered via USD PointInstancer (64 Clean 200L drums + 16 Sealed 320L Overpacks)
+  + 4 invisible Consolidated Block Box Colliders (zero FPS degradation)
+- Lightweight non-colliding 3-Stage Airlock & Wheel Decon Stations (WASH -> AIR_DRY -> RPM_VERIFY)
+  with live overhead status beacons
 - Fixed vision camera prims (Cam1_IntakeScanner, Cam2_PalletizingOverhead) ready for 5Hz/On-Demand
 - Single PhysicsScene across the whole world (30 FPS+ target)
 """
@@ -14,7 +19,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 _SCENE_DIR = Path(__file__).resolve().parents[1]
 if str(_SCENE_DIR) not in sys.path:
@@ -31,6 +36,15 @@ from facility.mockup_pallet_factory import (  # noqa: E402
     spawn_mockup_2x2_pallet,
     spawn_overpack_320l_on_pallet,
 )
+
+
+DECON_BEACON_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = {
+    "IDLE": ((0.36, 0.40, 0.45), (0.02, 0.03, 0.04)),
+    "WASH": ((0.12, 0.52, 0.96), (0.05, 0.25, 0.55)),
+    "AIR_DRY": ((0.96, 0.68, 0.10), (0.50, 0.32, 0.03)),
+    "RPM_VERIFY": ((0.12, 0.86, 0.38), (0.05, 0.45, 0.16)),
+    "PASS": ((0.12, 0.86, 0.38), (0.05, 0.45, 0.16)),
+}
 
 
 def _preview_mat(
@@ -120,13 +134,149 @@ def _add_floor_marking_square(
     cx, cy = float(center_xy[0]), float(center_xy[1])
     sx, sy = float(size_xy[0]), float(size_xy[1])
     bw = 0.08
-    # Inner fill pad
     _add_box(stage, f"{root_path}/FloorMarkings/{name}_Pad", (cx, cy, z_top - 0.002), (sx, sy, 0.004), fill_mat, collide=False)
-    # 4 safety border strips around the perimeter
     _add_box(stage, f"{root_path}/FloorMarkings/{name}_BorderN", (cx, cy + sy / 2.0 + bw / 2.0, z_top), (sx + 2 * bw, bw, 0.006), border_mat, collide=False)
     _add_box(stage, f"{root_path}/FloorMarkings/{name}_BorderS", (cx, cy - sy / 2.0 - bw / 2.0, z_top), (sx + 2 * bw, bw, 0.006), border_mat, collide=False)
     _add_box(stage, f"{root_path}/FloorMarkings/{name}_BorderW", (cx - sx / 2.0 - bw / 2.0, cy, z_top), (bw, sy, 0.006), border_mat, collide=False)
     _add_box(stage, f"{root_path}/FloorMarkings/{name}_BorderE", (cx + sx / 2.0 + bw / 2.0, cy, z_top), (bw, sy, 0.006), border_mat, collide=False)
+
+
+def _add_3stage_decon_station(
+    stage,
+    root_path: str,
+    looks_path: str,
+    station_name: str,
+    center_xy: Tuple[float, float],
+    size_xy: Tuple[float, float],
+    axis: str,
+    beacon_z: float,
+    mats: Dict,
+):
+    """Build a zero-FPS-overhead 3-Stage Decon Station (floor grating + air-knife + RPM + status beacon).
+
+    All visual primitives have `collide=False` and zero fluid/particle emitters.
+    Returns the UsdShade.Shader of the overhead status beacon for O(1) color updates.
+    """
+    from pxr import Gf, Sdf, UsdGeom, UsdShade
+
+    base = f"{root_path}/DeconStations/{station_name}"
+    UsdGeom.Xform.Define(stage, base)
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    sx, sy = float(size_xy[0]), float(size_xy[1])
+
+    # [1/3 WASH] Recessed stainless floor grating strips
+    for idx, frac in enumerate((-0.30, 0.0, 0.30)):
+        if axis == "y":
+            gpos = (cx, cy + frac * sy, 0.009)
+            gsize = (sx * 0.82, 0.20, 0.008)
+        else:
+            gpos = (cx + frac * sx, cy, 0.009)
+            gsize = (0.20, sy * 0.82, 0.008)
+        _add_box(stage, f"{base}/WashGrate_{idx}", gpos, gsize, mats["steel_grating"], collide=False)
+
+    # [2/3 AIR_DRY] High-velocity side air-knife manifold rails & [3/3 RPM_VERIFY] exit monitor pillars
+    if axis == "y":
+        ak_offsets = ((cx - sx / 2 + 0.14, cy), (cx + sx / 2 - 0.14, cy))
+        rpm_offsets = ((cx - sx / 2 + 0.16, cy + sy / 2 - 0.24), (cx + sx / 2 - 0.16, cy + sy / 2 - 0.24))
+    else:
+        ak_offsets = ((cx, cy - sy / 2 + 0.14), (cx, cy + sy / 2 - 0.14))
+        rpm_offsets = ((cx - sx / 2 + 0.24, cy - sy / 2 + 0.16), (cx - sx / 2 + 0.24, cy + sy / 2 - 0.16))
+
+    for idx, (ax_x, ax_y) in enumerate(ak_offsets):
+        _add_cyl(stage, f"{base}/AirKnifeManifold_{idx}", (ax_x, ax_y, 0.65), 0.055, 1.25, mats["steel_stainless"], collide=False)
+    for idx, (rx, ry) in enumerate(rpm_offsets):
+        _add_box(stage, f"{base}/RPMVerifyPillar_{idx}", (rx, ry, 0.90), (0.16, 0.16, 1.75), mats["scanner_yellow"], collide=False)
+
+    # Dedicated live status beacon material (IDLE=Slate, WASH=Blue, AIR_DRY=Amber, RPM_VERIFY/PASS=Green)
+    bmat_path = f"{looks_path}/DeconBeacon_{station_name}"
+    bmat = UsdShade.Material.Define(stage, bmat_path)
+    bshader = UsdShade.Shader.Define(stage, f"{bmat_path}/Shader")
+    bshader.CreateIdAttr("UsdPreviewSurface")
+    idle_diff, idle_em = DECON_BEACON_COLORS["IDLE"]
+    bshader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*idle_diff))
+    bshader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*idle_em))
+    bshader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.25)
+    bmat.CreateSurfaceOutput().ConnectToSource(bshader.ConnectableAPI(), "surface")
+
+    _add_cyl(stage, f"{base}/StatusBeacon", (cx, cy, beacon_z), 0.18, 0.24, bmat, collide=False)
+    return bshader
+
+
+def _build_instanced_storage_bays(stage, root_path: str, cfg: Dict) -> Dict[str, int]:
+    """Render 32 storage slots (64 Clean 200L drums + 16 Sealed 320L Overpacks) via USD PointInstancer
+    plus 4 invisible (`purpose=guide`) consolidated block colliders for maximum FPS.
+    """
+    from pxr import Gf, Sdf, UsdGeom, Vt
+
+    sm_root = f"{root_path}/StorageMockups"
+    UsdGeom.Xform.Define(stage, sm_root)
+
+    # 1. Clean 2x2 4-Drum Pallet PointInstancer (Bay A & Bay B = 16 pallets = 64 drums)
+    clean_inst_path = f"{sm_root}/CleanPalletInstancer"
+    clean_inst = UsdGeom.PointInstancer.Define(stage, clean_inst_path)
+    UsdGeom.Scope.Define(stage, f"{clean_inst_path}/Prototypes")
+    proto_a = f"{clean_inst_path}/Prototypes/Proto_GradeA"
+    proto_b = f"{clean_inst_path}/Prototypes/Proto_GradeB"
+    spawn_mockup_2x2_pallet(stage, proto_a, (0.0, 0.0, 0.0), grade_label="A", num_drums=4, collide=False)
+    spawn_mockup_2x2_pallet(stage, proto_b, (0.0, 0.0, 0.0), grade_label="B", num_drums=4, collide=False)
+    clean_inst.GetPrototypesRel().SetTargets([Sdf.Path(proto_a), Sdf.Path(proto_b)])
+
+    clean_indices: List[int] = []
+    clean_positions = []
+    for proto_idx, zid in enumerate(("A", "B")):
+        for sxy in cfg["storage_zones"].get(zid, {}).get("slots_xy", []):
+            clean_indices.append(proto_idx)
+            clean_positions.append(Gf.Vec3f(float(sxy[0]), float(sxy[1]), 0.01))
+    clean_inst.GetProtoIndicesAttr().Set(Vt.IntArray(clean_indices))
+    clean_inst.GetPositionsAttr().Set(Vt.Vec3fArray(clean_positions))
+
+    # 2. Quarantine 320L Shielded Overpack PointInstancer (Q1 & Q2 = 16 sealed overpacks)
+    quar_inst_path = f"{sm_root}/QuarantineOverpackInstancer"
+    quar_inst = UsdGeom.PointInstancer.Define(stage, quar_inst_path)
+    UsdGeom.Scope.Define(stage, f"{quar_inst_path}/Prototypes")
+    proto_q = f"{quar_inst_path}/Prototypes/Proto_Overpack320L"
+    spawn_overpack_320l_on_pallet(stage, proto_q, (0.0, 0.0, 0.0), lid_sealed=True, collide=False)
+    quar_inst.GetPrototypesRel().SetTargets([Sdf.Path(proto_q)])
+
+    quar_indices: List[int] = []
+    quar_positions = []
+    for zid in ("Q1", "Q2"):
+        for sxy in cfg["storage_zones"].get(zid, {}).get("slots_xy", []):
+            quar_indices.append(0)
+            quar_positions.append(Gf.Vec3f(float(sxy[0]), float(sxy[1]), 0.01))
+    quar_inst.GetProtoIndicesAttr().Set(Vt.IntArray(quar_indices))
+    quar_inst.GetPositionsAttr().Set(Vt.Vec3fArray(quar_positions))
+
+    # 3. 4 Consolidated Block Box Colliders (1 invisible guide AABB per 4x2 zone)
+    col_root = f"{sm_root}/BlockColliders"
+    UsdGeom.Scope.Define(stage, col_root)
+    collider_count = 0
+    for zid, zspec in cfg["storage_zones"].items():
+        slots = zspec.get("slots_xy", [])
+        if not slots:
+            continue
+        half_pad = 0.65 if zid in ("A", "B") else 0.55
+        box_h = 1.05 if zid in ("A", "B") else 1.16
+        xs = [float(s[0]) for s in slots]
+        ys = [float(s[1]) for s in slots]
+        x0, x1 = min(xs) - half_pad, max(xs) + half_pad
+        y0, y1 = min(ys) - half_pad, max(ys) + half_pad
+        col_cube, _ = _add_box(
+            stage,
+            f"{col_root}/Collider_{zid}",
+            ((x0 + x1) / 2.0, (y0 + y1) / 2.0, box_h / 2.0),
+            (x1 - x0, y1 - y0, box_h),
+            mat=None,
+            collide=True,
+        )
+        UsdGeom.Imageable(col_cube.GetPrim()).CreatePurposeAttr(UsdGeom.Tokens.guide)
+        collider_count += 1
+
+    return {
+        "clean_instanced_pallets": len(clean_positions),
+        "quarantine_instanced_overpacks": len(quar_positions),
+        "consolidated_block_colliders": collider_count,
+    }
 
 
 def _try_reference_asset(
@@ -176,7 +326,7 @@ def build_facility_scene(
     include_storage_mockups: bool = True,
     add_lighting: bool = True,
 ) -> Dict[str, object]:
-    """Build the revised 29.5m x 17.8m Nuclear Waste Facility USD scene on `stage`."""
+    """Build the realistic mid-scale 36.0m x 20.0m Nuclear Waste Facility USD scene on `stage`."""
     from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
 
     if cfg is None:
@@ -197,6 +347,9 @@ def build_facility_scene(
 
     mats = {
         "concrete_formed": _preview_mat(stage, f"{looks}/ConcreteFormed", (0.56, 0.58, 0.60), 0.05, 0.82),
+        "concrete_heavy": _preview_mat(stage, f"{looks}/ConcreteHeavy", (0.44, 0.47, 0.50), 0.08, 0.85),
+        "lead_glass": _preview_mat(stage, f"{looks}/LeadGlass", (0.88, 0.78, 0.22), 0.12, 0.10, opacity=0.42),
+        "steel_grating": _preview_mat(stage, f"{looks}/SteelGrating", (0.36, 0.40, 0.44), 0.75, 0.38),
         "floor_clean": _preview_mat(stage, f"{looks}/FloorClean", (0.34, 0.37, 0.40), 0.08, 0.55),
         "floor_isolation": _preview_mat(stage, f"{looks}/FloorIsolation", (0.32, 0.24, 0.24), 0.08, 0.58),
         "steel_carbon": _preview_mat(stage, f"{looks}/SteelCarbon", (0.28, 0.31, 0.35), 0.65, 0.42),
@@ -227,7 +380,21 @@ def build_facility_scene(
 
     cx_w = float(cfg["facility"]["central_wall_x_m"])
     cy_d = float(cfg["facility"]["storage_divider_y_m"])
-    _add_box(stage, f"{root_path}/FloorOverlay_Isolation", ((cx_w + float(b["x_max"])) / 2, cy_d / 2, 0.005), (float(b["x_max"]) - cx_w - 0.5, cy_d - 0.4, 0.006), mats["floor_isolation"], collide=False)
+    t_outer = float(cfg["facility"]["shielding_wall_thickness_m"])
+    t_central = float(cfg["facility"].get("central_wall_thickness_m", t_outer))
+    t_div = float(cfg["facility"].get("storage_divider_thickness_m", t_outer))
+    iso_x0 = cx_w + t_central / 2.0
+    iso_x1 = float(b["x_max"]) - t_outer
+    iso_y0 = float(b["y_min"]) + t_outer
+    iso_y1 = cy_d - t_div / 2.0
+    _add_box(
+        stage,
+        f"{root_path}/FloorOverlay_Isolation",
+        ((iso_x0 + iso_x1) / 2.0, (iso_y0 + iso_y1) / 2.0, 0.005),
+        (iso_x1 - iso_x0, iso_y1 - iso_y0, 0.006),
+        mats["floor_isolation"],
+        collide=False,
+    )
 
     # Painted floor-marked pallet zones (Load A 7시, Load B 5시, South Buffer A/B, NE Empty Stack)
     UsdGeom.Xform.Define(stage, f"{root_path}/FloorMarkings")
@@ -244,16 +411,18 @@ def build_facility_scene(
     qs = cfg["robots"]["patrol_carter"]["q_safe_xy"]
     _add_box(stage, f"{root_path}/ZonePad_HOME_SAFE", (hs[0], hs[1], 0.007), (1.5, 1.5, 0.008), mats["safety_green"], collide=False)
     _add_box(stage, f"{root_path}/ZonePad_Q_SAFE", (qs[0], qs[1], 0.007), (1.5, 1.5, 0.008), mats["safety_amber"], collide=False)
-    qd_xy = cfg["gates"]["quarantine_auto_door"]["center_xy"]
-    _add_box(stage, f"{root_path}/ZonePad_WheelDecon", (qd_xy[0], qd_xy[1], 0.007), (2.2, 2.6, 0.008), mats["safety_green"], collide=False)
+    qd_spec = cfg["gates"]["quarantine_auto_door"]
+    qd_decon_xy = qd_spec.get("decon_checkpoint_xy", qd_spec["center_xy"])
+    _add_box(stage, f"{root_path}/ZonePad_WheelDecon", (qd_decon_xy[0], qd_decon_xy[1], 0.007), (2.2, 2.6, 0.008), mats["safety_green"], collide=False)
 
-    # 2. Structural & Shielding Walls (solid North wall)
+    # 2. Structural & Zone-Graded Shielding Walls (0.80m outer, 1.00m central/divider, 0.60m Hot Cell + Lead-Glass)
     UsdGeom.Xform.Define(stage, f"{root_path}/Walls")
     for wb in compute_facility_walls(cfg):
         _add_box(stage, f"{root_path}/Walls/{wb.name}", (wb.cx, wb.cy, wb.cz), (wb.sx, wb.sy, wb.sz), mats.get(wb.material, mats["concrete_formed"]), collide=wb.collide)
 
     # 3. External Shielded Supply Tunnels (Intake West + South 320L ONLY; North tunnels removed!)
     UsdGeom.Xform.Define(stage, f"{root_path}/Tunnels")
+
     def _build_tunnel(name: str, rect_xy, height: float, mat_key: str = "steel_carbon"):
         x0, y0, x1, y1 = [float(v) for v in rect_xy]
         t = 0.14
@@ -268,9 +437,10 @@ def build_facility_scene(
     _build_tunnel("IntakeTunnel", cfg["conveyors"]["intake_mainline"]["tunnel_rect_xy"], 1.80)
     _build_tunnel("SouthOverpackSupply", cfg["pallet_lanes"]["south_overpack_lane"]["tunnel_rect_xy"], 1.80)
 
-    # 4. Industrial Safety Auto-Doors & Shutters
+    # 4. Industrial Safety Auto-Doors, Shutters & 3-Stage Decon Visual Stations
     UsdGeom.Xform.Define(stage, f"{root_path}/Doors")
     UsdGeom.Xform.Define(stage, f"{root_path}/Shutters")
+    UsdGeom.Xform.Define(stage, f"{root_path}/DeconStations")
     door_ops: Dict[str, Dict] = {}
 
     for gate_id, g in cfg["gates"].items():
@@ -294,8 +464,9 @@ def build_facility_scene(
             _, op_s = _add_box(stage, f"{prim_path}/LeafSouth", (gx, gy - half_w / 2.0, h / 2.0), (thick, half_w - 0.04, h), dmat, collide=True)
             door_ops[gate_id] = {"mode": "bipart_y", "center": (gx, gy, h / 2.0), "half_w": half_w, "op_pos": op_n, "op_neg": op_s, "spec": g}
             if g.get("rpm_monitor_enabled"):
-                _add_box(stage, f"{prim_path}/RPM_North", (gx - 0.38, gy + w / 2 + 0.16, 1.35), (0.28, 0.24, 2.70), mats["scanner_yellow"], collide=False)
-                _add_box(stage, f"{prim_path}/RPM_South", (gx - 0.38, gy - w / 2 - 0.16, 1.35), (0.28, 0.24, 2.70), mats["scanner_yellow"], collide=False)
+                rpm_off = max(0.55, t_central / 2.0 + 0.18)
+                _add_box(stage, f"{prim_path}/RPM_North", (gx - rpm_off, gy + w / 2 + 0.16, 1.35), (0.28, 0.24, 2.70), mats["scanner_yellow"], collide=False)
+                _add_box(stage, f"{prim_path}/RPM_South", (gx - rpm_off, gy - w / 2 - 0.16, 1.35), (0.28, 0.24, 2.70), mats["scanner_yellow"], collide=False)
         elif axis == "x":
             _, op_s = _add_box(stage, f"{prim_path}/Leaf", (gx, gy, h / 2.0), (w - 0.04, thick, h), dmat, collide=True)
             door_ops[gate_id] = {"mode": "slide_x", "center": (gx, gy, h / 2.0), "width": w, "op": op_s, "spec": g}
@@ -307,7 +478,38 @@ def build_facility_scene(
             _, op_z = _add_box(stage, f"{prim_path}/ShutterLeaf", (gx, gy, z_base + h / 2.0), (sx_sh, sy_sh, h), dmat, collide=is_floor_door)
             door_ops[gate_id] = {"mode": "rise_z", "center": (gx, gy, z_base + h / 2.0), "height": h, "op": op_z, "spec": g}
 
-    # 5. 3-Branch Radiation-Ordered Conveyor Structures (Mainline extended to X=10.95m; North pallet rails removed!)
+    # Build 3-Stage Decon visual stations (Patrol Airlock & Quarantine Wheel Decon Pit)
+    pa_spec = cfg["enclosures"]["patrol_airlock"]
+    pa_rect = [float(v) for v in pa_spec["rect_xy"]]
+    pa_beacon = _add_3stage_decon_station(
+        stage,
+        root_path,
+        looks,
+        "PatrolAirlockDecon",
+        tuple(pa_spec["center_xy"]),
+        (pa_rect[2] - pa_rect[0] - 0.30, pa_rect[3] - pa_rect[1] - 0.40),
+        axis="y",
+        beacon_z=float(pa_spec["height_m"]) + 0.18,
+        mats=mats,
+    )
+    if "patrol_airlock_north" in door_ops:
+        door_ops["patrol_airlock_north"]["beacon_shader"] = pa_beacon
+
+    qd_beacon = _add_3stage_decon_station(
+        stage,
+        root_path,
+        looks,
+        "QuarantineWheelDecon",
+        (float(qd_decon_xy[0]), float(qd_decon_xy[1])),
+        (2.10, 2.50),
+        axis="x",
+        beacon_z=3.35,
+        mats=mats,
+    )
+    if "quarantine_auto_door" in door_ops:
+        door_ops["quarantine_auto_door"]["beacon_shader"] = qd_beacon
+
+    # 5. 3-Branch Radiation-Ordered Conveyor Structures (config-driven coordinates)
     UsdGeom.Xform.Define(stage, f"{root_path}/Conveyors")
     cz = float(cfg["conveyors"]["surface_z_m"])
     bw = float(cfg["conveyors"]["belt_width_m"])
@@ -320,24 +522,51 @@ def build_facility_scene(
         if enclosed:
             _add_box(stage, f"{root_path}/Conveyors/{name}_ShieldHood", (cx_s, cy_s, cz + 0.65), (sx_s + 0.14, sy_s + 0.14, 1.25), mats["bypass_shield"], collide=False)
 
-    pickup_x = float(cfg["conveyors"]["intake_mainline"]["clean_pickup_xy"][0])
-    _conv_seg("Mainline_Intake", -1.40, 14.55, pickup_x + 0.30, 14.55, mats["conv_belt_clean"])
-    sx_sc, sy_sc = cfg["conveyors"]["intake_mainline"]["scanner_xy"]
+    im = cfg["conveyors"]["intake_mainline"]
+    spawn_x = float(im["spawn_xy"][0])
+    mainline_y = float(im["scanner_xy"][1])
+    pickup_x = float(im["clean_pickup_xy"][0])
+    _conv_seg("Mainline_Intake", spawn_x - 0.20, mainline_y, pickup_x + 0.30, mainline_y, mats["conv_belt_clean"])
+    sx_sc, sy_sc = [float(v) for v in im["scanner_xy"]]
     _add_box(stage, f"{root_path}/Conveyors/Scanner_PostN", (sx_sc, sy_sc + 0.62, 1.10), (0.45, 0.18, 2.20), mats["scanner_yellow"], collide=False)
     _add_box(stage, f"{root_path}/Conveyors/Scanner_PostS", (sx_sc, sy_sc - 0.62, 1.10), (0.45, 0.18, 2.20), mats["scanner_yellow"], collide=False)
     _add_box(stage, f"{root_path}/Conveyors/Scanner_Top", (sx_sc, sy_sc, 2.12), (0.50, 1.42, 0.24), mats["scanner_yellow"], collide=False)
 
-    _conv_seg("Bypass_South", 3.15, 14.10, 3.15, 2.50, mats["conv_belt_high"], enclosed=True)
-    _conv_seg("Bypass_East", 3.15, 2.50, 7.90, 2.50, mats["conv_belt_high"], enclosed=True)
-    _conv_seg("Decon_Intake", 5.05, 14.10, 5.05, 8.50, mats["conv_belt_decon"])
-    _conv_seg("Decon_PassReturn", 6.45, 8.50, 6.45, 14.10, mats["conv_belt_clean"])
-    _conv_seg("Decon_FailDirect", 6.30, 5.60, 7.95, 5.60, mats["conv_belt_high"])
+    by_wps = cfg["conveyors"]["enclosed_bypass_tunnel"]["waypoints_xy"]
+    by_x0, by_y1, by_x2 = float(by_wps[0][0]), float(by_wps[1][1]), float(by_wps[-1][0])
+    _conv_seg("Bypass_South", by_x0, mainline_y - 0.45, by_x0, by_y1, mats["conv_belt_high"], enclosed=True)
+    _conv_seg("Bypass_East", by_x0, by_y1, by_x2, by_y1, mats["conv_belt_high"], enclosed=True)
+
+    di_x, di_y = [float(v) for v in cfg["gates"]["decon_intake_shutter"]["center_xy"]]
+    dp_x, dp_y = [float(v) for v in cfg["gates"]["decon_pass_shutter"]["center_xy"]]
+    df_x, df_y = [float(v) for v in cfg["gates"]["decon_fail_shutter"]["center_xy"]]
+    _conv_seg("Decon_Intake", di_x, mainline_y - 0.45, di_x, di_y, mats["conv_belt_decon"])
+    _conv_seg("Decon_PassReturn", dp_x, dp_y, dp_x, mainline_y - 0.45, mats["conv_belt_clean"])
+    _conv_seg("Decon_FailDirect", df_x - 0.90, df_y, df_x + 0.75, df_y, mats["conv_belt_high"])
 
     # South 320L Overpack lane ONLY (North pallet rails removed)
     op_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"])
     op_w = float(cfg["pallet_lanes"]["lane_width_m"])
-    _add_box(stage, f"{root_path}/Conveyors/SouthOverpack_In", (10.20, 1.50, op_z / 2), (op_w, 5.20, op_z), mats["conv_frame"], collide=True)
-    _add_box(stage, f"{root_path}/Conveyors/HotCell_ExitDock", (11.55, 3.80, op_z / 2), (3.40, op_w, op_z), mats["conv_frame"], collide=True)
+    so_lane = cfg["pallet_lanes"]["south_overpack_lane"]
+    so_spawn_y = float(so_lane["spawn_xy"][1])
+    so_load_x, so_load_y = [float(v) for v in so_lane["load_xy"]]
+    so_exit_x, so_exit_y = [float(v) for v in so_lane["exit_dock_xy"]]
+    _add_box(
+        stage,
+        f"{root_path}/Conveyors/SouthOverpack_In",
+        (so_load_x, (so_spawn_y + so_load_y) / 2.0, op_z / 2.0),
+        (op_w, abs(so_load_y - so_spawn_y) + 0.40, op_z),
+        mats["conv_frame"],
+        collide=True,
+    )
+    _add_box(
+        stage,
+        f"{root_path}/Conveyors/HotCell_ExitDock",
+        ((so_load_x + so_exit_x) / 2.0 + 0.15, so_exit_y, op_z / 2.0),
+        (abs(so_exit_x - so_load_x) + 1.10, op_w, op_z),
+        mats["conv_frame"],
+        collide=True,
+    )
 
     # 6. Decon Booth, Hot Cell, Lid Magazine & Floor-Placed Mockup Pallets
     UsdGeom.Xform.Define(stage, f"{root_path}/Equipment")
@@ -361,20 +590,13 @@ def build_facility_scene(
     for k in range(3):
         spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/EmptyStack_{k}", (em_xy[0], em_xy[1], 0.01 + k * 0.16), grade_label="EMPTY", num_drums=0, collide=False)
 
-    op_xy = cfg["pallet_lanes"]["south_overpack_lane"]["load_xy"]
-    ex_xy = cfg["pallet_lanes"]["south_overpack_lane"]["exit_dock_xy"]
-    spawn_overpack_320l_on_pallet(stage, f"{root_path}/Pallets/ActiveOverpackInCell", (op_xy[0], op_xy[1], op_z), lid_sealed=False, collide=False)
-    spawn_overpack_320l_on_pallet(stage, f"{root_path}/Pallets/SealedExitDockSample", (ex_xy[0], ex_xy[1], op_z), lid_sealed=True, collide=False)
+    spawn_overpack_320l_on_pallet(stage, f"{root_path}/Pallets/ActiveOverpackInCell", (so_load_x, so_load_y, op_z), lid_sealed=False, collide=False)
+    spawn_overpack_320l_on_pallet(stage, f"{root_path}/Pallets/SealedExitDockSample", (so_exit_x, so_exit_y, op_z), lid_sealed=True, collide=False)
 
-    # 7. Storage Bays Mockup Pallets
+    # 7. 32-Slot Storage Bays via USD PointInstancer + 4 Consolidated Block Colliders
+    instancer_stats = {}
     if include_storage_mockups:
-        UsdGeom.Xform.Define(stage, f"{root_path}/StorageMockups")
-        for zone_id, zspec in cfg["storage_zones"].items():
-            for idx, sxy in enumerate(zspec["slots_xy"]):
-                if zone_id in ("A", "B"):
-                    spawn_mockup_2x2_pallet(stage, f"{root_path}/StorageMockups/{zone_id}_Slot_{idx}", (float(sxy[0]), float(sxy[1]), 0.01), grade_label=zone_id, num_drums=4, collide=True)
-                else:
-                    spawn_overpack_320l_on_pallet(stage, f"{root_path}/StorageMockups/{zone_id}_Slot_{idx}", (float(sxy[0]), float(sxy[1]), 0.01), lid_sealed=True, collide=True)
+        instancer_stats = _build_instanced_storage_bays(stage, root_path, cfg)
 
     # 8. Fixed Vision Camera Prims (2 total: Cam1_IntakeScanner & Cam2_PalletizingOverhead)
     UsdGeom.Xform.Define(stage, f"{root_path}/Cameras")
@@ -418,11 +640,16 @@ def build_facility_scene(
         "door_ops": door_ops,
         "config": cfg,
         "metrics": metrics,
+        "instancer_stats": instancer_stats,
     }
 
 
-def apply_door_open_fractions(door_ops: Dict[str, Dict], open_fractions: Dict[str, float]) -> None:
-    """Update USD door/shutter prim transforms from AutoDoorController open_fraction [0.0..1.0]."""
+def apply_door_open_fractions(
+    door_ops: Dict[str, Dict],
+    open_fractions: Dict[str, float],
+    decon_substages: Optional[Dict[str, str]] = None,
+) -> None:
+    """Update USD door/shutter prim transforms and 3-stage decon status beacon colors."""
     from pxr import Gf
 
     for gate_id, frac in open_fractions.items():
@@ -444,3 +671,10 @@ def apply_door_open_fractions(door_ops: Dict[str, Dict], open_fractions: Dict[st
         elif mode == "rise_z":
             h = float(info["height"])
             info["op"].Set(Gf.Vec3d(gx, gy, gz + f * h))
+
+        if decon_substages is not None and "beacon_shader" in info:
+            sub = decon_substages.get(gate_id, "IDLE")
+            diff_rgb, em_rgb = DECON_BEACON_COLORS.get(sub, DECON_BEACON_COLORS["IDLE"])
+            bshader = info["beacon_shader"]
+            bshader.GetInput("diffuseColor").Set(Gf.Vec3f(*diff_rgb))
+            bshader.GetInput("emissiveColor").Set(Gf.Vec3f(*em_rgb))

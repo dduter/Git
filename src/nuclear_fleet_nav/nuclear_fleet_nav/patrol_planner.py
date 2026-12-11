@@ -63,10 +63,16 @@ class PatrolPlanner:
         self.zone_dose_alert_msvh: float = float(rf.get("zone_dose_alert_msvh", 1.0))
         self.decon_dwell_sec: float = float(rules.get("quarantine_decon_checkpoint_sec", 0.0))
         central_wall_x = facility_zones.get("facility", {}).get("central_wall_x_m")
+        t_central = float(
+            facility_zones.get("facility", {}).get(
+                "central_wall_thickness_m",
+                facility_zones.get("facility", {}).get("shielding_wall_thickness_m", 0.70),
+            )
+        )
         self.has_patrol_airlock: bool = "patrol_airlock" in facility_zones.get("enclosures", {}) or "clean_auto_door" in facility_zones.get("gates", {})
         self.storage_divider_y: float = float(facility_zones.get("facility", {}).get("storage_divider_y_m", -0.3))
         self.east_storage_x_min: float = float(central_wall_x) if central_wall_x is not None else 0.0
-        self.keepout_x_max_m: float = (float(central_wall_x) + 0.35) if central_wall_x is not None else 0.35
+        self.keepout_x_max_m: float = (float(central_wall_x) + t_central / 2.0) if central_wall_x is not None else 0.35
 
         lanes = facility_zones["lanes"]
         self.clean_lane_y: float = float(lanes["clean_lane"]["y_center_m"])

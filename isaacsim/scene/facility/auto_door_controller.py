@@ -1,10 +1,12 @@
-"""Industrial Safety Auto-Door & Dual-Door Airlock Interlock Controller.
+"""Industrial Safety Auto-Door, Dual-Door Airlock & 3-Stage Decon Protocol Controller.
 
 CPU import-safe state machine enforcing:
 - ISO 13849 PLd + RPM Radiation Portal Monitor interlock on Clean Auto-Door
-- Quarantine Auto-Door 3.0s Wheel Decon dwell before exit
+- 3-Stage Airlock & Wheel Decon Protocol (`WASH -> AIR_DRY -> RPM_VERIFY`) when exiting
+  Quarantine / Isolation Room (60.0s real plant spec: 25s WASH + 20s AIR_DRY + 15s RPM_VERIFY)
+- Configurable Digital-Twin Decon Time-Scaling (`decon_time_scale`, default `15.0x` -> `4.0s` demo dwell;
+  `1.0x` -> `60.0s` 1:1 real-time plant cycle) without altering robot driving physics
 - Patrol Airlock strict dual-door mutual exclusion (ZERO simultaneous open / zero air backflow)
-  plus mandatory 3.0s decon dwell when exiting Isolation Room (South -> North)
 - Sealed Overpack Hot Cell lid-sealed + negative-pressure containment interlock
 - Decon Booth negative-pressure shutter interlocks (PASS vs Direct FAIL)
 - Global E-Stop fail-safe close across every door & shutter
@@ -12,11 +14,11 @@ CPU import-safe state machine enforcing:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 _SCENE_DIR = Path(__file__).resolve().parents[1]
 if str(_SCENE_DIR) not in sys.path:
@@ -41,6 +43,7 @@ class DoorState:
     travel_m: float
     interlock_group: Optional[str] = None
     interlock_partner: Optional[str] = None
+    decon_real_spec_sec: float = 0.0
     decon_dwell_sec: float = 0.0
     rpm_monitor_enabled: bool = False
     requires_lid_sealed: bool = False
@@ -50,6 +53,10 @@ class DoorState:
     open_fraction: float = 0.0     # 0.0 = fully closed, 1.0 = fully open
     target_open: bool = False
     decon_timer_remaining: float = 0.0
+    decon_real_elapsed_sec: float = 0.0
+    decon_substage: str = "IDLE"   # IDLE | WASH | AIR_DRY | RPM_VERIFY | PASS
+    decon_residual_bq_cm2: float = 0.0
+    decon_completed_pass: bool = False
     pending_open_after_decon: bool = False
     holder_robot: Optional[str] = None
     last_rejection_reason: str = ""
@@ -80,13 +87,27 @@ class DoorCommandResult:
     action: str
     reason: str
     decon_dwell_sec: float = 0.0
+    decon_real_spec_sec: float = 0.0
+    decon_time_scale: float = 1.0
 
 
 class AutoDoorController:
-    """Deterministic multi-door safety interlock & airlock supervisor."""
+    """Deterministic multi-door safety interlock, dual-door airlock & 3-stage decon supervisor."""
 
-    def __init__(self, cfg: Optional[Dict] = None):
+    def __init__(self, cfg: Optional[Dict] = None, decon_time_scale: Optional[float] = None):
         self.cfg = cfg if cfg is not None else load_facility_config()
+        proto = self.cfg.get("decon_protocol", {})
+        stages_cfg = proto.get("stages", {})
+        self.stage_wash_sec: float = float(stages_cfg.get("wash_sec", 25.0))
+        self.stage_air_dry_sec: float = float(stages_cfg.get("air_dry_sec", 20.0))
+        self.stage_rpm_verify_sec: float = float(stages_cfg.get("rpm_verify_sec", 15.0))
+        self.protocol_real_total_sec: float = float(
+            proto.get("real_total_sec", self.stage_wash_sec + self.stage_air_dry_sec + self.stage_rpm_verify_sec)
+        )
+        self.acceptance_limit_bq_cm2: float = float(proto.get("acceptance_limit_bq_cm2", 4.0))
+        default_scale = float(proto.get("default_time_scale", 15.0))
+        self.decon_time_scale: float = max(0.1, float(decon_time_scale if decon_time_scale is not None else default_scale))
+
         self.estop_active: bool = False
         self.rpm_alarm_active: bool = False
         self.doors: Dict[str, DoorState] = {}
@@ -95,6 +116,11 @@ class AutoDoorController:
         for gate_id, spec in self.cfg["gates"].items():
             axis = str(spec.get("axis", "y"))
             travel = float(spec["height_m"]) if axis == "z" else float(spec["width_m"]) / (2.0 if axis == "y" else 1.0)
+            raw_dwell = float(spec.get("decon_dwell_sec", 0.0))
+            real_spec = float(spec.get("decon_real_spec_sec", 0.0))
+            if real_spec <= 0.0 and raw_dwell > 0.0:
+                real_spec = self.protocol_real_total_sec
+            scaled_dwell = round(real_spec / self.decon_time_scale, 4) if real_spec > 0.0 else raw_dwell
             self.doors[gate_id] = DoorState(
                 gate_id=gate_id,
                 display_name=str(spec.get("display_name", gate_id)),
@@ -102,12 +128,49 @@ class AutoDoorController:
                 travel_m=max(0.2, travel),
                 interlock_group=spec.get("interlock_group"),
                 interlock_partner=spec.get("interlock_partner"),
-                decon_dwell_sec=float(spec.get("decon_dwell_sec", 0.0)),
+                decon_real_spec_sec=real_spec,
+                decon_dwell_sec=scaled_dwell,
                 rpm_monitor_enabled=bool(spec.get("rpm_monitor_enabled", False)),
                 requires_lid_sealed=bool(spec.get("requires_lid_sealed", False)),
                 requires_decon_pass=bool(spec.get("requires_decon_pass", False)),
                 requires_decon_fail=bool(spec.get("requires_decon_fail", False)),
             )
+
+    def set_decon_time_scale(self, scale: float) -> None:
+        """Adjust Digital-Twin decon time compression factor (e.g. 15.0x demo vs 1.0x real-time)."""
+        self.decon_time_scale = max(0.1, float(scale))
+        for d in self.doors.values():
+            if d.decon_real_spec_sec > 0.0:
+                d.decon_dwell_sec = round(d.decon_real_spec_sec / self.decon_time_scale, 4)
+                if d.decon_timer_remaining > 0.0:
+                    rem_real = max(0.0, d.decon_real_spec_sec - d.decon_real_elapsed_sec)
+                    d.decon_timer_remaining = rem_real / self.decon_time_scale
+
+    def _compute_substage_and_residual(self, real_elapsed: float, real_total: float) -> tuple[str, float]:
+        if real_total <= 0.0:
+            return ("IDLE", 0.0)
+        ratio = max(0.0, min(1.0, real_elapsed / real_total))
+        w_end = self.stage_wash_sec / self.protocol_real_total_sec
+        d_end = (self.stage_wash_sec + self.stage_air_dry_sec) / self.protocol_real_total_sec
+        if ratio < w_end:
+            sub_p = ratio / max(1e-6, w_end)
+            return ("WASH", round(3.4 - 2.2 * sub_p, 2))
+        if ratio < d_end:
+            sub_p = (ratio - w_end) / max(1e-6, d_end - w_end)
+            return ("AIR_DRY", round(1.2 - 0.7 * sub_p, 2))
+        return ("RPM_VERIFY", 0.30)
+
+    def format_decon_progress(self, gate_id: str) -> str:
+        d = self.doors.get(self.resolve_gate_id(gate_id))
+        if d is None or d.decon_real_spec_sec <= 0.0 or d.decon_substage == "IDLE":
+            return ""
+        idx_map = {"WASH": "1/3", "AIR_DRY": "2/3", "RPM_VERIFY": "3/3", "PASS": "3/3"}
+        idx = idx_map.get(d.decon_substage, "3/3")
+        verdict = f" <= {self.acceptance_limit_bq_cm2:.1f} Bq/cm² PASS" if d.decon_substage in ("RPM_VERIFY", "PASS") else ""
+        return (
+            f"[{idx} {d.decon_substage}] {d.decon_real_elapsed_sec:.1f}/{d.decon_real_spec_sec:.0f}s "
+            f"({self.decon_time_scale:.1f}x) | {d.decon_residual_bq_cm2:.2f} Bq/cm²{verdict}"
+        )
 
     def resolve_gate_id(self, gate_id: str) -> str:
         return LEGACY_GATE_ALIASES.get(gate_id, gate_id)
@@ -119,6 +182,9 @@ class AutoDoorController:
                 d.target_open = False
                 d.pending_open_after_decon = False
                 d.decon_timer_remaining = 0.0
+                d.decon_real_elapsed_sec = 0.0
+                d.decon_substage = "IDLE"
+                d.decon_completed_pass = False
                 d.last_rejection_reason = "GLOBAL_ESTOP"
             self.event_log.append({"event": "ESTOP_ALL_CLOSE"})
 
@@ -172,15 +238,47 @@ class AutoDoorController:
                 door.last_rejection_reason = reason
                 return DoorCommandResult(False, gid, "OPEN", reason)
 
-        # Mandatory 3.0s decon dwell when exiting Quarantine (Patrol Airlock S->N or Quarantine Auto-Door exit)
+        # Mandatory 3-Stage Decon Protocol (WASH -> AIR_DRY -> RPM_VERIFY) when exiting Quarantine
         if from_quarantine and door.decon_dwell_sec > 0.0 and not door.is_open:
+            # If already running decon or opening after decon, keep current progress (idempotent)
+            if door.decon_timer_remaining > 0.0 or door.target_open:
+                return DoorCommandResult(
+                    True,
+                    gid,
+                    "DECON_DWELL" if door.decon_timer_remaining > 0.0 else "OPEN",
+                    "MANDATORY_3STAGE_DECON_IN_PROGRESS",
+                    door.decon_dwell_sec,
+                    door.decon_real_spec_sec,
+                    self.decon_time_scale,
+                )
             door.decon_timer_remaining = door.decon_dwell_sec
+            door.decon_real_elapsed_sec = 0.0
+            door.decon_substage = "WASH"
+            door.decon_residual_bq_cm2 = 3.40
+            door.decon_completed_pass = False
             door.pending_open_after_decon = True
             door.target_open = False
             door.holder_robot = robot_id
             door.last_rejection_reason = ""
-            self.event_log.append({"event": "DECON_DWELL_START", "gate": gid, "robot": robot_id, "sec": door.decon_dwell_sec})
-            return DoorCommandResult(True, gid, "DECON_DWELL", "MANDATORY_3S_DECON_STARTED", door.decon_dwell_sec)
+            self.event_log.append(
+                {
+                    "event": "DECON_STAGE_1_WASH",
+                    "gate": gid,
+                    "robot": robot_id,
+                    "wall_sec": door.decon_dwell_sec,
+                    "real_spec_sec": door.decon_real_spec_sec,
+                    "time_scale": self.decon_time_scale,
+                }
+            )
+            return DoorCommandResult(
+                True,
+                gid,
+                "DECON_DWELL",
+                "MANDATORY_3STAGE_DECON_STARTED",
+                door.decon_dwell_sec,
+                door.decon_real_spec_sec,
+                self.decon_time_scale,
+            )
 
         door.target_open = True
         door.pending_open_after_decon = False
@@ -198,6 +296,10 @@ class AutoDoorController:
         door.target_open = False
         door.pending_open_after_decon = False
         door.decon_timer_remaining = 0.0
+        door.decon_real_elapsed_sec = 0.0
+        door.decon_substage = "IDLE"
+        door.decon_residual_bq_cm2 = 0.0
+        door.decon_completed_pass = False
         door.holder_robot = None
         door.last_rejection_reason = ""
         self.event_log.append({"event": "CLOSE_CMD", "gate": gid, "robot": robot_id})
@@ -226,23 +328,62 @@ class AutoDoorController:
         if action == "ESTOP":
             self.set_estop(bool(data.get("active", True)))
             return DoorCommandResult(True, "ALL", "ESTOP", "ESTOP_UPDATED")
+        if action == "SET_TIME_SCALE":
+            self.set_decon_time_scale(float(data.get("decon_time_scale", 15.0)))
+            return DoorCommandResult(True, "ALL", "SET_TIME_SCALE", f"SCALE_{self.decon_time_scale:.1f}X")
         return DoorCommandResult(False, gate_id, action, f"UNKNOWN_ACTION:{action}")
 
     def step(self, dt: float) -> Dict[str, float]:
-        """Advance all door positions & decon timers by `dt` seconds; returns {gate_id: open_fraction}."""
+        """Advance all door positions & 3-stage decon timers by `dt` wall seconds."""
         dt = max(0.0, float(dt))
         for d in self.doors.values():
             if d.decon_timer_remaining > 0.0:
+                prev_stage = d.decon_substage
                 d.decon_timer_remaining = max(0.0, d.decon_timer_remaining - dt)
+                d.decon_real_elapsed_sec = min(
+                    d.decon_real_spec_sec, d.decon_real_elapsed_sec + dt * self.decon_time_scale
+                )
+                new_stage, resid = self._compute_substage_and_residual(
+                    d.decon_real_elapsed_sec, d.decon_real_spec_sec
+                )
+                d.decon_substage = new_stage
+                d.decon_residual_bq_cm2 = resid
+                if new_stage != prev_stage:
+                    if prev_stage == "WASH" and new_stage == "RPM_VERIFY":
+                        self.event_log.append({"event": "DECON_STAGE_2_AIR_DRY", "gate": d.gate_id})
+                    stage_ev = {
+                        "AIR_DRY": "DECON_STAGE_2_AIR_DRY",
+                        "RPM_VERIFY": "DECON_STAGE_3_RPM_VERIFY",
+                    }.get(new_stage)
+                    if stage_ev:
+                        self.event_log.append({"event": stage_ev, "gate": d.gate_id, "residual_bq_cm2": resid})
+
                 if d.decon_timer_remaining <= 0.0 and d.pending_open_after_decon:
                     d.pending_open_after_decon = False
-                    # Re-check interlock & E-Stop right before opening after decon dwell!
+                    # Ensure intermediate stages are logged even if stepped with coarse dt
+                    if prev_stage == "WASH":
+                        self.event_log.append({"event": "DECON_STAGE_2_AIR_DRY", "gate": d.gate_id})
+                        self.event_log.append({"event": "DECON_STAGE_3_RPM_VERIFY", "gate": d.gate_id, "residual_bq_cm2": 0.30})
+                    elif prev_stage == "AIR_DRY" and new_stage != "RPM_VERIFY":
+                        self.event_log.append({"event": "DECON_STAGE_3_RPM_VERIFY", "gate": d.gate_id, "residual_bq_cm2": 0.30})
+                    # Re-check interlock & E-Stop right before opening after 3-stage decon PASS!
                     partner = self.doors.get(d.interlock_partner) if d.interlock_partner else None
                     partner_ok = partner is None or (partner.is_closed and not partner.target_open)
                     if not self.estop_active and partner_ok:
+                        d.decon_substage = "PASS"
+                        d.decon_residual_bq_cm2 = 0.30
+                        d.decon_completed_pass = True
                         d.target_open = True
-                        self.event_log.append({"event": "DECON_DWELL_DONE_OPEN", "gate": d.gate_id})
+                        self.event_log.append(
+                            {
+                                "event": "DECON_PASS_VERIFIED_OPEN",
+                                "gate": d.gate_id,
+                                "residual_bq_cm2": 0.30,
+                                "limit_bq_cm2": self.acceptance_limit_bq_cm2,
+                            }
+                        )
                     else:
+                        d.decon_substage = "IDLE"
                         d.last_rejection_reason = "POST_DECON_INTERLOCK_BLOCKED"
 
             step_frac = (d.slide_speed_mps * dt) / d.travel_m
@@ -255,6 +396,9 @@ class AutoDoorController:
 
     def get_open_fractions(self) -> Dict[str, float]:
         return {gid: round(d.open_fraction, 4) for gid, d in self.doors.items()}
+
+    def get_decon_substages(self) -> Dict[str, str]:
+        return {gid: d.decon_substage for gid, d in self.doors.items()}
 
     def check_airlock_invariant(self) -> bool:
         """Safety assertion: NO mutually interlocked door pair may EVER be simultaneously open."""
@@ -270,6 +414,8 @@ class AutoDoorController:
             "estop_active": self.estop_active,
             "rpm_alarm_active": self.rpm_alarm_active,
             "airlock_invariant_ok": self.check_airlock_invariant(),
+            "decon_time_scale": self.decon_time_scale,
+            "decon_real_total_sec": self.protocol_real_total_sec,
             "doors": {
                 gid: {
                     "display_name": d.display_name,
@@ -277,6 +423,11 @@ class AutoDoorController:
                     "open_fraction": round(d.open_fraction, 3),
                     "target_open": d.target_open,
                     "decon_timer_remaining": round(d.decon_timer_remaining, 2),
+                    "decon_substage": d.decon_substage,
+                    "decon_real_elapsed_sec": round(d.decon_real_elapsed_sec, 1),
+                    "decon_real_total_sec": round(d.decon_real_spec_sec, 1),
+                    "decon_residual_bq_cm2": d.decon_residual_bq_cm2,
+                    "decon_progress_str": self.format_decon_progress(gid),
                     "interlock_partner": d.interlock_partner,
                     "holder_robot": d.holder_robot,
                     "last_rejection_reason": d.last_rejection_reason,

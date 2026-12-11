@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Isaac Sim 5.1.0 Live Simulator & Optional ROS 2 Bridge for Revised 29.5m x 17.8m Facility.
+"""Isaac Sim 5.1.0 Live Simulator & Optional ROS 2 Bridge for 36.0m x 20.0m Nuclear Waste Facility.
 
 Strictly separated from `src/` ROS 2 packages:
 - Standalone rendering & FPS mode (`--no-ros2`): zero rclpy / ROS 2 imports required.
 - Live ROS 2 bridged mode (`--enable-ros2`): bridges `/facility/gate/*`, `/facility/conveyor/*`, `/nova_carter/snapshot_*`.
+- Digital-Twin 3-Stage Decon Time-Scaling (`--decon-time-scale 15.0` -> 60s real plant cycle in 4.0s demo wall time;
+  `--decon-time-scale 1.0` -> 1:1 60.0s real-time cycle).
 
 Run on GPU PC:
   # 1) Pure Isaac Sim 3D rendering & FPS check (zero ROS 2 dependency):
@@ -34,13 +36,19 @@ for _p in (SCENE_DIR, ISAACSIM_ROOT):
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="Revised 29.5m x 17.8m Nuclear Waste Facility Isaac Sim 5.1.0 Runner")
+    ap = argparse.ArgumentParser(description="36.0m x 20.0m Nuclear Waste Facility Isaac Sim 5.1.0 Runner")
     ap.add_argument("--headless", action="store_true", help="Run Isaac Sim headless")
     ap.add_argument("--no-carter", action="store_true", help="Skip spawning Nova Carter (faster pure-facility test)")
     ap.add_argument("--no-teammate-robots", action="store_true", help="Skip FANUC/ForkliftB visual placeholders")
     ap.add_argument("--export-usd", type=str, default="", help="Export built static facility USD to this path")
     ap.add_argument("--capture-views", type=str, default="", help="Directory to save 3D top/iso & Cam2/Carter PNGs")
     ap.add_argument("--demo-conveyor-4cases", action="store_true", help="Run 4-case conveyor + 3-step Forklift exchange demo")
+    ap.add_argument(
+        "--decon-time-scale",
+        type=float,
+        default=15.0,
+        help="3-stage 60s decon time compression factor (15.0 = 4.0s demo dwell; 1.0 = 60.0s real-time)",
+    )
     ap.add_argument("--duration-sec", type=float, default=0.0, help="Auto-exit after N wall seconds (0 = run until Ctrl+C)")
     ap.add_argument("--enable-ros2", action="store_true", default=True, help="Enable ROS 2 bridge when available")
     ap.add_argument("--no-ros2", action="store_true", help="Disable ROS 2 bridge (standalone rendering/FPS mode)")
@@ -163,7 +171,7 @@ def main() -> int:
         add_lighting=True,
     )
     door_ops = built["door_ops"]
-    print(f"[sim_runner] Built 29.5x17.8m Facility | Metrics: {built['metrics']}")
+    print(f"[sim_runner] Built 36.0x20.0m Facility | Metrics: {built['metrics']} | Instancers: {built['instancer_stats']}")
 
     if args.export_usd:
         export_path = Path(args.export_usd).resolve()
@@ -171,7 +179,7 @@ def main() -> int:
         stage.Export(str(export_path))
         print(f"[sim_runner] Exported static USD: {export_path}")
 
-    # Spawn Nova Carter at HOME_SAFE (27.55, 12.20, yaw=180 deg) with pruned unused sensors for max FPS
+    # Spawn Nova Carter at HOME_SAFE (33.60, 13.20, yaw=180 deg) with pruned unused sensors for max FPS
     carter_cam_path: Optional[str] = None
     if not args.no_carter:
         assets_root = get_assets_root_path()
@@ -194,9 +202,13 @@ def main() -> int:
         else:
             print("[sim_runner] WARNING: Omniverse assets_root unavailable; continuing without Nova Carter USD")
 
-    door_ctrl = AutoDoorController(cfg)
+    door_ctrl = AutoDoorController(cfg, decon_time_scale=args.decon_time_scale)
     conv_router = FacilityConveyorRouter(cfg, door_ctrl=door_ctrl)
     drum_ops: Dict[str, object] = {}
+    print(
+        f"[sim_runner] 3-Stage Decon Protocol active: {door_ctrl.protocol_real_total_sec:.0f}s spec "
+        f"@ {door_ctrl.decon_time_scale:.1f}x = {door_ctrl.protocol_real_total_sec / door_ctrl.decon_time_scale:.2f}s demo dwell"
+    )
 
     ros_node = None
     gate_state_pub = None
@@ -251,10 +263,10 @@ def main() -> int:
             ros_node = None
 
     top_cam = _create_camera_prim(
-        stage, "/World/Facility/Cameras/TopOverview", (14.75, 8.90, 36.0), (14.75, 8.90, 0.0), focal_length=18.0
+        stage, "/World/Facility/Cameras/TopOverview", (18.0, 10.0, 42.0), (18.0, 10.0, 0.0), focal_length=18.0
     )
     iso_cam = _create_camera_prim(
-        stage, "/World/Facility/Cameras/IsoPerspective", (2.5, -14.0, 20.5), (15.5, 9.2, 1.0), focal_length=20.0
+        stage, "/World/Facility/Cameras/IsoPerspective", (3.0, -16.5, 23.5), (18.5, 10.0, 1.0), focal_length=20.0
     )
 
     world.reset()
@@ -267,7 +279,7 @@ def main() -> int:
         door_ctrl.request_open("clean_auto_door", "visual_check")
         door_ctrl.request_open("patrol_airlock_north", "visual_check")
         door_ctrl.step(2.0)
-        apply_door_open_fractions(door_ops, door_ctrl.get_open_fractions())
+        apply_door_open_fractions(door_ops, door_ctrl.get_open_fractions(), door_ctrl.get_decon_substages())
         world.step(render=True)
 
         ok_top = _capture_camera_png(sim_app, top_cam, vdir / "facility_3d_top.png", (1440, 960))
@@ -285,7 +297,7 @@ def main() -> int:
         door_ctrl.request_close("clean_auto_door", "visual_check")
         door_ctrl.request_close("patrol_airlock_north", "visual_check")
         door_ctrl.step(3.0)
-        apply_door_open_fractions(door_ops, door_ctrl.get_open_fractions())
+        apply_door_open_fractions(door_ops, door_ctrl.get_open_fractions(), door_ctrl.get_decon_substages())
 
     if args.demo_conveyor_4cases:
         test_drums = [
@@ -305,7 +317,7 @@ def main() -> int:
             for did, ad in conv_router.active_drums.items():
                 if did in drum_ops:
                     drum_ops[did].Set(Gf.Vec3d(ad.xy[0], ad.xy[1], ad.z))
-            apply_door_open_fractions(door_ops, door_ctrl.get_open_fractions())
+            apply_door_open_fractions(door_ops, door_ctrl.get_open_fractions(), door_ctrl.get_decon_substages())
             assert door_ctrl.check_airlock_invariant(), "AIRLOCK INVARIANT VIOLATED!"
             if len(conv_router.completed_drums) == len(test_drums):
                 break
@@ -316,6 +328,7 @@ def main() -> int:
     t_start = time.monotonic()
     last_pub = t_start
     last_door_fracs: Dict[str, float] = {}
+    last_decon_substages: Dict[str, str] = {}
     frame_count = 0
     fps_t0 = time.monotonic()
     snap_dir = ISAACSIM_ROOT.parent / "logs" / "snapshots"
@@ -330,10 +343,16 @@ def main() -> int:
             for did, ad in conv_router.active_drums.items():
                 if did in drum_ops and ad.state != "DELIVERED":
                     drum_ops[did].Set(Gf.Vec3d(ad.xy[0], ad.xy[1], ad.z))
+
             cur_fracs = door_ctrl.get_open_fractions()
-            if cur_fracs != last_door_fracs:
-                apply_door_open_fractions(door_ops, cur_fracs)
+            cur_substages = door_ctrl.get_decon_substages()
+            if cur_fracs != last_door_fracs or cur_substages != last_decon_substages:
+                for gid, sub in cur_substages.items():
+                    if sub != last_decon_substages.get(gid) and sub != "IDLE":
+                        print(f"[sim_runner][3-STAGE DECON] {gid} -> {door_ctrl.format_decon_progress(gid)}")
+                apply_door_open_fractions(door_ops, cur_fracs, cur_substages)
                 last_door_fracs = dict(cur_fracs)
+                last_decon_substages = dict(cur_substages)
 
             if ros_node is not None:
                 import rclpy
