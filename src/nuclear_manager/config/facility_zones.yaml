@@ -139,7 +139,7 @@ gates:
   decon_intake_shutter:
     display_name: "DECON NORTH AUTO SHUTTER"
     prim_path: "/World/Facility/Shutters/DeconIntakeShutter"
-    center_xy: [5.05, 9.50]
+    center_xy: [5.10, 9.50]
     axis: "z"
     width_m: 1.05
     height_m: 1.30
@@ -151,7 +151,7 @@ gates:
   decon_pass_shutter:
     display_name: "CLEAN PASS AUTO SHUTTER"
     prim_path: "/World/Facility/Shutters/DeconPassShutter"
-    center_xy: [6.45, 9.50]
+    center_xy: [6.35, 9.50]
     axis: "z"
     width_m: 1.05
     height_m: 1.30
@@ -191,8 +191,10 @@ enclosures:
     rect_xy: [3.90, 4.80, 7.20, 9.50]
     height_m: 3.10
     pressure_pa: -25.0
-    turntable_xy: [5.55, 6.80]
-    ur10_base_xyz: [4.65, 6.80, 0.42]
+    turntable_xy: [5.10, 6.60]
+    popup_diverter_xy: [6.35, 6.60]
+    ur10_base_xyz: [4.25, 6.60, 0.42]
+    pump_skid_xy: [2.85, 7.10]
     tanks_xy:
       - [1.85, 8.00]
       - [1.85, 6.20]
@@ -225,8 +227,8 @@ conveyors:
     spawn_xy: [-1.20, 15.55]
     scanner_xy: [2.05, 15.55]
     diverter_1_high_dose_xy: [3.35, 15.55]     # [1] HIGHEST: >2.0 mSv/h or Damaged
-    diverter_2_surface_decon_xy: [5.05, 15.55] # [2] SURFACE: >4.0 Bq/cm^2
-    return_merge_xy: [6.45, 15.55]             # 100% Clean Decon PASS merge point
+    diverter_2_surface_decon_xy: [5.10, 15.55] # [2] SURFACE: >4.0 Bq/cm^2
+    return_merge_xy: [6.35, 15.55]             # 100% Clean Decon PASS merge point
     clean_pickup_xy: [10.85, 15.55]            # [3] CLEAN: MID A / LOW B -> ARM #1 (1.85m)
   enclosed_bypass_tunnel:
     enclosed: true
@@ -234,24 +236,26 @@ conveyors:
       - [3.35, 15.55]
       - [3.35, 3.50]
       - [7.20, 3.50]
-      - [7.90, 3.50]
+      - [7.95, 3.50]
   decon_intake_branch:
     waypoints_xy:
-      - [5.05, 15.55]
-      - [5.05, 9.50]
-      - [5.55, 6.80]
+      - [5.10, 15.55]
+      - [5.10, 9.50]
+      - [5.10, 6.60]
   decon_pass_return_branch:
     waypoints_xy:
-      - [5.55, 6.80]
-      - [6.45, 9.50]
-      - [6.45, 15.55]
+      - [5.10, 6.60]
+      - [6.35, 6.60]
+      - [6.35, 9.50]
+      - [6.35, 15.55]
       - [10.85, 15.55]
   decon_fail_direct_branch:
     enclosed: true
     waypoints_xy:
-      - [5.55, 6.80]
+      - [5.10, 6.60]
+      - [6.35, 6.60]
       - [7.20, 6.60]
-      - [7.90, 6.60]
+      - [7.95, 6.60]
 
 # Floor-marked Clean Pallet Zones (single-Forklift 3-step exchange) & South 320L Overpack Auto-Supply
 pallet_zones:
@@ -317,11 +321,11 @@ cells:
   decon_booth:
     booth_prim_path: "/World/Facility/Enclosures/DeconBooth"
     booth_rect_xy: [3.90, 4.80, 7.20, 9.50]
-    turntable_center_xyz: [5.55, 6.80, 0.0]
+    turntable_center_xyz: [5.10, 6.60, 0.65]
     yaw_deg: 0.0
-    ur10_local_base_xyz: [-0.90, 0.0, 0.42]
-    north_intake_xy: [5.05, 9.50]
-    pass_return_xy: [6.45, 9.50]
+    ur10_local_base_xyz: [-0.85, 0.0, 0.42]
+    north_intake_xy: [5.10, 9.50]
+    pass_return_xy: [6.35, 9.50]
     fail_handoff_xy: [7.20, 6.60]
     default_spray_mode: "cone"
     robot_type: "ur10"
