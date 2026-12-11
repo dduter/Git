@@ -62,6 +62,7 @@
 - `isaacsim/scene/assets/*/nvidia_*/` (NVIDIA 에셋 캐시)
 - `isaacsim/scene/facility/*.usd` (내보낸 시설 씬)
 - `build/`, `install/`, `log/`, `logs/`, `.venv/`, `__pycache__/`
+- `handoff_yong.md`, `worklog_yong.md`, `nuclear_waste_architecture_blueprint.md` (개인 브랜치 `yongsoo` 전용 문서 — `project` 브랜치에는 커밋·푸시 금지)
 
 용량이 큰 파일(수십 MB 이상)을 새로 추가하기 전에는 사용자에게 확인합니다.
 
