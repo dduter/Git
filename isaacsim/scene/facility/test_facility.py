@@ -15,6 +15,7 @@ for _p in (SCENE_DIR, ISAACSIM_ROOT):
 
 from facility.auto_door_controller import AutoDoorController  # noqa: E402
 from facility.conveyor_router import DrumSpecInput, FacilityConveyorRouter  # noqa: E402
+from facility.facility_builder import resolve_facility_textures  # noqa: E402
 from facility.layout_spec import (  # noqa: E402
     compute_facility_walls,
     load_facility_config,
@@ -60,6 +61,219 @@ def test_facility_36x20m_shielded_layout_lead_glass_and_32_slots():
     assert by_name["HotCell_North_LeadGlass"].material == "lead_glass"
     assert by_name["HotCell_North_LeadGlass"].collide is False
     assert by_name["HotCell_East_LeadGlass"].collide is False
+
+    # Verify bundled industrial PBR textures (concrete, heavy casting, epoxy floor, brushed stainless)
+    tex_sets = resolve_facility_textures()
+    assert set(tex_sets.keys()) == {"concrete_formed", "concrete_heavy", "floor_epoxy", "steel_brushed"}
+    if (SCENE_DIR / "assets" / "concrete_container_16").is_dir():
+        for tname, triplet in tex_sets.items():
+            for ch, p in triplet.items():
+                assert p.is_file(), f"Missing PBR texture {tname}.{ch}: {p}"
+
+
+def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
+    """Execute 100% of `build_facility_scene` and `apply_door_open_fractions` on CPU via a strict mock `pxr`."""
+    import types
+    from facility.facility_builder import apply_door_open_fractions, build_facility_scene
+
+    class _Attr:
+        def __init__(self, val=None):
+            self.val = val
+
+        def Set(self, v):
+            self.val = v
+            return True
+
+        def Get(self):
+            return self.val
+
+        def ConnectToSource(self, *_a):
+            return True
+
+        def SetTargets(self, targets):
+            self.val = list(targets)
+            return True
+
+    class _Prim:
+        def __init__(self, path: str, type_name: str = "Xform"):
+            self.path = path
+            self.type_name = type_name
+            self.rels = {}
+            self.attrs = {}
+
+        def GetPath(self):
+            return self.path
+
+        def IsValid(self):
+            return True
+
+        def IsA(self, cls):
+            return getattr(cls, "__name__", "") == self.type_name
+
+        def HasAPI(self, _cls):
+            return False
+
+        def RemoveAPI(self, _cls):
+            return None
+
+    class _Stage:
+        def __init__(self):
+            self.prims = {}
+
+        def DefinePrim(self, path: str, type_name: str = "Xform"):
+            p = _Prim(path, type_name)
+            self.prims[path] = p
+            return p
+
+        def GetPrimAtPath(self, path: str):
+            return self.prims.get(path) or type("_Invalid", (), {"IsValid": lambda self: False})()
+
+        def Traverse(self):
+            return list(self.prims.values())
+
+    class _Wrapper:
+        def __init__(self, prim: _Prim):
+            self._prim = prim
+            self._inputs = {}
+
+        def GetPrim(self):
+            return self._prim
+
+        def __getattr__(self, name: str):
+            if name.startswith("Create") or name.startswith("Get"):
+                return lambda *a, **kw: _Attr(a[0] if a else None)
+            if name.startswith("Add"):
+                return lambda *_a, **_kw: _Attr()
+            if name.startswith("Set") or name == "ClearXformOpOrder" or name == "Bind":
+                return lambda *_a, **_kw: None
+            raise AttributeError(name)
+
+    def _define_cls(tname: str):
+        class _C(_Wrapper):
+            __name__ = tname
+
+            @classmethod
+            def Define(cls, stg: _Stage, path: str):
+                return cls(stg.DefinePrim(path, tname))
+
+            @classmethod
+            def Apply(cls, prim):
+                return cls(prim if isinstance(prim, _Prim) else prim.GetPrim())
+
+        return _C
+
+    class _Shader(_Wrapper):
+        @classmethod
+        def Define(cls, stg: _Stage, path: str):
+            return cls(stg.DefinePrim(path, "Shader"))
+
+        def CreateInput(self, name: str, _vtype):
+            a = _Attr()
+            self._inputs[name] = a
+            return a
+
+        def GetInput(self, name: str):
+            return self._inputs[name]
+
+        def CreateOutput(self, *_a):
+            return _Attr()
+
+        def ConnectableAPI(self):
+            return self
+
+    class _Mat4:
+        def SetLookAt(self, *_a):
+            return self
+
+        def GetInverse(self):
+            return self
+
+    pxr = types.ModuleType("pxr")
+    pxr.Gf = types.SimpleNamespace(
+        Vec2f=lambda *a: a,
+        Vec3f=lambda *a: a,
+        Vec3d=lambda *a: a,
+        Vec4f=lambda *a: a,
+        Matrix4d=_Mat4,
+    )
+    pxr.Vt = types.SimpleNamespace(
+        Vec2fArray=list,
+        Vec3fArray=list,
+        IntArray=list,
+    )
+    pxr.Sdf = types.SimpleNamespace(
+        Path=str,
+        AssetPath=str,
+        ValueTypeNames=types.SimpleNamespace(
+            Color3f="Color3f",
+            Float="Float",
+            Float2="Float2",
+            Float3="Float3",
+            Float4="Float4",
+            Int="Int",
+            String="String",
+            Token="Token",
+            Asset="Asset",
+            Normal3f="Normal3f",
+            TexCoord2fArray="TexCoord2fArray",
+        ),
+    )
+    pxr.UsdGeom = types.SimpleNamespace(
+        Tokens=types.SimpleNamespace(z="Z", guide="guide", none="none", rightHanded="rightHanded", faceVarying="faceVarying"),
+        SetStageUpAxis=lambda *_a: None,
+        SetStageMetersPerUnit=lambda *_a: None,
+        Xform=_define_cls("Xform"),
+        Scope=_define_cls("Scope"),
+        Cube=_define_cls("Cube"),
+        Cylinder=_define_cls("Cylinder"),
+        Mesh=_define_cls("Mesh"),
+        Camera=_define_cls("Camera"),
+        PointInstancer=_define_cls("PointInstancer"),
+        Xformable=lambda obj: obj if isinstance(obj, _Wrapper) else _Wrapper(obj),
+        Imageable=lambda obj: obj if isinstance(obj, _Wrapper) else _Wrapper(obj),
+        PrimvarsAPI=lambda _obj: types.SimpleNamespace(CreatePrimvar=lambda *_a: _Attr()),
+    )
+    pxr.UsdPhysics = types.SimpleNamespace(
+        Tokens=types.SimpleNamespace(boundingCube="boundingCube", convexHull="convexHull"),
+        Scene=_define_cls("PhysicsScene"),
+        CollisionAPI=_define_cls("CollisionAPI"),
+        MeshCollisionAPI=_define_cls("MeshCollisionAPI"),
+        Joint=_define_cls("Joint"),
+        ArticulationRootAPI=_define_cls("ArticulationRootAPI"),
+        RigidBodyAPI=_define_cls("RigidBodyAPI"),
+    )
+    pxr.UsdShade = types.SimpleNamespace(
+        Material=_define_cls("Material"),
+        Shader=_Shader,
+        MaterialBindingAPI=_define_cls("MaterialBindingAPI"),
+    )
+    pxr.UsdLux = types.SimpleNamespace(
+        DomeLight=_define_cls("DomeLight"),
+        DistantLight=_define_cls("DistantLight"),
+    )
+    monkeypatch.setitem(sys.modules, "pxr", pxr)
+
+    stage = _Stage()
+    built = build_facility_scene(stage, include_teammate_robots=True, include_storage_mockups=True, add_lighting=True)
+    assert built["instancer_stats"] == {
+        "clean_instanced_pallets": 16,
+        "quarantine_instanced_overpacks": 16,
+        "consolidated_block_colliders": 4,
+    }
+    assert "/World/Facility/Looks/ConcreteFormed/Albedo" in stage.prims or "/World/Facility/Looks/ConcreteFormed/Shader" in stage.prims
+    assert "/World/Facility/WallDetails/HotCell_North_LeadGlass_Bezel_Header" in stage.prims
+    assert "/World/Facility/WallDetails/HotCell_HEPA" in stage.prims
+    assert "/World/Facility/Doors/CleanAutoDoor/FrameHeader" in stage.prims
+    assert "/World/Facility/Doors/CleanAutoDoor/Bollard_WN_Post" in stage.prims
+    assert "/World/Facility/Conveyors/Mainline_Intake_Belt" in stage.prims
+    assert "/World/Facility/Conveyors/Bypass_South_ShieldHood" in stage.prims
+
+    ctrl = AutoDoorController()
+    ctrl.request_open("patrol_airlock_north", "nova_carter", from_quarantine=True)
+    for dt in (0.5, 1.5, 1.5, 1.0, 2.0):
+        ctrl.step(dt)
+        apply_door_open_fractions(built["door_ops"], ctrl.get_open_fractions(), ctrl.get_decon_substages())
+    assert ctrl.doors["patrol_airlock_north"].is_open
 
 
 def test_auto_door_interlocks_3stage_decon_and_time_scaling():
