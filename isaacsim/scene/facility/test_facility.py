@@ -50,6 +50,14 @@ def test_facility_36x20m_shielded_layout_lead_glass_and_32_slots():
     assert m["load_b_east_clearance_m"] >= 4.50
     assert m["forklift_corridor_m"] >= 7.20
 
+    # Verify orthogonal gripperless Decon Booth conveyor coordinates (zero diagonal air jumps!)
+    for branch_key in ("enclosed_bypass_tunnel", "decon_intake_branch", "decon_pass_return_branch", "decon_fail_direct_branch"):
+        wps = cfg["conveyors"][branch_key]["waypoints_xy"]
+        for p0, p1 in zip(wps, wps[1:]):
+            assert abs(p0[0] - p1[0]) < 1e-6 or abs(p0[1] - p1[1]) < 1e-6, (
+                f"Non-orthogonal segment in {branch_key}: {p0} -> {p1}"
+            )
+
     walls = compute_facility_walls(cfg)
     by_name = {w.name: w for w in walls}
     assert "NorthWall_Solid" in by_name
@@ -194,6 +202,8 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
         Vec3f=lambda *a: a,
         Vec3d=lambda *a: a,
         Vec4f=lambda *a: a,
+        Quatf=lambda *a: a,
+        Rotation=lambda axis, ang: types.SimpleNamespace(GetQuat=lambda: (axis, ang)),
         Matrix4d=_Mat4,
     )
     pxr.Vt = types.SimpleNamespace(
@@ -226,6 +236,7 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
         Scope=_define_cls("Scope"),
         Cube=_define_cls("Cube"),
         Cylinder=_define_cls("Cylinder"),
+        Sphere=_define_cls("Sphere"),
         Mesh=_define_cls("Mesh"),
         Camera=_define_cls("Camera"),
         PointInstancer=_define_cls("PointInstancer"),
@@ -261,6 +272,18 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
         "consolidated_block_colliders": 4,
     }
     assert "/World/Facility/Looks/ConcreteFormed/Albedo" in stage.prims or "/World/Facility/Looks/ConcreteFormed/Shader" in stage.prims
+    # Verify matte-only finish (zero glossy ORM or Normal reflection maps!)
+    assert not any(p.endswith("/ORM") or p.endswith("/Normal") for p in stage.prims)
+    # Verify realistic decon pressure tanks + pump skid + bulkhead + flexible hose -> spray nozzle
+    assert "/World/Facility/Equipment/DeconSupplySystem/DeconTank_1/TopDome" in stage.prims
+    assert "/World/Facility/Equipment/DeconSupplySystem/WallBulkheadFlange" in stage.prims
+    assert "/World/Facility/Equipment/DeconSupplySystem/UR10_SprayArm/FlexibleNozzleHose_Seg_0" in stage.prims
+    assert "/World/Facility/Equipment/DeconSupplySystem/UR10_SprayArm/NozzleTip" in stage.prims
+    # Verify seamless 90-deg L-corners & gripperless Decon roller turntable + pop-up diverter
+    assert "/World/Facility/Conveyors/Bypass_Corner_L_ShieldHood" in stage.prims
+    assert "/World/Facility/Conveyors/Decon_RollerTurntable/TurntableDeck" in stage.prims
+    assert "/World/Facility/Conveyors/Decon_PopupDiverter_Bed" in stage.prims
+    assert "/World/Facility/Conveyors/OverpackCorner_Deck" in stage.prims
     assert "/World/Facility/WallDetails/HotCell_North_LeadGlass_Bezel_Header" in stage.prims
     assert "/World/Facility/WallDetails/HotCell_HEPA" in stage.prims
     assert "/World/Facility/Doors/CleanAutoDoor/FrameHeader" in stage.prims

@@ -147,12 +147,19 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
     by_x0, by_y1 = float(by_wps[0][0]), float(by_wps[1][1])
     di_x, di_y = [float(v) for v in gates["decon_intake_shutter"]["center_xy"]]
     dp_x, dp_y = [float(v) for v in gates["decon_pass_shutter"]["center_xy"]]
+    df_x, df_y = [float(v) for v in gates["decon_fail_shutter"]["center_xy"]]
+    tt_x, tt_y = [float(v) for v in enc["decon_booth"]["turntable_xy"]]
 
     ax.add_patch(patches.Rectangle((t_outer, mainline_y - bw / 2), pickup_x - t_outer + 0.35, bw, facecolor=belt_fill, edgecolor=belt_col, lw=1.0, zorder=3))
-    ax.add_patch(patches.Rectangle((by_x0 - bw / 2, by_y1 - bw / 2), bw, mainline_y - by_y1, facecolor="#FECACA", edgecolor="#B91C1C", lw=1.0, ls="--", alpha=0.55 if muted else 0.78, zorder=3))
-    ax.add_patch(patches.Rectangle((by_x0 - bw / 2, by_y1 - bw / 2), float(hc[0]) - by_x0 + bw / 2, bw, facecolor="#FECACA", edgecolor="#B91C1C", lw=1.0, ls="--", alpha=0.55 if muted else 0.78, zorder=3))
-    ax.add_patch(patches.Rectangle((di_x - 0.40, di_y), 0.80, mainline_y - bw / 2 - di_y, facecolor=belt_fill, edgecolor=belt_col, lw=0.9, zorder=3))
-    ax.add_patch(patches.Rectangle((dp_x - 0.40, dp_y), 0.80, mainline_y - bw / 2 - dp_y, facecolor="#CCFBF1", edgecolor="#0D9488", lw=0.9, zorder=3))
+    # Seamless L-shaped High-Dose Repackaging Bypass (zero corner gap at (by_x0, by_y1))
+    ax.add_patch(patches.Rectangle((by_x0 - bw / 2, by_y1 - bw / 2), bw, mainline_y - bw / 2 - (by_y1 - bw / 2), facecolor="#FECACA", edgecolor="#B91C1C", lw=1.0, ls="--", alpha=0.55 if muted else 0.78, zorder=3))
+    ax.add_patch(patches.Rectangle((by_x0 - bw / 2, by_y1 - bw / 2), float(hc[0]) - (by_x0 - bw / 2), bw, facecolor="#FECACA", edgecolor="#B91C1C", lw=1.0, ls="--", alpha=0.55 if muted else 0.78, zorder=3))
+    # Gripperless Decon Booth Orthogonal Conveyor Loop (Intake -> Roller Turntable -> Pop-up Diverter -> PASS North / FAIL East)
+    ax.add_patch(patches.Rectangle((di_x - 0.40, tt_y), 0.80, mainline_y - bw / 2 - tt_y, facecolor=belt_fill, edgecolor=belt_col, lw=0.9, zorder=3))
+    ax.add_patch(patches.Rectangle((tt_x, df_y - 0.40), dp_x + 0.40 - tt_x, 0.80, facecolor="#DBEAFE", edgecolor="#2563EB", lw=0.9, zorder=3))
+    ax.add_patch(patches.Rectangle((dp_x - 0.40, df_y - 0.40), 0.80, mainline_y - bw / 2 - (df_y - 0.40), facecolor="#CCFBF1", edgecolor="#0D9488", lw=0.9, zorder=3))
+    ax.add_patch(patches.Rectangle((dp_x - 0.40, df_y - 0.40), (df_x + 0.75) - (dp_x - 0.40), 0.80, facecolor="#EDE9FE", edgecolor="#7C3AED", lw=0.9, zorder=3))
+    ax.add_patch(patches.Rectangle((dp_x - 0.44, df_y - 0.44), 0.88, 0.88, facecolor="#FEF3C7", edgecolor="#D97706", lw=1.1, zorder=4))
 
     so_lane = pl["south_overpack_lane"]
     so_w = float(pl["lane_width_m"])
@@ -166,11 +173,18 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
     if not muted:
         ax.text(sc_x, sc_y + 0.88, "방사선·외관\n스캐너", ha="center", va="bottom", fontsize=7.3, fontweight="bold", color="#92400E", zorder=7)
     for idx, txy in enumerate(enc["decon_booth"]["tanks_xy"], 1):
-        ax.add_patch(patches.Circle(txy, 0.52, facecolor="#BAE6FD", edgecolor="#0369A1", lw=1.2, zorder=4))
+        ax.add_patch(patches.Circle(txy, 0.54, facecolor="#BAE6FD", edgecolor="#0369A1", lw=1.3, zorder=4))
         ax.text(txy[0], txy[1], f"T{idx}", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#0C4A6E", zorder=6)
+    pump_xy = enc["decon_booth"].get("pump_skid_xy", [2.85, 7.10])
+    ur_xy = enc["decon_booth"]["ur10_base_xyz"][:2]
+    ax.add_patch(patches.Rectangle((pump_xy[0] - 0.38, pump_xy[1] - 0.45), 0.76, 0.90, facecolor="#E0F2FE", edgecolor="#0284C7", lw=1.1, zorder=4))
+    ax.text(pump_xy[0], pump_xy[1], "펌프", ha="center", va="center", fontsize=6.2, fontweight="bold", color="#0C4A6E", zorder=6)
+    for txy in enc["decon_booth"]["tanks_xy"]:
+        ax.plot([txy[0] + 0.54, pump_xy[0] - 0.38], [txy[1], pump_xy[1]], color="#0284C7", lw=1.4, zorder=4)
+    ax.plot([pump_xy[0] + 0.38, ur_xy[0]], [pump_xy[1], ur_xy[1]], color="#0284C7", lw=1.6, ls="-", zorder=6)
     if not muted:
         tx0, ty0 = enc["decon_booth"]["tanks_xy"][-1]
-        ax.text(tx0, ty0 - 0.72, "제염수 탱크\n(T1/T2)", ha="center", va="top", fontsize=6.9, color="#0369A1", zorder=6)
+        ax.text(tx0, ty0 - 0.72, "제염 탱크·배관\n(T1/T2→펌프→노즐)", ha="center", va="top", fontsize=6.6, color="#0369A1", zorder=6)
 
     pw, ph = [float(v) for v in pz["pallet_size_m"]]
     _draw_floor_marking_pad(ax, *pz["load_a"]["center_xy"], pw, ph, "Load A (7시)\n중준위 2×2\n바닥 마킹칸", "#1D4ED8", "#DBEAFE", "#1E3A8A", muted=muted)
@@ -188,8 +202,10 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
         ax.text(dx, dy, lbl, ha="center", va="center", fontsize=6.5, fontweight="bold", color=ec, zorder=6)
 
     tt = enc["decon_booth"]["turntable_xy"]
-    ax.add_patch(patches.Circle(tt, 0.56, facecolor="#93C5FD", edgecolor="#1D4ED8", lw=1.2, zorder=4))
-    ax.text(tt[0] + 0.10, tt[1] - 0.78, "턴테이블", ha="center", va="top", fontsize=6.9, fontweight="bold", color="#1E3A8A", zorder=6)
+    ax.add_patch(patches.Circle(tt, 0.56, facecolor="#93C5FD", edgecolor="#1D4ED8", lw=1.3, zorder=5))
+    ax.text(tt[0], tt[1] - 0.72, "롤러 턴테이블\n(360° 무파지)", ha="center", va="top", fontsize=6.3, fontweight="bold", color="#1E3A8A", zorder=6)
+    if not muted:
+        ax.text(dp_x, df_y - 0.62, "팝업 직각분기\n(↑PASS / →FAIL)", ha="center", va="top", fontsize=6.1, fontweight="bold", color="#92400E", zorder=6)
 
     zone_styles = {
         "A": ("Bay A (중준위 8팔레트 · 32드럼)", "#BBF7D0", "#15803D", "#14532D"),
