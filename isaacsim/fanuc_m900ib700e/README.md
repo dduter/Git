@@ -12,7 +12,8 @@ USD끼리는 상대 경로로 참조하므로 `assets/`, `usd/`, `../scene/asset
 | `assets/kinematics/fanuc_m900ib700e_chain.json` | 로봇 USD에서 뽑은 관절 사슬 (`motion/extract_chain.py` 산출물, CPU 기구학 입력) |
 | `usd/m900ib700e/` | FANUC M-900iB/700E 로봇 USD (Isaac Sim 6.0 공식 에셋 사본, `LICENSE` 동봉) |
 | `usd/radial_gripper/` | 그리퍼 USD (`radial_gripper.usd` + `configuration/`). URDF를 Isaac Sim에서 변환한 결과 |
-| `gripper/` | 그리퍼 생성기 `radial_gripper.py`(치수 · 강도 · 간섭 검사 + URDF/JSON 생성), `payload_check.py`(로봇 가반 · 모멘트 사용률), `tests/` |
+| `assets/radial_gripper_v2/`, `usd/radial_gripper_v2/` | 그리퍼 v2 (산업용 형상) URDF · JSON · OBJ 메시 · 미리보기와 변환된 USD. `gripper/radial_gripper_v2.py`가 생성. 아래 「그리퍼 v2」 참고 |
+| `gripper/` | 그리퍼 생성기 `radial_gripper.py`(v1) · `radial_gripper_v2.py`(v2) (치수 · 강도 · 간섭 검사 + URDF/JSON 생성), `payload_check.py`(로봇 가반 · 모멘트 사용률), `tests/` |
 | `motion/` | CPU 기구학 `kinematics.py`(FK, 그리퍼 수직 DLS IK, 수직 직선 경로), `extract_chain.py`, `tests/` |
 | `sim/` | Isaac Sim 시험 스크립트. `fanuc_asset.py`(로봇 로더), `gripper_rig.py`(로봇 + 그리퍼 조립 공통 코드), `test_gripper_g*.py`, `show_scene_cob.py`, `probe_drum_collider.py` |
 | `artifacts/` | 시험 로그 출력 위치 (`.gitkeep`만 커밋) |
@@ -87,3 +88,25 @@ python3 isaacsim/fanuc_m900ib700e/motion/extract_chain.py --usd isaacsim/fanuc_m
 | 3.0 s | 45.0°/s | 7.6 mm | 1.2 mm | 26 % | 5.6 mm | PASS |
 | 2.0 s | 67.5°/s | 5.1 mm | 3.8 mm | 58 % (J4) | 11.4 mm | FAIL |
 | 1.7 s | 79.5°/s | 4.6 mm | 1.2 mm | 72 % (J4) | 9.5 mm | FAIL |
+
+## 그리퍼 v2 (산업용 형상)
+
+v1(허브 + 긴 상자 막대)은 시뮬레이션에서는 잡지만 실제로는 막대 굽힘이 커서 파손되기 쉬운 형상이라, 같은 갈고리 원리로 형상을 다시 만들었습니다. 기본값은 여전히 v1이고, **`GRIPPER_VERSION=v2`** 를 붙이면 `sim/`의 모든 스크립트가 v2를 씁니다. (`facility_arm_controller.py` · `test_facility_arms.py`는 v1 경로를 직접 읽으므로 그대로 v1입니다.)
+
+| 항목 | v1 | v2 |
+| --- | --- | --- |
+| 구조 | 허브 상자 + 막대 103 mm 매달림 | 드럼 윗면 바로 위 4갈래 캐리어, 막대 레버 61 mm, 기둥-캐리어 이음에 삼각 보강판 8장 |
+| 구동 | 갈고리마다 서보 | 모터 1개 + 자기 잠금 웜 + 베벨 + TR16 나사 4개 동기 (질량으로 반영) |
+| 걸림 e / 틈 c | 10 / 3 mm | 12 / 2 mm, 오버팩 안 풀 위치는 입술-밴드 = 막대-벽 3.05 mm 로 균형 |
+| 갈고리 위치 (파지 / 풀기 / 열기) | 0 / 14.0 / 29.6 mm | 0 / 15.9 / 31.8 mm |
+| 질량 · 380 kg 손목 사용률 | 80.7 kg · 76.4 % | 64.0 kg · 75.6 % |
+| 색 | — | 로봇 에셋 재질과 같게 (노랑 1,1,0 / 검정 / 회색 0.8) |
+
+```
+GRIPPER_VERSION=v2 ISAAC_GUI=1 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g11_transfer.py overpack 4.0 380
+GRIPPER_VERSION=v2 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/show_scene_cob.py isaacsim/scene/usd/radwaste_lineup.usda
+python3 isaacsim/fanuc_m900ib700e/gripper/radial_gripper_v2.py      # 검사 + assets/radial_gripper_v2/ 생성
+```
+- 생성기를 바꾸면 `GRIPPER_VERSION=v2 REIMPORT_GRIPPER=1`로 한 번 실행해 `usd/radial_gripper_v2/`를 다시 만듭니다.
+- 시험 결과 (팀원 드럼 380 kg, 이송 4 s): 이 폴더 구성 그대로 G1/G2 · G4 · G11 오버팩 통과 (USD 질량 64.01 kg = JSON, G4a 남은 걸림 8.98 mm, G4d 여유 0.68 mm, G11 오버팩 중심 오차 4.12 mm). G3 · G8 · G11 팔레트는 보강판 추가 전 형상으로 통과. G4 는 「남은 걸림 ≥ 6 mm」(G4a) 와 「흔든 뒤 갈고리 쪽 쏠림 < 풀 때 틈」(G4d) 으로 판정합니다.
+- 설계 근거 · 시험 기록: `songhs-arm` 브랜치 `PLAN_GRIPPER_OVERPACK320L.md` §9.

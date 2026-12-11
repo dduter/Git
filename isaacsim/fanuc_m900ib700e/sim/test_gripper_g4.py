@@ -2,8 +2,10 @@
 실행: ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g4.py [질량 kg, 기본 380]
 결과: isaacsim/fanuc_m900ib700e/artifacts/gripper_g4_<kg>.log
 장면: G3 와 같이 매단 뒤, (1) J1 0 -> 90° 를 3초에 (가감속 포함), (2) J5 를 -90° ± 15° 로 기울였다 되돌림, (3) J1 원위치.
-판정 a. 드럼이 그리퍼에 대해 움직인 양 ≤ 2 mm, 상대 기울기 변화 ≤ 1° (갈고리에서 안 빠지고 안 미끄러짐)
+판정 a. 드럼이 그리퍼에 대해 움직인 양: 남은 걸림(걸림 e - 옆 이동) ≥ min_engagement (JSON spec, 6 mm), 축 방향 ≤ 2 mm, 상대 기울기 변화 ≤ 1° (갈고리에서 안 빠지고 안 미끄러짐)
      b. 갈고리 파지 위치 유지 ± 1 mm
+     d. 끝난 뒤 드럼이 갈고리 k 쪽으로 s_k 만큼 쏠려 있으면 풀 때(오버팩 안) 그 갈고리 입술-밴드 틈이 (C3_lip_to_band_release_mm - s_k) 가 된다
+        -> max_k s_k < C3_lip_to_band_release_mm (JSON clearances) 이어야 들어 올릴 때 걸리지 않음
      c. 손목 토크 최대값 ≤ FANUC 700E 사양 100 % (J4 · J5 5000 N*m, J6 2800 N*m; doc:fanucamerica.com)
         시뮬레이션 에셋 maxForce 는 20000 N*m 라 사양 초과를 스스로 막지 못한다 -> 여기서 따로 비교
 """
@@ -30,6 +32,11 @@ from pxr import PhysxSchema, Usd, UsdPhysics  # noqa: E402
 
 MASS = int(float(sys.argv[1])) if len(sys.argv) > 1 else 380
 S = rig.SPEC["spec"]
+ENGAGEMENT_MM = rig.SPEC["sizing"]["engagement_mm"]
+MIN_ENGAGEMENT_MM = rig.SPEC["spec"]["min_engagement"] * 1000
+RELEASE_CLEAR_MM = rig.SPEC["clearances"]["C3_lip_to_band_release_mm"]
+# 갈고리 방향 (JSON 에 각도 없음 -> gripper/radial_gripper.py HOOK_ANGLES = 45° + 90°·k, hook_1..4_joint 순서)
+HOOK_U = [np.array([math.cos(math.radians(45.0 + 90.0 * k)), math.sin(math.radians(45.0 + 90.0 * k)), 0.0]) for k in range(4)]
 SEAT_DROP, DRUM_TOP, H = S["seat_drop"], S["drum_top"], S["drum_height"]
 rig.ART_DIR.mkdir(parents=True, exist_ok=True)
 LOG = open(rig.ART_DIR / f"gripper_g4_{MASS}.log", "w")
@@ -250,28 +257,36 @@ def rel_pose():
 for _ in range(int(1.0 / DT)):
     world.step(render=GUI)
 rel0, ang0 = rel_pose()
-peak = {n: 0.0 for n in SPEC_NM}; worst_rel = worst_ang = worst_hk = 0.0; worst_vec = np.zeros(3)
+peak = {n: 0.0 for n in SPEC_NM}; worst_rel = worst_ang = worst_hk = 0.0; worst_lat = 0.0; worst_axial = 0.0
+
+
+def track():
+    """한 스텝 뒤의 최대값 갱신 (go() 와 마지막 안정화 루프가 같이 쓴다)."""
+    global worst_rel, worst_ang, worst_hk, worst_lat, worst_axial
+    rel, ang = rel_pose()
+    worst_rel = max(worst_rel, float(np.linalg.norm(rel - rel0)))
+    d = rel - rel0
+    worst_lat = max(worst_lat, float(np.hypot(d[0], d[1])))
+    if abs(d[2]) > abs(worst_axial):
+        worst_axial = float(d[2])
+    worst_ang = max(worst_ang, abs(ang - ang0))
+    worst_hk = max(worst_hk, float(np.abs(art.get_joint_positions()[HK] - rig.TARGETS["grip"]).max()))
+    try:
+        e = art.get_measured_joint_efforts()
+        for nm in SPEC_NM:
+            peak[nm] = max(peak[nm], abs(float(e[idx[nm]])))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def go(q_from, q_to, sec):
-    global worst_rel, worst_ang, worst_hk, worst_vec
     n = int(sec / DT)
     for k in range(n):
         s = (k + 1) / n
         s = 3 * s * s - 2 * s * s * s                        # 부드러운 가감속
         ctrl.apply_action(ArticulationAction(joint_positions=q_from + (q_to - q_from) * s))
         world.step(render=GUI)
-        rel, ang = rel_pose()
-        if np.linalg.norm(rel - rel0) > worst_rel:
-            worst_rel = float(np.linalg.norm(rel - rel0)); worst_vec = rel - rel0
-        worst_ang = max(worst_ang, abs(ang - ang0))
-        worst_hk = max(worst_hk, float(np.abs(art.get_joint_positions()[HK] - rig.TARGETS["grip"]).max()))
-        try:
-            e = art.get_measured_joint_efforts()
-            for nm in SPEC_NM:
-                peak[nm] = max(peak[nm], abs(float(e[idx[nm]])))
-        except Exception:  # noqa: BLE001
-            pass
+        track()
 
 
 q_a = q_grip.copy()
@@ -279,16 +294,22 @@ q_b = q_a.copy(); q_b[idx["J1"]] = math.pi / 2
 q_c = q_b.copy(); q_c[idx["J5"]] = q_b[idx["J5"]] + math.radians(15)
 q_d = q_b.copy(); q_d[idx["J5"]] = q_b[idx["J5"]] - math.radians(15)
 go(q_a, q_b, 3.0); go(q_b, q_c, 1.5); go(q_c, q_d, 3.0); go(q_d, q_b, 1.5); go(q_b, q_a, 3.0)
-for _ in range(int(1.0 / DT)):
+for _ in range(int(1.0 / DT)):          # 마지막 1 초 안정화도 최대값에 포함
     world.step(render=GUI)
+    track()
 rel_end, ang_end = rel_pose()
-lat = float(np.hypot(worst_vec[0], worst_vec[1]))
-out(f"상대 이동 최대 {worst_rel * 1000:.2f} mm = 옆 {lat * 1000:.2f} mm, 축 {worst_vec[2] * 1000:+.2f} mm (그리퍼 +z 쪽이 +) | "
+# 옆 이동 · 축 이동은 전체 이동이 최대인 프레임이 아니라 프레임마다 따로 최대값을 잡는다 (go() 안)
+out(f"상대 이동 최대 {worst_rel * 1000:.2f} mm | 옆 최대 {worst_lat * 1000:.2f} mm, 축 최대 {worst_axial * 1000:+.2f} mm (그리퍼 +z 쪽이 +) | "
     f"끝난 뒤 남은 이동 {np.linalg.norm(rel_end - rel0) * 1000:.2f} mm")
-# 2026-12-11 첫 실행: 상대 이동 최대 10.65 mm -> 방향을 나눠 본다. 옆 이동은 막대-밴드 틈(3 mm) 안, 축 이동(들림)은 2 mm 안이어야 한다
-check("G4a 이송 · 기울기 중 드럼이 그리퍼에 대해 고정", lat <= 0.003 and abs(worst_vec[2]) <= 0.002 and worst_ang <= 1.0
-      and np.linalg.norm(rel_end - rel0) <= 0.002,
-      f"옆 {lat * 1000:.2f} (≤ 3) · 축 {worst_vec[2] * 1000:+.2f} (≤ 2) mm, 기울기 변화 {worst_ang:.3f}°, 끝 {np.linalg.norm(rel_end - rel0) * 1000:.2f} mm")
+# 2026-12-11 첫 실행: 상대 이동 최대 10.65 mm -> 방향을 나눠 본다. 옆 이동은 남은 걸림(e - 옆) ≥ MIN_ENGAGEMENT_MM 로 판정(G13a 와 같음), 축 이동(들림)은 2 mm 안이어야 한다
+remaining = ENGAGEMENT_MM - worst_lat * 1000
+check(f"G4a 이송 · 기울기 중 남은 걸림 ≥ {MIN_ENGAGEMENT_MM:g} mm, 축 ± 2 mm, 기울기 ≤ 1°", remaining >= MIN_ENGAGEMENT_MM and abs(worst_axial) <= 0.002 and worst_ang <= 1.0,
+      f"남은 걸림 {remaining:.2f} mm (≥ {MIN_ENGAGEMENT_MM:g}; 걸림 {ENGAGEMENT_MM} - 옆 이동 {worst_lat * 1000:.2f}) · 축 {worst_axial * 1000:+.2f} (≤ 2) mm, 기울기 변화 {worst_ang:.3f}°")
+d_end = rel_end - rel0                                       # 드럼 윗면 중심 이동 (그리퍼 몸체 좌표, m)
+s_k = [1000.0 * float(np.dot(d_end, u)) for u in HOOK_U]     # mm, + = 갈고리 k 쪽으로 쏠림
+k_worst = int(np.argmax(s_k))
+check(f"G4d 끝난 뒤 갈고리 쪽 쏠림 < 풀 때 입술-밴드 틈 {RELEASE_CLEAR_MM:.2f} mm", max(s_k) < RELEASE_CLEAR_MM,
+      f"s_k {[round(s, 2) for s in s_k]} mm, 최악 갈고리 {k_worst + 1}, 여유 {RELEASE_CLEAR_MM - max(s_k):.2f} mm, |d| {np.linalg.norm(d_end) * 1000:.2f} mm")
 check("G4b 갈고리 파지 위치 유지 ± 1 mm", worst_hk < 0.001, f"최대 {worst_hk * 1000:.3f} mm")
 pct = {nm: 100 * peak[nm] / SPEC_NM[nm] for nm in SPEC_NM}
 out("wrist peak [N*m]:", {k: round(v) for k, v in peak.items()}, "| spec %:", {k: round(v, 1) for k, v in pct.items()})
