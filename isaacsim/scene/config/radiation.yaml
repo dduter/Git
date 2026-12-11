@@ -1,0 +1,14 @@
+# Demonstration values are relative intensity, not calibrated dose rates.
+asset: assets/drum_200l/Drum200L_Radioactive.usda
+center_local: [0.0, 0.0, 0.442]
+strength_at_1m: 1.0
+background: 0.0
+min_radius: 0.3
+radius: 3.0
+spacing: 0.25
+spread_speed: 1.0  # visual reveal speed (m/s), NOT physical radiation speed
+hold_seconds: 1.5
+update_hz: 10
+color_min: 0.1
+color_max: 4.0
+point_radius: 0.012

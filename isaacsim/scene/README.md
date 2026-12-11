@@ -62,3 +62,25 @@ cd tools
   (돌출부 = 도장 마모, 오목부 = 먼지/AO).
 - Isaac Sim 안에서 직접 확인하지는 않았습니다. 조명 세기(Dome 1000, Distant 3000)는 Isaac Lab 예제의 일반값이니 노출에 맞게 조정하세요.
 - 드럼 질량 20 kg은 빈 드럼 기준입니다. 씬에서 충전 드럼으로 쓰려면 각 드럼의 `physics:mass`를 덮어쓰세요(통상 200–400 kg).
+
+## 방사선 필드
+드럼을 점 선원으로 보고 주변의 상대 세기를 계산해 Isaac Sim 화면에 점으로 표시합니다. 값은 상대 세기이며 보정된 선량률이 아닙니다. 조작법과 옵션은 [RADIATION_DEMO.md](RADIATION_DEMO.md)에 있습니다.
+
+```
+bash launch/radiation.sh                  # Isaac Sim이 설치된 PC에서 실행
+```
+
+| 경로 | 내용 |
+|---|---|
+| `launch/radiation.sh` | Isaac Sim Python으로 데모를 실행. 설치 경로는 `config/isaac.env` (기본 `$HOME/isaacsim`) |
+| `scripts/radiation_demo.py` | 드럼 한 개를 새 씬에 올리고 필드를 PointInstancer 또는 DebugDraw로 표시. 드럼을 옮기면 필드가 따라감 |
+| `config/radiation.yaml` | 선원 에셋(`assets/drum_200l/Drum200L_Radioactive.usda`), 선원 위치(`center_local`, 드럼 높이의 절반인 0.442 m), 1 m 기준 세기, 표시 반경·간격·색 범위 |
+| `runtime/radiation_field.py` | `evaluate`(여러 선원의 세기 합산, 거리 제곱 반비례), `color_bins`(로그 색 구간), `sample_grid`(선원 주변 구형 격자) |
+| `runtime/radiation_sources.py` | `source_center`: 드럼 mesh의 월드 변환을 읽어 선원 중심을 구함 |
+| `tests/test_radiation_*.py` | 위 두 모듈의 단위 테스트 |
+
+```
+python -m unittest discover -s tests      # numpy, usd-core 필요. 이 디렉토리에서 실행
+```
+
+`--record`로 만든 GIF·PNG는 `artifacts/`에 저장되며 Git에 올리지 않습니다.
