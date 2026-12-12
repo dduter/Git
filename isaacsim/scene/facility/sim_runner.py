@@ -586,47 +586,38 @@ def main() -> int:
     if args.demo_arms and use_conveyor_arm_handoff:
         # Inject starter drums onto the signal-driven conveyor (1 Damaged High-Dose Bypass + 2 Clean ILW spaced safely)
         # so the conveyor smooth ramp -> scanner -> diverter -> ARM #1 far-to-near Load A + ARM #2 -> ARM #3 V-Band Lever-Lock runs right away!
-        for starter, x_offset in (
-            (
-                DrumSpecInput(
-                    drum_id="DRUM_SIGNAL_BYPASS_01",
-                    legal_grade="A",
-                    dose_msvh=3.20,
-                    surface_bq_cm2=0.8,
-                    damaged=True,
-                    mass_kg=260.0,
-                    dent_seed=11,
-                    serial="2026000901",
-                ),
-                0.0,
+        for starter in (
+            DrumSpecInput(
+                drum_id="DRUM_SIGNAL_BYPASS_01",
+                legal_grade="A",
+                dose_msvh=3.20,
+                surface_bq_cm2=0.8,
+                damaged=True,
+                mass_kg=260.0,
+                dent_seed=11,
+                serial="2026000901",
             ),
-            (
-                DrumSpecInput(
-                    drum_id="DRUM_SIGNAL_CLEAN_02",
-                    legal_grade="A",
-                    dose_msvh=0.95,
-                    surface_bq_cm2=0.3,
-                    damaged=False,
-                    mass_kg=240.0,
-                    serial="2026000902",
-                ),
-                -1.35,
+            DrumSpecInput(
+                drum_id="DRUM_SIGNAL_CLEAN_02",
+                legal_grade="A",
+                dose_msvh=0.95,
+                surface_bq_cm2=0.3,
+                damaged=False,
+                mass_kg=240.0,
+                serial="2026000902",
             ),
-            (
-                DrumSpecInput(
-                    drum_id="DRUM_SIGNAL_CLEAN_03",
-                    legal_grade="A",
-                    dose_msvh=0.88,
-                    surface_bq_cm2=0.2,
-                    damaged=False,
-                    mass_kg=235.0,
-                    serial="2026000903",
-                ),
-                -2.70,
+            DrumSpecInput(
+                drum_id="DRUM_SIGNAL_CLEAN_03",
+                legal_grade="A",
+                dose_msvh=0.88,
+                surface_bq_cm2=0.2,
+                damaged=False,
+                mass_kg=235.0,
+                serial="2026000903",
             ),
         ):
+            # `inject_drum` automatically staggers burst spawns by >= 1.16m ZPA spacing from (-1.20, 15.85)
             ad_st = conv_router.inject_drum(starter)
-            ad_st.xy = (ad_st.xy[0] + x_offset, ad_st.xy[1])
             drum_ops[starter.drum_id] = _spawn_conveyor_drum(
                 starter.drum_id,
                 (ad_st.xy[0], ad_st.xy[1], ad_st.z),
@@ -645,9 +636,10 @@ def main() -> int:
         arm3_rig.initialize_after_reset()
         if args.demo_arms and only_mode == "arm3":
             arm3_rig.start_lid_cycle()
+    auto_forklift_dispatch = bool(args.demo_forklift or (use_conveyor_arm_handoff and not use_ros2))
     if forklift_rig is not None:
         forklift_rig.initialize_after_reset()
-        if args.demo_forklift:
+        if auto_forklift_dispatch:
             # Start with a real communication command to exchange the full 4-drum Load B pallet & refill an empty pallet!
             forklift_rig.handle_mission_json(
                 json.dumps({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_B", "target_zone": "B", "target_slot": 0})
@@ -719,7 +711,6 @@ def main() -> int:
     last_door_fracs: Dict[str, float] = {}
     last_decon_substages: Dict[str, str] = {}
     last_sensor_states: Dict[str, str] = {}
-    forklift_bay_slot_cursor: Dict[str, int] = {"A": 0, "B": 0}
     last_forklift_status: Optional[Dict] = None
     last_arm1_status: Optional[Dict] = None
     last_arm2_status: Optional[Dict] = None
@@ -793,7 +784,7 @@ def main() -> int:
     prev_arm1_completed: int = 0
     prev_arm2_completed: int = 0
     last_patrol_status: Optional[Dict] = None
-    bay_slot_cursor: Dict[str, int] = {"A": 0, "B": 0, "Q1": 0}
+    bay_slot_cursor: Dict[str, int] = {"A": 0, "B": 1 if auto_forklift_dispatch else 0, "Q1": 0}
     refill_pallet_seq: int = 0
 
     def _far_to_near_slots(grade: str) -> list[int]:
@@ -911,7 +902,7 @@ def main() -> int:
                 }
             ],
         }
-        if use_conveyor_arm_handoff or args.demo_forklift:
+        if use_conveyor_arm_handoff or auto_forklift_dispatch:
             # Pre-stabilize dock & exit pallets as kinematic so Forklift B picks them up cleanly without tipping drums!
             for b_init in (dock_bundles["A"], dock_bundles["B"], exit_dock_bundle):
                 if b_init is not None:
@@ -1203,7 +1194,7 @@ def main() -> int:
                         )
 
                 # Automatic Hot Cell Handshake: once ARM #2 finishes 200L encapsulation and returns West clear,
-                # dispatch ARM #3 (Kawasaki RS080N) to pick up, seat, and Bayonet-lock the 320L lid!
+                # dispatch ARM #3 (Kawasaki RS080N) to pick up, seat, and Lever-lock V-band seal the 320L lid!
                 if (
                     arm3_active
                     and dual_arms.pending_arm3_lid_seals > 0
@@ -1239,7 +1230,7 @@ def main() -> int:
                 if arm3_finished_clear and dual_arms is not None:
                     dual_arms.notify_arm3_lid_sealed_and_clear(door_ctrl=door_ctrl)
                     hotcell_drum_present = False
-                    if forklift_rig is not None and args.demo_forklift:
+                    if forklift_rig is not None and auto_forklift_dispatch:
                         q_slot = bay_slot_cursor["Q1"] % 4
                         bay_slot_cursor["Q1"] += 1
                         q_res = forklift_rig.handle_mission_json(
