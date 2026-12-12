@@ -121,6 +121,7 @@ class ActiveDrum:
     exposed_to_open_air_while_contam: bool = False
     delivered_target: Optional[str] = None  # "LOAD_A" | "LOAD_B" | "SEALED_EXIT_DOCK"
     scanner_verdict_received: bool = False
+    zpa_blocked: bool = False
 
 
 @dataclass
@@ -133,6 +134,16 @@ class ForkliftExchangeTask:
 
 class FacilityConveyorRouter:
     """Signal-driven conveyor router (decon OFF by default) + ARM #1/#2 handoff + 3-step Forklift exchange."""
+
+    SENSOR_IDS: Tuple[str, ...] = (
+        "pe1_intake_entry",
+        "pe2_cam1_scanner",
+        "pe3_bypass_buffer",
+        "pe4_decon_booth",
+        "pe5_merge_yield",
+        "pe6_clean_buffer",
+        "pe7_clean_pickup",
+    )
 
     def __init__(
         self,
@@ -162,7 +173,8 @@ class FacilityConveyorRouter:
         self.scanner_auto_verdict: bool = bool(scanner_auto_verdict)
         self.external_arm_handoff: bool = bool(external_arm_handoff)
         self.belt_hold: bool = False
-        self.min_drum_spacing_m: float = 1.08
+        zpa_cfg = conv_cfg.get("zpa_photo_sensors", {})
+        self.min_drum_spacing_m: float = float(zpa_cfg.get("min_drum_spacing_m", 1.08))
         self.diverter_1_state: str = "IDLE"        # IDLE | STRAIGHT_CLEAN | DIVERT_BYPASS
         self.diverter_2_state: str = "LOCKED_OFF" if not self.decon_enabled else "IDLE"
         self.scanner_active_drum_id: Optional[str] = None
@@ -186,6 +198,7 @@ class FacilityConveyorRouter:
         self.exchange_queue: List[ForkliftExchangeTask] = []
         self.active_exchange: Optional[ForkliftExchangeTask] = None
         self.exchange_history: List[Dict] = []
+        self.forklift_dispatch_events: List[Dict] = []
 
         self._overpack_spawn_xy: Tuple[float, float] = tuple(map(float, pl["south_overpack_lane"]["spawn_xy"]))
         self._overpack_load_xy: Tuple[float, float] = tuple(map(float, pl["south_overpack_lane"]["load_xy"]))
@@ -236,6 +249,21 @@ class FacilityConveyorRouter:
         self._xy_return_merge = (round(float(im["return_merge_xy"][0]), 2), round(float(im["return_merge_xy"][1]), 2))
         self._xy_decon_fail = (round(float(gates["decon_fail_shutter"]["center_xy"][0]), 2), round(float(gates["decon_fail_shutter"]["center_xy"][1]), 2))
         self._xy_bypass_shutter = (round(float(gates["bypass_entry_shutter"]["center_xy"][0]), 2), round(float(gates["bypass_entry_shutter"]["center_xy"][1]), 2))
+
+        st_cfg = zpa_cfg.get("stations", {})
+        self._sensor_coords: Dict[str, Tuple[float, float]] = {
+            "pe1_intake_entry": tuple(map(float, st_cfg.get("pe1_intake_entry", {}).get("xy", [0.95, 15.85]))),
+            "pe2_cam1_scanner": tuple(map(float, st_cfg.get("pe2_cam1_scanner", {}).get("xy", im["scanner_xy"]))),
+            "pe3_bypass_buffer": tuple(map(float, st_cfg.get("pe3_bypass_buffer", {}).get("xy", [5.60, 4.00]))),
+            "pe4_decon_booth": tuple(map(float, st_cfg.get("pe4_decon_booth", {}).get("xy", self.cfg["enclosures"]["decon_booth"]["turntable_xy"]))),
+            "pe5_merge_yield": tuple(map(float, st_cfg.get("pe5_merge_yield", {}).get("xy", [6.35, 14.30]))),
+            "pe6_clean_buffer": tuple(map(float, st_cfg.get("pe6_clean_buffer", {}).get("xy", [9.80, 15.85]))),
+            "pe7_clean_pickup": tuple(map(float, st_cfg.get("pe7_clean_pickup", {}).get("xy", im["clean_pickup_xy"]))),
+        }
+        self.sensor_states: Dict[str, str] = {
+            sid: ("OFF" if ((not self.decon_enabled) and sid in ("pe4_decon_booth", "pe5_merge_yield")) else "CLEAR")
+            for sid in self.SENSOR_IDS
+        }
 
     def _spawn_pallet(self, kind: str, lane: str, xy: Tuple[float, float], z: float) -> MockupPalletState:
         self._pallet_seq += 1
@@ -295,8 +323,17 @@ class FacilityConveyorRouter:
         if not spec.serial:
             spec.serial = f"{2026000000 + self._serial_seq:010d}"
         im = self.cfg["conveyors"]["intake_mainline"]
-        spawn = tuple(im["spawn_xy"])
-        scanner = tuple(im["scanner_xy"])
+        base_spawn = tuple(map(float, im["spawn_xy"]))
+        scanner = tuple(map(float, im["scanner_xy"]))
+        # Stagger West Tunnel entry when multiple drums are injected in a burst so pairwise spacing >= min_drum_spacing_m from t=0!
+        spawn_x = float(base_spawn[0])
+        q_step = self.min_drum_spacing_m + 0.08
+        for d_existing in self.active_drums.values():
+            if d_existing.state == "DELIVERED":
+                continue
+            if abs(d_existing.xy[1] - base_spawn[1]) < 0.35 and d_existing.xy[0] < base_spawn[0] + q_step:
+                spawn_x = min(spawn_x, float(d_existing.xy[0]) - q_step)
+        spawn = (round(spawn_x, 3), float(base_spawn[1]))
         if self.signal_driven:
             # True signal-driven flow: enter mainline without pre-committing route until scanner verdict signal arrives!
             drum = ActiveDrum(
@@ -311,13 +348,13 @@ class FacilityConveyorRouter:
             )
         else:
             route = self.classify_route(spec)
-            wps = self.build_route_waypoints(route)
+            wps = [spawn, scanner] + self.build_post_scanner_waypoints(route)
             drum = ActiveDrum(
                 spec=spec,
                 route=route,
                 waypoints=wps,
                 wp_index=1,
-                xy=wps[0],
+                xy=spawn,
                 z=self.belt_z,
                 state="MOVING",
                 scanner_verdict_received=True,
@@ -408,6 +445,7 @@ class FacilityConveyorRouter:
             if self.pallet_load_a.is_full:
                 if self.external_arm_handoff:
                     self.pallet_load_a.state = "FULL_WAITING_FORKLIFT"
+                    self.forklift_dispatch_events.append({"grade": "A", "pallet_id": self.pallet_load_a.pallet_id})
                 else:
                     self._enqueue_clean_exchange("A")
         else:
@@ -416,6 +454,7 @@ class FacilityConveyorRouter:
             if self.pallet_load_b.is_full:
                 if self.external_arm_handoff:
                     self.pallet_load_b.state = "FULL_WAITING_FORKLIFT"
+                    self.forklift_dispatch_events.append({"grade": "B", "pallet_id": self.pallet_load_b.pallet_id})
                 else:
                     self._enqueue_clean_exchange("B")
         self._complete_drum_record(d)
@@ -484,6 +523,7 @@ class FacilityConveyorRouter:
         full_pal = self.pallet_load_a if g == "A" else self.pallet_load_b
         full_pal.state = "FULL_WAITING_FORKLIFT"
         self.exchange_queue.append(ForkliftExchangeTask(grade=g, full_pallet=full_pal, stage="STEP1_TO_BUFFER", timer_remaining=0.8))
+        self.forklift_dispatch_events.append({"grade": g, "pallet_id": full_pal.pallet_id})
 
     def _step_forklift_exchange(self, dt: float) -> None:
         if self.active_exchange is None and self.exchange_queue:
@@ -670,21 +710,86 @@ class FacilityConveyorRouter:
         self._exiting_overpack_drum = drum
         drum.state = "WAITING_OVERPACK"
 
-    def _is_blocked_ahead(self, drum: ActiveDrum, ux: float, uy: float) -> bool:
-        """Conveyor photo-eye anti-collision check: stop smoothly if another belt drum (including one currently being picked by ARM #1/#2) is within 1.08 m ahead."""
+    def _clamp_step_by_spacing(self, drum: ActiveDrum, ux: float, uy: float, desired_step: float) -> float:
+        """Zero-overhead 2D Euclidean disk ZPA spacing guard across straightaways, 90-deg L-corners, and T-merges."""
+        allowed = float(desired_step)
+        guard_r = self.min_drum_spacing_m + 0.01
+
+        # When Decon branch is enabled: single-booth entry interlock + PE5 T-junction mainline priority yield
+        if self.decon_enabled:
+            if drum.route in ("DECON_PASS", "DECON_FAIL") and abs(drum.xy[1] - 15.85) < 0.05 and drum.xy[0] <= 5.10:
+                for o in self.active_drums.values():
+                    if o is drum:
+                        break
+                    if o.state != "DELIVERED" and o.route in ("DECON_PASS", "DECON_FAIL") and o.xy[0] >= 4.95:
+                        if o.route == "DECON_PASS" and not (o.xy[1] >= 15.80 and o.xy[0] > 6.40):
+                            if drum.xy[0] >= 3.80:
+                                return 0.0
+                        elif o.route == "DECON_FAIL" and o.xy[0] < 8.80 and drum.xy[0] >= 3.80:
+                            return 0.0
+            if drum.route == "DECON_PASS" and abs(drum.xy[0] - 6.35) < 0.08 and 13.80 <= drum.xy[1] <= 14.55 and uy > 0.5:
+                for o in self.active_drums.values():
+                    if o is drum or o.state == "DELIVERED" or o.route != "CLEAN_DIRECT" or o.zpa_blocked:
+                        continue
+                    if o.xy[1] >= 15.20 and 4.60 <= o.xy[0] <= 7.60:
+                        return 0.0
+
         for other in self.active_drums.values():
-            if other is drum:
-                continue
-            if other.state == "DELIVERED":
+            if other is drum or other.state == "DELIVERED":
                 continue
             rx = other.xy[0] - drum.xy[0]
             ry = other.xy[1] - drum.xy[1]
             proj = rx * ux + ry * uy
-            if 0.0 < proj < self.min_drum_spacing_m:
-                perp = abs(-rx * uy + ry * ux)
-                if perp < 0.65:
-                    return True
-        return False
+            perp = abs(-rx * uy + ry * ux)
+            if proj > 0.0 and proj < (guard_r + desired_step + 0.12) and perp < guard_r:
+                min_fwd = math.sqrt(max(0.0, guard_r ** 2 - perp ** 2))
+                gap = proj - min_fwd
+                if gap < allowed:
+                    allowed = max(0.0, gap)
+        return allowed
+
+    def _is_blocked_ahead(self, drum: ActiveDrum, ux: float, uy: float) -> bool:
+        """Conveyor photo-eye anti-collision check (returns True when forward step is clamped to zero)."""
+        return self._clamp_step_by_spacing(drum, ux, uy, 0.05) <= 1e-5
+
+    def _update_zpa_sensor_leds(self) -> None:
+        """Compute live zero-GPU `PE1..PE7` photo-eye signal LED states (`CLEAR` | `HOLD` | `OCCUPIED` | `OFF`)."""
+        active_list = [d for d in self.active_drums.values() if d.state != "DELIVERED"]
+        for pe_id, (px, py) in self._sensor_coords.items():
+            if (not self.decon_enabled) and pe_id in ("pe4_decon_booth", "pe5_merge_yield"):
+                self.sensor_states[pe_id] = "OFF"
+                continue
+            st = "CLEAR"
+            for d in active_list:
+                if math.hypot(d.xy[0] - px, d.xy[1] - py) <= 0.62:
+                    if d.state in (
+                        "AT_SCANNER_WAIT_SIGNAL",
+                        "AT_CLEAN_PICKUP_WAIT_ARM1",
+                        "AT_BYPASS_WAIT_ARM2",
+                        "CLAIMED_BY_ARM1",
+                        "CLAIMED_BY_ARM2",
+                    ) or d.dwell_remaining > 0.0:
+                        st = "OCCUPIED"
+                    elif d.zpa_blocked or self.belt_hold or d.state == "WAITING_OVERPACK":
+                        st = "HOLD"
+                    else:
+                        st = "OCCUPIED"
+                    break
+            if st == "CLEAR":
+                if pe_id == "pe6_clean_buffer" and any(
+                    d.zpa_blocked and abs(d.xy[1] - 15.85) < 0.15 and 8.50 <= d.xy[0] <= 11.85 for d in active_list
+                ):
+                    st = "HOLD"
+                elif pe_id == "pe3_bypass_buffer" and any(
+                    (d.zpa_blocked or d.state == "WAITING_OVERPACK") and abs(d.xy[1] - 4.00) < 0.15 and 4.20 <= d.xy[0] <= 8.00
+                    for d in active_list
+                ):
+                    st = "HOLD"
+                elif pe_id == "pe1_intake_entry" and any(
+                    d.zpa_blocked and abs(d.xy[1] - 15.85) < 0.15 and 0.10 <= d.xy[0] <= 1.50 for d in active_list
+                ):
+                    st = "HOLD"
+            self.sensor_states[pe_id] = st
 
     def step(self, dt: float) -> None:
         dt = max(0.0, float(dt))
@@ -731,12 +836,21 @@ class FacilityConveyorRouter:
             tx, ty = drum.waypoints[drum.wp_index]
             dx, dy = tx - drum.xy[0], ty - drum.xy[1]
             dist = math.hypot(dx, dy)
-            if dist > 1e-6 and self._is_blocked_ahead(drum, dx / dist, dy / dist):
+            if dist <= 1e-6:
+                drum.wp_index += 1
+                if drum.wp_index >= len(drum.waypoints):
+                    self._on_drum_arrived(drum)
                 continue
 
-            step_d = self.belt_speed_mps * dt
+            ux, uy = dx / dist, dy / dist
+            desired_step = min(dist, self.belt_speed_mps * dt)
+            step_d = self._clamp_step_by_spacing(drum, ux, uy, desired_step)
+            if step_d <= 1e-6 and desired_step > 1e-6:
+                drum.zpa_blocked = True
+                continue
+            drum.zpa_blocked = False
 
-            if dist <= step_d + 1e-6:
+            if step_d >= dist - 1e-6:
                 drum.xy = (tx, ty)
                 rxy = (round(tx, 2), round(ty, 2))
                 if self.signal_driven and (not drum.scanner_verdict_received) and rxy == self._xy_scanner:
@@ -770,8 +884,9 @@ class FacilityConveyorRouter:
                         self.doors.request_close("bypass_entry_shutter", drum.spec.drum_id)
                     self._on_drum_arrived(drum)
             else:
-                drum.xy = (drum.xy[0] + dx / dist * step_d, drum.xy[1] + dy / dist * step_d)
+                drum.xy = (drum.xy[0] + ux * step_d, drum.xy[1] + uy * step_d)
 
+        self._update_zpa_sensor_leds()
         self.doors.step(dt)
 
     def get_status_dict(self) -> Dict:
@@ -786,6 +901,7 @@ class FacilityConveyorRouter:
             "scanner_active_drum_id": self.scanner_active_drum_id,
             "ready_clean_drum_id": ready_clean.spec.drum_id if ready_clean else None,
             "ready_hotcell_drum_id": ready_hc.spec.drum_id if ready_hc else None,
+            "zpa_photo_sensors": dict(self.sensor_states),
             "route_counts": dict(self.route_counts),
             "active_drums": [
                 {

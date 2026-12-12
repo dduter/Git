@@ -48,6 +48,13 @@ DECON_BEACON_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, fl
     "PASS": ((0.12, 0.86, 0.38), (0.05, 0.45, 0.16)),
 }
 
+CONVEYOR_SENSOR_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = {
+    "CLEAR": ((0.14, 0.80, 0.34), (0.04, 0.36, 0.12)),
+    "HOLD": ((0.95, 0.64, 0.10), (0.46, 0.28, 0.03)),
+    "OCCUPIED": ((0.90, 0.20, 0.18), (0.45, 0.06, 0.05)),
+    "OFF": ((0.24, 0.26, 0.30), (0.01, 0.01, 0.02)),
+}
+
 
 def resolve_facility_textures() -> Dict[str, Dict[str, Path]]:
     """Return local facility wall/floor/steel PBR texture triplets under `isaacsim/scene/usd/textures/`."""
@@ -764,7 +771,7 @@ def build_facility_scene(
     include_decor: bool = True,
 ) -> Dict[str, object]:
     """Build the 70+ FPS matte industrial 36.0m x 20.0m Nuclear Waste Facility USD scene on `stage`."""
-    from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
+    from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
     if cfg is None:
         cfg = load_facility_config()
@@ -1543,6 +1550,33 @@ def build_facility_scene(
                 collide=False,
             )
 
+    # 8b. ZPA Virtual Photo-Eye Conveyor Sensor Posts & Signal LEDs (`collide=False`, 0% physics/RTX overhead!)
+    sensor_ops: Dict[str, Dict] = {}
+    zpa_stations = cfg.get("conveyors", {}).get("zpa_photo_sensors", {}).get("stations", {})
+    if zpa_stations:
+        UsdGeom.Xform.Define(stage, f"{root_path}/ConveyorSensors")
+        conv_z = float(cfg["conveyors"]["surface_z_m"])
+        decon_on = bool(cfg["conveyors"].get("decon_enabled", False))
+        for pe_id, pe_spec in zpa_stations.items():
+            sx, sy = float(pe_spec["xy"][0]), float(pe_spec["xy"][1])
+            mo = pe_spec.get("mount_offset_xy", [0.0, 0.54])
+            mx, my = sx + float(mo[0]), sy + float(mo[1])
+            pe_root = f"{root_path}/ConveyorSensors/{pe_id}"
+            _add_cyl(stage, f"{pe_root}/Post", (mx, my, (conv_z + 0.28) / 2.0), 0.022, conv_z + 0.28, mats["plinth_dark"], collide=False)
+            init_key = "OFF" if ((not decon_on) and pe_id in ("pe4_decon_booth", "pe5_merge_yield")) else "CLEAR"
+            init_diff, init_em = CONVEYOR_SENSOR_COLORS[init_key]
+            b_mat_path = f"{looks}/SensorBeacon_{pe_id}"
+            b_mat = UsdShade.Material.Define(stage, b_mat_path)
+            b_sh = UsdShade.Shader.Define(stage, f"{b_mat_path}/Shader")
+            b_sh.CreateIdAttr("UsdPreviewSurface")
+            b_sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*init_diff))
+            b_sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*init_em))
+            b_sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.42)
+            b_sh.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+            b_mat.CreateSurfaceOutput().ConnectToSource(b_sh.ConnectableAPI(), "surface")
+            _add_cyl(stage, f"{pe_root}/SignalLED", (mx, my, conv_z + 0.30), 0.038, 0.048, b_mat, collide=False)
+            sensor_ops[pe_id] = {"shader": b_sh, "xy": (sx, sy)}
+
     # 9. Teammate Robot Visual Placeholders (ARM #1, ARM #2, ARM #3 Kawasaki RS080N, Forklift B)
     if include_teammate_robots:
         UsdGeom.Xform.Define(stage, f"{root_path}/TeammateRobots")
@@ -1579,6 +1613,7 @@ def build_facility_scene(
     return {
         "root_path": root_path,
         "door_ops": door_ops,
+        "sensor_ops": sensor_ops,
         "config": cfg,
         "metrics": metrics,
         "instancer_stats": instancer_stats,
@@ -1619,3 +1654,20 @@ def apply_door_open_fractions(
             bshader = info["beacon_shader"]
             bshader.GetInput("diffuseColor").Set(Gf.Vec3f(*diff_rgb))
             bshader.GetInput("emissiveColor").Set(Gf.Vec3f(*em_rgb))
+
+
+def apply_conveyor_sensor_states(
+    sensor_ops: Dict[str, Dict],
+    sensor_states: Dict[str, str],
+) -> None:
+    """Differentially update ZPA photo-eye signal LED colors (`CLEAR` green, `HOLD` amber, `OCCUPIED` red, `OFF` gray)."""
+    from pxr import Gf
+
+    for pe_id, st in sensor_states.items():
+        info = sensor_ops.get(pe_id)
+        if not info or "shader" not in info:
+            continue
+        diff_rgb, em_rgb = CONVEYOR_SENSOR_COLORS.get(st, CONVEYOR_SENSOR_COLORS["CLEAR"])
+        sh = info["shader"]
+        sh.GetInput("diffuseColor").Set(Gf.Vec3f(*diff_rgb))
+        sh.GetInput("emissiveColor").Set(Gf.Vec3f(*em_rgb))

@@ -213,6 +213,18 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
             if not muted:
                 ax.text(cpos[0], cpos[1] + 0.32, clbl, ha="center", va="bottom", fontsize=6.4, fontweight="bold", color="#5B21B6", zorder=9)
 
+    # ZPA Virtual Photo-Eye Sensor Stations (PE1..PE7)
+    decon_on = bool(conv.get("decon_enabled", False))
+    for pe_id, pe_spec in conv.get("zpa_photo_sensors", {}).get("stations", {}).items():
+        px, py = float(pe_spec["xy"][0]), float(pe_spec["xy"][1])
+        mo = pe_spec.get("mount_offset_xy", [0.0, 0.54])
+        mx, my = px + float(mo[0]), py + float(mo[1])
+        is_off = (not decon_on) and pe_id in ("pe4_decon_booth", "pe5_merge_yield")
+        pcol = "#64748B" if is_off else "#16A34A"
+        ax.plot(mx, my, marker="o", markersize=4.6, color=pcol, markeredgecolor="#0F172A", markeredgewidth=0.7, zorder=9)
+        if not muted:
+            ax.text(mx, my + (0.24 if float(mo[1]) >= 0 else -0.34), str(pe_spec.get("label", pe_id)), ha="center", va="center", fontsize=5.8, fontweight="bold", color="#1E293B" if not is_off else "#64748B", zorder=9)
+
     for (dx, dy), w, h, lbl, fc, ec in [
         (enc["overpack_hot_cell"]["overpack_load_xy"], 1.12, 1.12, "320L\nLoad", "#FECACA", "#991B1B"),
         (enc["overpack_hot_cell"]["sealed_exit_dock_xy"], 1.12, 1.12, "320L\nExit Dock", "#FCA5A5", "#991B1B"),

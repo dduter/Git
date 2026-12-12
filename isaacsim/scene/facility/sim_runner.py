@@ -182,6 +182,7 @@ def main() -> int:
     from facility.auto_door_controller import AutoDoorController
     from facility.conveyor_router import DrumSpecInput, FacilityConveyorRouter
     from facility.facility_builder import (
+        apply_conveyor_sensor_states,
         apply_door_open_fractions,
         build_facility_scene,
     )
@@ -243,6 +244,7 @@ def main() -> int:
         include_decor=include_decor,
     )
     door_ops = built["door_ops"]
+    sensor_ops = built.get("sensor_ops", {})
     print(
         f"[sim_runner] Built 36.0x20.0m Facility (fast_dev={args.fast_dev}, only={only_mode or 'all'}) | "
         f"Metrics: {built['metrics']} | Instancers: {built['instancer_stats']}"
@@ -661,6 +663,8 @@ def main() -> int:
     prev_step_t = t_start
     last_door_fracs: Dict[str, float] = {}
     last_decon_substages: Dict[str, str] = {}
+    last_sensor_states: Dict[str, str] = {}
+    forklift_bay_slot_cursor: Dict[str, int] = {"A": 0, "B": 0}
     last_forklift_status: Optional[Dict] = None
     last_arm1_status: Optional[Dict] = None
     last_arm2_status: Optional[Dict] = None
@@ -875,6 +879,22 @@ def main() -> int:
                                 flush=True,
                             )
 
+                    if (
+                        forklift_rig is not None
+                        and conv_router.forklift_dispatch_events
+                        and not forklift_rig.auto_planner.is_busy
+                        and not dual_arms.exec_arm1.is_busy
+                    ):
+                        fk_ev = conv_router.forklift_dispatch_events.pop(0)
+                        fk_grade = str(fk_ev["grade"]).upper()
+                        fk_slot = forklift_bay_slot_cursor.get(fk_grade, 0) % 4
+                        forklift_bay_slot_cursor[fk_grade] = fk_slot + 1
+                        forklift_rig.auto_planner.plan_corridor_to_bay_mission(fk_grade, fk_slot)
+                        print(
+                            f"[sim_runner] Pallet 4/4 full signal -> Forklift B auto-dispatched to Bay {fk_grade} slot {fk_slot}",
+                            flush=True,
+                        )
+
                 # Automatic Hot Cell Handshake: once ARM #2 finishes 200L encapsulation and returns West clear,
                 # dispatch ARM #3 (Kawasaki RS080N) to pick up, seat, and Bayonet-lock the 320L lid!
                 if (
@@ -972,6 +992,10 @@ def main() -> int:
                         if d_prim and d_prim.IsValid():
                             UsdGeom.Imageable(d_prim).MakeInvisible()
                         drum_ops.pop(did, None)
+
+            if sensor_ops and conv_router.sensor_states != last_sensor_states:
+                apply_conveyor_sensor_states(sensor_ops, conv_router.sensor_states)
+                last_sensor_states = dict(conv_router.sensor_states)
 
             cur_fracs = door_ctrl.get_open_fractions()
             cur_substages = door_ctrl.get_decon_substages()

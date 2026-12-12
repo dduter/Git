@@ -548,3 +548,13 @@
 ### 4. 검증 결과
 - CPU `pytest`: **`123 / 123 PASS`** (`84 IsaacSim + 39 ROS 2`).
 - GPU 5대 로봇 전체 실구동: 컨베이어 스캐너 정지 → 제염 OFF 차단 → `ARM #1` 실드럼 공중 이송 & `Load A` 4/4 직립 적재 → `ARM #2` 바이패스 드럼 오버팩 적입 → `ARM #3` 베이오넷 +25° 회전 잠금 & SE/NW 안전 볼트 2개 체결 완료까지 전 단계 3D 캡처 육안 검수 통과.
+
+---
+
+## [2026-12-12 (3차 · 개인 PC 선별 병합)] `78cd8ec` 기반 무부하 ZPA 포토센서(`PE1~PE7`) LED · 90° 코너 2D 원판 가드 · `4/4` 만재 `Forklift B` 자동 출동 결합
+
+- **병합 원칙**: 데스크탑 GPU PC에서 실구동 검수 완료된 `78cd8ec`(`decon_enabled: false` + `Decon_LockoutBar`, `/facility/scanner/verdict`, `arm1_open_slots` 3번 슬롯 우선 적재, `CLAIMED_BY_ARM1/2` 점유 보호, `ARM #3 BAYONET_LOCK_BOLT` + 2× 안전 락 볼트)는 단 한 줄의 회귀도 없이 100% 보존하고, 충돌 없는 3가지 경량 보강만 선별 추가.
+- **선별 추가 내역**:
+  1. **`PE1~PE7` 가상 포토센서 브래킷 & 4상태 실시간 LED (`facility_builder.py`, `facility_zones.yaml` ×3, `render_floorplan.py`, `sim_runner.py`)**: PhysX/RTX 부하 `0%`인 `collide=False` 포스트+LED 추가(`CLEAR` 녹 / `HOLD` 황 / `OCCUPIED` 적, `decon_enabled: false`일 때 제염 구간 `PE4·PE5`는 자동으로 `OFF` 암회색 점등).
+  2. **90° L자 코너 2D 유클리드 원판 간격 가드 & 버스트 대기열 스태거링 (`conveyor_router.py`)**: 기존 직선 `perp < 0.65m` 조건을 `min_fwd = sqrt(R² - perp²)` 완전 2D 원판 투영(`R = 1.08m`)으로 보강하고 동시 다중 투입 시 서측 터널 대기 간격을 자동 확보해 바이패스 90° 코너 선회 중 대각선 추돌까지 `0건` 보장.
+  3. **`Load A/B` `4/4` 만재 완료 시 `Forklift B` 자동 출동 신호 (`conveyor_router.py`, `sim_runner.py`)**: `ARM #1`이 `Load A` 빈 3번 슬롯을 채워 `4/4` 만재(`FULL_WAITING_FORKLIFT`)가 되는 즉시 `forklift_dispatch_events`를 발행해 대기 중인 `Forklift B`가 해당 등급 저장고(`Bay A/B`)로 자율 출동하도록 연결 (`colcon build` 3/3, `pytest` **124 / 124 PASS**).

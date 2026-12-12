@@ -227,6 +227,16 @@ conveyors:
   decon_enabled: false                      # Decon branch conveyor belt POWERED OFF (zero drums routed to decon)
   signal_driven_routing: true               # Stop at scanner_xy -> wait for verdict signal -> actuate diverter
   scanner_dwell_sec: 0.80                   # Scanner sensor/vision hold duration before auto-verdict (or external ROS 2 signal)
+  zpa_photo_sensors:
+    min_drum_spacing_m: 1.08
+    stations:
+      pe1_intake_entry:  {xy: [0.95, 15.85],  mount_offset_xy: [0.0, 0.54],  label: "PE1"}
+      pe2_cam1_scanner:  {xy: [2.05, 15.85],  mount_offset_xy: [0.0, -0.58], label: "PE2"}
+      pe3_bypass_buffer: {xy: [5.60, 4.00],   mount_offset_xy: [0.0, 0.54],  label: "PE3"}
+      pe4_decon_booth:   {xy: [5.10, 6.40],   mount_offset_xy: [-0.54, 0.0], label: "PE4"}
+      pe5_merge_yield:   {xy: [6.35, 14.30],  mount_offset_xy: [0.54, 0.0],  label: "PE5"}
+      pe6_clean_buffer:  {xy: [9.80, 15.85],  mount_offset_xy: [0.0, 0.54],  label: "PE6"}
+      pe7_clean_pickup:  {xy: [12.80, 15.85], mount_offset_xy: [0.0, 0.54],  label: "PE7"}
   intake_mainline:
     tunnel_rect_xy: [-1.80, 15.15, 0.80, 16.55]
     spawn_xy: [-1.20, 15.85]
