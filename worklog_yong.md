@@ -624,3 +624,19 @@
   - 5대 로봇 통합 파이프라인(`v40_redesign_full` / `v40_full_210s`): `44.7~46.3 FPS`, `ARM #1` 빈 `Load A/B` 원거리→근거리 적재, `VISION_FAKE_SIGNAL` 분기, `ARM #2` 동일 팀 320L 뚜껑 픽업·안착(`01`, `01b`), `Nova Carter` 순찰 + 3D 방사능 필드 동시 확인.
   - `ARM #3` 체결 전담(`v40_arm3_fasten`): 손목 카메라 검증 PASS(`center_offset=1.12 mm`, `gap=1.0 mm`, `tilt=0.15°`) → 캠-롤러 레버 `105°→0°` 폴딩(`4,200 N`) → 86% 방사선 차폐 감쇠(`02`, `03`, `04`).
   - `Forklift B` 정면 포켓 도킹(`v40_forklift_square`): `Load B` 픽업 각도 **`179.6°` (`0.4°` 오차)** 정면 포켓 삽입(`08_forklift_square_pickup.png`) 확인.
+
+---
+
+## [2026-12-12 v41] 5대 로봇 풀-통합 E2E 검증 & ROS 2 디지털 트윈 통합 3단계 정리 (`yongsoo`)
+
+### 1. v41 5대 로봇 풀-통합 250초 GPU E2E 완주 검증
+- **실행 조건**: `sim_runner.py --headless --fast-dev --no-ros2 --demo-arms --vision-backend fake --intake-seed 42 --duration-sec 250`
+- **결과**: 10,352프레임 **`41.4 FPS`**, `airlock_ok=True`, GPU VRAM `4.8 GiB / 10.0 GiB` 여유.
+- **실물 연계 확인**: `Cam1` 비전 분기(`VISION_FAKE_SIGNAL`) → `ARM #1` 빈 `Load A/B` 원거리→근거리 적재(3기) → `ARM #2` 200L 적입 + 동일 팀 320L 뚜껑 안착 → `ARM #3` 손목 카메라 PASS(`1.12 mm / 1.0 mm / 0.15°`)·V-밴드 레버 `105°→0°` 잠금(`4,200 N`, 86% 방사선 차폐) → `ExitDock` 자동 반출 → `Forklift B` 자동 디스패치(`DELIVER_OVERPACK_TO_Q1_SLOT_0`) → `Nova Carter` 3단계 에어락 제염(`0.30 Bq/cm² PASS`) 포함 1바퀴 순찰 완료.
+
+### 2. ROS 2 수업 의도(디지털 트윈 분리) 통합 3단계 인수인계 정의
+- **아키텍처**: `isaacsim/`(가상 공장·실물 로봇·센서 하드웨어) ⇄ **ROS 2 토픽** ⇄ `src/`(ROS 2 제어·관제·비전 두뇌).
+- **통합 3단계 과제**:
+  1. **비전 분리 (`--vision-backend ros2`)**: `sim_runner` 내부 가짜 판별 대신 ROS 2 비전 노드가 `/facility/scanner/verdict`를 발행해 컨베이어 분기 제어.
+  2. **관제 분리 (`nuclear_manager` + `dashboard_server`)**: `manager_node.py`가 상태를 구독해 만재·밀봉 이벤트에 맞춰 `/forklift_b/mission_cmd`, `/facility/gate/cmd`를 직접 발행.
+  3. **순찰 분리 (`--no-patrol` + `nuclear_fleet_nav` Nav2)**: `sim_runner` 내장 순찰을 끄고 ROS 2 Nav2가 `/nova_carter/scan`, `/nova_carter/odom`을 받아 `/nova_carter/cmd_vel`로 주행.
