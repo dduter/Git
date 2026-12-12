@@ -220,6 +220,7 @@ class ForkliftRig:
         *,
         prim_path: str = DEFAULT_FORKLIFT_PRIM_PATH,
         spawn_dynamic_facility_pallets: bool = True,
+        load_a_initial_drums: int = 3,
         spec: Optional[ForkliftSafetySpec] = None,
         log_dir=None,
     ):
@@ -227,6 +228,7 @@ class ForkliftRig:
         self.stage = stage
         self.cfg = facility_cfg
         self.prim_path = prim_path
+        self._load_a_initial_drums = max(0, min(4, int(load_a_initial_drums)))
         self.spec = spec if spec is not None else ForkliftSafetySpec()
         self.supervisor = ForkliftSafetySupervisor(facility_cfg, spec=self.spec, log_dir=log_dir)
         self.auto_planner = ForkliftAutonomousPlanner(facility_cfg)
@@ -334,8 +336,9 @@ class ForkliftRig:
         drum_band_dir = Path(__file__).resolve().parents[1] / "scene" / "assets" / "drum_overpack_band"
 
         half_p = 0.625 / 2.0
-        load_a_slots_3 = ((-half_p, -half_p), (half_p, -half_p), (-half_p, half_p))
-        load_b_slots_4 = ((-half_p, -half_p), (half_p, -half_p), (-half_p, half_p), (half_p, half_p))
+        all_slots_4 = ((-half_p, -half_p), (half_p, -half_p), (-half_p, half_p), (half_p, half_p))
+        load_a_slots = all_slots_4[: self._load_a_initial_drums]
+        load_b_slots_4 = all_slots_4
 
         self._create_loaded_pallet(
             DynamicCylinder,
@@ -349,7 +352,7 @@ class ForkliftRig:
             kind="2x2_clean",
             grade="A",
             lip_rgb=(0.76, 0.24, 0.18),
-            drum_offsets=load_a_slots_3,
+            drum_offsets=load_a_slots,
             drum_radius=0.285,
             drum_height=0.884,
             drum_mass_kg=180.0,
@@ -589,6 +592,9 @@ class ForkliftRig:
         view = self.forklift._articulation_view
         view.set_max_efforts(np.array([[self.spec.lift_force_n]]), joint_indices=np.array([self.lift_idx]))
         view.set_gains(kps=np.array([[1.0e6]]), kds=np.array([[1.0e4]]), joint_indices=np.array([self.lift_idx]))
+        # ForkliftB USD ships with non-zero position stiffness (kp=5729.6) on `back_wheel_drive`,
+        # which acts like a rubber-band spring stalling the wheel after ~8m of travel unless zeroed!
+        view.set_gains(kps=np.array([[0.0]]), kds=np.array([[5.0e5]]), joint_indices=np.array([self.drive_idx]))
         self.lift_upper_m = min(
             self.spec.mast_option_m,
             float(self.forklift.dof_properties["upper"][self.lift_idx]),
@@ -599,19 +605,12 @@ class ForkliftRig:
         )
 
     def handle_mission_json(self, payload: str) -> Dict:
-        """Accept autonomous mission dispatch JSON on `/forklift_b/mission_cmd`."""
+        """Accept autonomous mission dispatch JSON on `/forklift_b/mission_cmd` (EXCHANGE_CLEAN_PALLET, REFILL_EMPTY_PALLET, DELIVER_SEALED_OVERPACK, TRANSPORT, CANCEL)."""
         try:
             data = json.loads(payload)
         except Exception as exc:
             return {"ok": False, "reason": f"JSON_ERROR:{exc}"}
-        action = str(data.get("action", "TRANSPORT")).upper()
-        if action == "CANCEL":
-            self.auto_planner.cancel()
-            return {"ok": True, "mission": "CANCELLED"}
-        zone = str(data.get("target_zone", "B")).upper()
-        slot_idx = int(data.get("target_slot_index", 0))
-        steps = self.auto_planner.plan_corridor_to_bay_mission(zone, slot_idx)
-        return {"ok": True, "mission": self.auto_planner.active_mission_name, "waypoints": len(steps)}
+        return self.auto_planner.enqueue_mission_dict(data)
 
     def set_estop(self, active: bool) -> None:
         xy, _ = self.get_world_xy_and_heading()
@@ -658,6 +657,7 @@ class ForkliftRig:
             fork_heading_rad,
             cruise_speed_mps=self.spec.forward_loaded_max_mps,
             reverse_speed_mps=self.spec.reverse_max_mps,
+            max_steer_rad=0.82,
         )
 
         cmd = self.supervisor.step_safety(

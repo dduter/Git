@@ -310,6 +310,17 @@ class DualFanucSafetyPlanner:
         ox, oy = SAFE_2X2_SLOT_OFFSETS_XY[slot_index]
         return (round(center[0] + ox, 5), round(center[1] + oy, 5))
 
+    def ordered_pallet_slots_far_to_near(self, grade: str = "A") -> List[int]:
+        """Return 2x2 pallet slot indices [0..3] sorted strictly FARTHEST -> NEAREST from ARM #1 base `(14.60, 15.88)`."""
+        bx, by = float(self.arm1_base_xyz[0]), float(self.arm1_base_xyz[1])
+        g = grade.upper()
+        dists = []
+        for idx in range(4):
+            sx, sy = self.pallet_slot_world_xy(g, idx)
+            dists.append((math.hypot(sx - bx, sy - by), idx))
+        dists.sort(key=lambda item: (-item[0], item[1]))
+        return [idx for _, idx in dists]
+
     def _ik_local(self, base_xyz: Tuple[float, float, float], world_xyz: Tuple[float, float, float], j1_hint: float):
         loc = (
             float(world_xyz[0]) - base_xyz[0],

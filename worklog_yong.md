@@ -558,3 +558,39 @@
   1. **`PE1~PE7` 가상 포토센서 브래킷 & 4상태 실시간 LED (`facility_builder.py`, `facility_zones.yaml` ×3, `render_floorplan.py`, `sim_runner.py`)**: PhysX/RTX 부하 `0%`인 `collide=False` 포스트+LED 추가(`CLEAR` 녹 / `HOLD` 황 / `OCCUPIED` 적, `decon_enabled: false`일 때 제염 구간 `PE4·PE5`는 자동으로 `OFF` 암회색 점등).
   2. **90° L자 코너 2D 유클리드 원판 간격 가드 & 버스트 대기열 스태거링 (`conveyor_router.py`)**: 기존 직선 `perp < 0.65m` 조건을 `min_fwd = sqrt(R² - perp²)` 완전 2D 원판 투영(`R = 1.08m`)으로 보강하고 동시 다중 투입 시 서측 터널 대기 간격을 자동 확보해 바이패스 90° 코너 선회 중 대각선 추돌까지 `0건` 보장.
   3. **`Load A/B` `4/4` 만재 완료 시 `Forklift B` 자동 출동 신호 (`conveyor_router.py`, `sim_runner.py`)**: `ARM #1`이 `Load A` 빈 3번 슬롯을 채워 `4/4` 만재(`FULL_WAITING_FORKLIFT`)가 되는 즉시 `forklift_dispatch_events`를 발행해 대기 중인 `Forklift B`가 해당 등급 저장고(`Bay A/B`)로 자율 출동하도록 연결 (`colcon build` 3/3, `pytest` **124 / 124 PASS**).
+
+---
+
+## [2026-12-12 (4차 · 데스크탑 GPU PC)] 6대 물리·현장 사실성 고도화: 지게차 통신 팔레트 교환·보충, 컨베이어 부드러운 가감속, `ARM #3` 무볼트 레버-락 V-밴드, `ARM #1` 먼 슬롯 우선 적재, `Nova Carter` 단독 자율 순찰, 3D 실시간 방사능 필드
+
+### 1. 사용자 피드백 및 요구사항 (6개 항목)
+1. **지게차 통신 기반 팔레트 이송·보충 제어**: 어느 만재 팔레트를 어디로 옮기고 어느 도크에 빈 팔레트를 채울지 통신 명령으로 제어.
+2. **컨베이어 저속·부드러운 정지/출발**: 벨트 속도를 낮추고 스캐너·대기 구간에서 급정거 대신 매끄럽게 감속·가속.
+3. **물리적으로 타당한 무볼트 오버팩 뚜껑 체결**: 흡착+나사 조임 방식(`BAYONET_LOCK_BOLT`) 대신 실제 핫셀·`overpack_320L.usd` V-밴드에 부합하는 무볼트 체결(`LEVER_LOCK_BAND`)로 재설계.
+4. **순찰로봇(`Nova Carter`) 주행 복구**: 단독 GUI(`--no-ros2`)에서도 정지해 있지 않고 전 구역 자율 순찰 수행.
+5. **`ARM #1` 먼 슬롯 우선 적재**: 4드럼 팔레트 적재 시 로봇 몸체에서 먼 슬롯부터 채워 기존 드럼과의 스윙 간섭 방지.
+6. **3D 실시간 방사능 필드 적용**: 드럼·오버팩 위치 및 차폐 밀봉 여부가 반영되는 3D 방사능 시각화 연동.
+
+### 2. 핵심 구현 및 최적화 내역
+- **`Forklift B` 통신 미션 큐 & 3단계 팔레트 교환 (`forklift_safety.py`, `forklift_rig.py`, `sim_runner.py`)**:
+  - `/forklift_b/mission_cmd` JSON FIFO 미션 큐(`EXCHANGE_CLEAN_PALLET`, `REFILL_EMPTY_PALLET`, `DELIVER_SEALED_OVERPACK`, `TRANSPORT`, `CANCEL`) 구현 및 `ARM #1` 만재·`ARM #3` 오버팩 밀봉 완료 시 자동 발송 연동.
+  - `Load → Buffer 임시 하역 → 북동측 빈 팔레트 스택 픽업 → Load 빈 팔레트 우선 보충(ARM #1 잠금 해제) → Buffer 재픽업 → 차폐 자동문 통과·Bay 적치` 시퀀스 완성.
+- **컨베이어 부드러운 가감속 + `PE1~PE7` ZPA 2D 원판 가드 통합 (`conveyor_router.py`, `facility_zones.yaml` ×3)**:
+  - `speed_mps: 0.32 m/s`, `accel_mps2: 0.36 m/s²`, `decel_mps2: 0.40 m/s²`로 하향하고 남은 정지 거리 $d$에 대해 $v_{\text{env}} = \sqrt{2 a_{\text{dec}} d}$ 제동 포락선 및 코너 감속(`0.22 m/s`) 적용(`PE1~PE7` 상태 LED 및 2D 유클리드 원판 간격 가드와 완전 결합).
+- **`ARM #3 (Kawasaki RS080N)` 무볼트 오버센터 토글 레버 V-밴드 (`LEVER_LOCK_BAND`, `kawasaki_lid_controller.py`)**:
+  - 팀 `overpack_320L.usd` V-밴드(`Ø713 mm`)에 맞춰 **3-암 스파이더 + 3× 슬라이딩 L-림 언더훅 죠 + `1,100 N` 홀드다운 플래튼 + 접선 캠-레버 클로저 암**(`37 kg` 총하중 = 정격 `46.25%`) 및 **안전 오렌지 토글 레버(`105° → 0°`) + 스프링 세이프티 키퍼** 구현. (`BAYONET_LOCK_BOLT`는 레거시 파라미터 옵션으로 보존·미채택 전환)
+- **`ARM #1` 먼 슬롯 우선 정렬 (`facility_arm_controller.py`)**:
+  - `ordered_pallet_slots_far_to_near(grade)`로 `ARM #1` 베이스 `(14.60, 15.88)` 기준 유클리드 거리 내림차순 슬롯 정렬(`Load A`: `[0, 1, 2, 3]` = `2.251 m → 1.381 m`) 및 초기 빈 팔레트(`0/4`) 시작 적용.
+- **`Nova Carter` 단독 자율 순찰 & 3D 동적 방사능 필드 (`standalone_patrol_driver.py`, `radiation_overlay.py`)**:
+  - 내장 ROS 2 OmniGraph 비활성화 + 바퀴 감쇠 게인(`kp=0, kd>=1e4`) 설정으로 단독 모드 자율 순찰·이중 에어락 3단계 제염·지게차 `2.6 m` 양보 주행 구현.
+  - `radiation_field.py` 모델을 `4.0 Hz` 무충돌 `UsdGeom.PointInstancer`로 연결하고 오버팩 V-밴드 밀봉 시 **86% 차폐 감쇠(`×0.14`)** 실시간 반영.
+
+### 3. 실구동 디버깅 중 해결한 핵심 시행착오 4건
+1. **`Nova_Carter_ROS.usd` 단독 모드 정지 현상**: `--no-ros2` 실행 시 에셋 내장 ROS 2 Differential/Twist OmniGraph가 매 프레임 바퀴 목표 속도를 `0.0`으로 덮어씀 → `StandalonePatrolRig` 초기화 시 해당 ActionGraph 프림을 자동 비활성화해 해결.
+2. **`ForkliftB` USD 구동륜 약 8m 주행 후 정지 현상**: 공식 `forklift_b.usd`의 `back_wheel_drive` 관절에 기본 위치 강성(`kp = 5729.6`)이 설정되어 있어 바퀴 누적 회전각이 커지면 위치 복원 스프링 토크(`-kp·θ`)가 속도 구동 토크(`kd·ω_cmd`)와 평형을 이루며 멈춤 → `initialize_after_reset()`에서 `kps = 0.0, kds = 5.0e5` 순수 속도 구동으로 재설정해 영구 해결.
+3. **후륜 조향 지게차의 비최소위상(Non-minimum phase) `0.66 m` 원형 선회**: 후륜 조향 특성상 차체 후미 기준점(`xy`)을 추종하면 조향 시 후미가 바깥으로 스윙하며 목표점 주위 `0.66 m` 반경 궤도를 형성 → 전진 시 전륜 마스트 기준점(`+0.50 m` lookahead) 추종 및 K-턴 정렬을 적용해 1회 진입 도킹 달성.
+4. **팔레트 픽업 순간 PhysX 키네마틱-동적 마스트 침투 반발 및 속성명 불일치**: 키네마틱 전환된 팔레트의 `CollisionAPI`가 활성 상태로 지게차 동적 마스트와 겹치며 무한 반발력이 발생하던 문제를 `CollisionEnabled=False` 및 포크 적재 오프셋 `1.44 m` 정렬로 해결하고, 보충 직후 `MockupPalletState.drum_ids → drums` 속성명을 교정.
+
+### 4. 검증 결과
+- **자동화 단위 테스트**: CPU `pytest` **`127 / 127 PASS`** (`88 IsaacSim + 39 ROS 2`).
+- **GPU 실구동 & 렌더링 검수**: 5대 로봇 + `4.0 Hz` 3D 방사능 필드 동시 구동 **`42.8 FPS`**, `ARM #3` 토글 레버 폴딩·86% 차폐 감쇠, `ARM #1` 먼 슬롯(`Slot 0`) 직립 적재, `Forklift B` 버퍼 하역(`08a`)·빈 팔레트 보충(`08b`), `Nova Carter` 자율 순찰(`09`) 전 항목 3D 캡처 육안 검수 통과.

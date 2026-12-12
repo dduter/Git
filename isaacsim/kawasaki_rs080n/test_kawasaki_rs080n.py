@@ -136,13 +136,60 @@ def test_sequential_arm2_encapsulation_to_arm3_kawasaki_lid_seal_and_airlock_unl
     assert door_ctrl.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=ex_arm3.overpack_lid_sealed).approved
 
 
-def test_bayonet_twist_lock_and_dual_safety_lock_bolts():
-    """Verify default Hot-Cell Bayonet / Breech-Lock (+25 deg, 95 Nm) + 2x Anti-Rotation Safety Lock-Bolts (45 Nm)."""
+def test_lever_lock_vband_3jaw_spider_and_toggle_lever_closure():
+    """Verify default Boltless 3-Jaw Rim-Clamping Spider + Over-Center Toggle Lever-Lock V-Band (`LEVER_LOCK_BAND`)."""
     cfg = load_facility_config()
     planner = KawasakiLidPlanner(cfg)
-    assert planner.fastening_mode == "BAYONET_LOCK_BOLT"
+    assert planner.fastening_mode == "LEVER_LOCK_BAND"
 
     plan = planner.plan_lid_pick_and_seal(remaining_lids=6)
+    assert plan.fastening_mode == "LEVER_LOCK_BAND"
+    assert abs(plan.tool_plus_lid_mass_kg - 37.0) < 1e-3  # 31 kg 3-jaw spider+lever head + 6 kg lid = 46.25% of 80 kg
+    seg_names = [s.name for s in plan.segments]
+    for required in (
+        "FASTEN_LEVER_HOLD_DOWN_PRESS",
+        "FASTEN_LEVER_OVER_CENTER_CLOSE",
+        "FASTEN_LEVER_LATCH_VERIFY_OPEN_JAWS",
+    ):
+        assert required in seg_names
+
+    j_lims = [(float(j["lower_deg"]), float(j["upper_deg"])) for j in planner.chain["joints"]]
+    for seg in plan.segments:
+        for row in seg.joints_deg:
+            for val, (lo, hi) in zip(row, j_lims):
+                assert lo <= float(val) <= hi
+
+    ex = KawasakiLidExecutor(home_q_deg=planner.home_q_arr)
+    ex.start_plan(plan)
+    max_jaw = 0.0
+    max_hold = 0.0
+    max_tension = 0.0
+    min_lever_deg = 999.0
+    for _ in range(700):
+        if not ex.is_busy:
+            break
+        ex.step(0.05)
+        max_jaw = max(max_jaw, ex.rim_jaw_stroke)
+        max_hold = max(max_hold, ex.hold_down_force_n)
+        max_tension = max(max_tension, ex.band_hoop_tension_n)
+        min_lever_deg = min(min_lever_deg, ex.toggle_lever_angle_deg)
+
+    assert not ex.is_busy and ex.completed_count == 1
+    assert max_jaw >= 0.99
+    assert max_hold >= 1050.0
+    assert max_tension >= 4150.0
+    assert min_lever_deg <= 0.1
+    assert ex.lever_latch_verified is True
+    assert ex.overpack_lid_sealed is True
+    assert ex.rim_jaw_stroke == 0.0  # All 3 rim jaws opened cleanly before vertical retract!
+
+
+def test_bayonet_twist_lock_and_dual_safety_lock_bolts():
+    """Verify optional Hot-Cell Bayonet / Breech-Lock (+25 deg, 95 Nm) + 2x Anti-Rotation Safety Lock-Bolts (45 Nm)."""
+    cfg = load_facility_config()
+    planner = KawasakiLidPlanner(cfg)
+
+    plan = planner.plan_lid_pick_and_seal(remaining_lids=6, fastening_mode="BAYONET_LOCK_BOLT")
     assert plan.fastening_mode == "BAYONET_LOCK_BOLT"
     assert abs(plan.tool_plus_lid_mass_kg - 40.0) < 1e-3  # 34 kg bayonet+nutrunner head + 6 kg lid = 50.0% of 80 kg
     seg_names = [s.name for s in plan.segments]

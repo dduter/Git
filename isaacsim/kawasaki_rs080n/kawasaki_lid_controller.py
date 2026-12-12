@@ -60,9 +60,10 @@ BUILTIN_RG2_REL_PRIMS: Tuple[str, ...] = (
     "right_inner_finger",
 )
 
-# Plug-and-play fastening modes (Hot-Cell Bayonet / Breech-Lock + 2x Anti-Rotation Safety Lock-Bolts locked as default)
+# Plug-and-play fastening modes (Boltless 3-Jaw Rim Clamp + Over-Center Toggle Lever-Lock V-Band Ring locked as default)
 FASTENING_MODES: Tuple[str, ...] = (
-    "BAYONET_LOCK_BOLT",  # LOCKED DEFAULT: 34kg Hot-Cell Bayonet Twist-Lock (25 deg, 95 Nm) + 2x Safety Lock-Bolts (45 Nm)
+    "LEVER_LOCK_BAND",    # LOCKED DEFAULT: 31kg 3-Jaw Rim-Clamping Spider + Over-Center Toggle Lever-Lock V-Band (matches overpack_320L.usd)
+    "BAYONET_LOCK_BOLT",  # Optional: 34kg Hot-Cell Bayonet Twist-Lock (25 deg, 95 Nm) + 2x Safety Lock-Bolts
     "PLACEHOLDER_HOLD",   # Lightweight baseline: clean lid seating + 1.2s seal dwell
     "C_SPLIT_CLAMP",      # Option C: 35kg hydraulic split-ring C-clamp + toggle lever lock
     "D_COLLET_CRIMP",     # Option D: 32kg 8-jaw radial collet crimping bell
@@ -70,6 +71,7 @@ FASTENING_MODES: Tuple[str, ...] = (
     "F_SERVO_CGUN",       # Option F: 45kg 4-point (90-deg) servo C-frame clinching gun
 )
 FASTENING_TOOL_MASS_KG: Dict[str, float] = {
+    "LEVER_LOCK_BAND": 31.0,
     "BAYONET_LOCK_BOLT": 34.0,
     "PLACEHOLDER_HOLD": 18.0,
     "C_SPLIT_CLAMP": 35.0,
@@ -77,6 +79,12 @@ FASTENING_TOOL_MASS_KG: Dict[str, float] = {
     "E_ORBITAL_WELD": 22.0,
     "F_SERVO_CGUN": 45.0,
 }
+# Boltless 3-Jaw Rim-Clamping Spider + Over-Center Toggle Lever-Lock V-Band parameters (UN 1A2 / overpack_320L.usd V-band)
+RIM_JAW_OPEN_R_M: float = 0.415            # Clears 356.5 mm V-band outer radius by +58.5 mm on approach/retract
+RIM_JAW_GRIP_R_M: float = 0.352            # Bottom L-hooks engage underneath 356.5 mm V-band rim during lift/carry
+LEVER_OPEN_ANGLE_DEG: float = 105.0        # Unlatched over-center toggle lever angle protruding from V-band clevis
+LEVER_HOLD_DOWN_FORCE_N: float = 1100.0    # Center spring platen axial gasket hold-down force
+LEVER_BAND_HOOP_TENSION_N: float = 4200.0  # Closed V-band circumferential hoop clamping tension
 # Real Hot-Cell Bayonet / Breech-Lock + Dual Anti-Rotation Safety Lock-Bolt parameters
 BAYONET_NUM_LUGS: int = 6
 BAYONET_TWIST_ANGLE_DEG: float = 25.0      # 6-lug breech-lock rotation angle (entry -25 deg -> locked 0 deg)
@@ -423,9 +431,9 @@ class KawasakiLidPlanner:
         )
         self.base_yaw_deg: float = float(c3.get("yaw_deg", 180.0))
         self.reach_m: float = float(c3.get("reach_m", 2.10))
-        self.fastening_mode: str = str(c3.get("fastening_mode", "BAYONET_LOCK_BOLT")).upper()
+        self.fastening_mode: str = str(c3.get("fastening_mode", "LEVER_LOCK_BAND")).upper()
         if self.fastening_mode not in FASTENING_MODES:
-            self.fastening_mode = "BAYONET_LOCK_BOLT"
+            self.fastening_mode = "LEVER_LOCK_BAND"
 
         self.lid_magazine_xy: Tuple[float, float] = tuple(map(float, hc["lid_magazine_xy"]))
         self.overpack_load_xy: Tuple[float, float] = tuple(map(float, hc["overpack_load_xy"]))
@@ -538,7 +546,47 @@ class KawasakiLidPlanner:
 
         slow_zone_z = z_seat + 0.055  # Final 55 mm gasket seating at 0.045 m/s (zero drop / bounce)
 
-        if mode == "BAYONET_LOCK_BOLT":
+        if mode == "LEVER_LOCK_BAND":
+            # Physically authentic Boltless 3-Jaw Rim-Clamping Spider + Over-Center Toggle Lever-Lock V-Band Ring:
+            #   1) Press center hold-down platen (-6 mm, 1,100 N) onto lid gasket & ease 3 rim hooks (0.60s)
+            #   2) Tangential Cam-Lever Closer Arm sweeps across V-band clevis, folding Toggle Lever 105 -> 0 deg (1.30s)
+            #   3) Snap spring safety keeper latch, verify 4,200 N V-band hoop tension, retract closer arm & open 3 jaws (0.65s)
+            q_press_dict = ik_down_rs080n(
+                self.chain,
+                (self.overpack_load_xy[0], self.overpack_load_xy[1], z_seat - 0.006),
+                base_xyz=self.base_xyz,
+                base_yaw_deg=self.base_yaw_deg,
+                q0_deg=down_seat[-1],
+            )
+            q_press = _q_to_arr(q_press_dict)
+            # Subtle +6 deg J6 follow-through while tangential lever actuator arm folds the over-center toggle lever flush
+            q_lever_sweep = q_press.copy()
+            q_lever_sweep[5] = max(-350.0, min(350.0, float(q_press[5]) + 6.0))
+            fasten_segments: List[LidPhaseSegment] = [
+                _smoothstep_seg("FASTEN_LEVER_HOLD_DOWN_PRESS", q_op_seat, q_press, 0.60, lid_grasped=False),
+                _smoothstep_seg("FASTEN_LEVER_OVER_CENTER_CLOSE", q_press, q_lever_sweep, 1.30, lid_grasped=False),
+                _smoothstep_seg(
+                    "FASTEN_LEVER_LATCH_VERIFY_OPEN_JAWS",
+                    q_lever_sweep,
+                    q_op_seat,
+                    0.65,
+                    lid_grasped=False,
+                    seals_overpack_on_end=True,
+                ),
+            ]
+            post_fasten_segments: List[LidPhaseSegment] = [
+                _vertical_line_seg(
+                    self.chain,
+                    "RETRACT_ABOVE_SEALED_OVERPACK",
+                    up_retract,
+                    self.base_xyz,
+                    self.base_yaw_deg,
+                    lambda _z: 0.24,
+                    lid_grasped=False,
+                ),
+                _smoothstep_seg("RETURN_NE_SAFE_HOME", q_op_top, self.home_q_arr, 2.20, lid_grasped=False),
+            ]
+        elif mode == "BAYONET_LOCK_BOLT":
             # Real Hot-Cell Bayonet / Breech-Lock Twist (25 deg) + 2x Anti-Rotation Safety Lock-Bolts (SE & NW):
             #   1) Align wrist to -25 deg lug entry phase at Z_seat
             #   2) Apply -8 mm axial EPDM/metal O-ring gasket preload (1,200 N)
@@ -729,7 +777,14 @@ class KawasakiLidExecutor:
         self.lid_grasped: bool = False
         self.overpack_lid_seated: bool = False
         self.overpack_lid_sealed: bool = False
-        # Hot-Cell Bayonet / Breech-Lock + 2x Anti-Rotation Safety Lock-Bolt telemetry
+        # Boltless 3-Jaw Rim-Clamping Spider + Over-Center Toggle Lever-Lock V-Band telemetry
+        self.rim_jaw_stroke: float = 0.0           # 0.0 = open (R=0.415m), 1.0 = clamped under V-band rim (R=0.352m)
+        self.hold_down_force_n: float = 0.0        # Center spring platen gasket press force (1,100 N)
+        self.toggle_lever_angle_deg: float = LEVER_OPEN_ANGLE_DEG  # 105 deg = open -> 0 deg = folded flush against V-band
+        self.lever_actuator_stroke: float = 0.0    # 0.0 = retracted -> 1.0 = full tangential close sweep
+        self.band_hoop_tension_n: float = 0.0      # V-band hoop clamping tension (4,200 N locked)
+        self.lever_latch_verified: bool = False
+        # Optional Bayonet / Collet telemetry
         self.bayonet_twist_deg: float = 0.0
         self.bayonet_preload_n: float = 0.0
         self.bayonet_torque_nm: float = 0.0
@@ -765,6 +820,12 @@ class KawasakiLidExecutor:
         self.lid_grasped = False
         self.overpack_lid_seated = False
         self.overpack_lid_sealed = False
+        self.rim_jaw_stroke = 0.0
+        self.hold_down_force_n = 0.0
+        self.toggle_lever_angle_deg = LEVER_OPEN_ANGLE_DEG
+        self.lever_actuator_stroke = 0.0
+        self.band_hoop_tension_n = 0.0
+        self.lever_latch_verified = False
         self.bayonet_twist_deg = 0.0
         self.bayonet_preload_n = 0.0
         self.bayonet_torque_nm = 0.0
@@ -832,9 +893,49 @@ class KawasakiLidExecutor:
         span = float(ts[i + 1] - ts[i])
         f = (t - float(ts[i])) / span if span > 1e-9 else 1.0
         self.current_q_deg = qs[i] + (qs[i + 1] - qs[i]) * f
-        # Update Bayonet / Breech-Lock + Dual Safety Lock-Bolt & legacy Collet telemetry
+        # Update Boltless 3-Jaw Rim Clamp + Over-Center Lever-Lock V-Band (and optional Bayonet/Collet) telemetry
         seg_frac = min(1.0, max(0.0, self.seg_elapsed / max(1e-6, seg.duration_sec)))
-        if seg.name == "FASTEN_BAYONET_LUG_ALIGN":
+        if seg.name in ("ALIGN_LID_MAGAZINE_HIGH", "DESCEND_LID_MAGAZINE"):
+            self.rim_jaw_stroke = 0.0
+            self.toggle_lever_angle_deg = LEVER_OPEN_ANGLE_DEG
+            self.lever_actuator_stroke = 0.0
+        elif seg.name == "ENGAGE_LID_PICKUP_PAD":
+            self.rim_jaw_stroke = seg_frac
+            self.toggle_lever_angle_deg = LEVER_OPEN_ANGLE_DEG
+            self.lever_actuator_stroke = 0.0
+        elif seg.name in ("LIFT_LID_CLEAR_POSTS", "SWING_LID_TO_OVERPACK", "DESCEND_SEAT_LID_ON_OVERPACK"):
+            self.rim_jaw_stroke = 1.0
+            self.toggle_lever_angle_deg = LEVER_OPEN_ANGLE_DEG
+            self.lever_actuator_stroke = 0.0
+        elif seg.name == "FASTEN_LEVER_HOLD_DOWN_PRESS":
+            self.overpack_lid_seated = True
+            # Center platen presses lid gasket down (1,100 N) while 3 rim hooks ease slightly so V-band can cinch
+            self.hold_down_force_n = LEVER_HOLD_DOWN_FORCE_N * seg_frac
+            self.rim_jaw_stroke = 1.0 - 0.65 * seg_frac
+            self.toggle_lever_angle_deg = LEVER_OPEN_ANGLE_DEG
+            self.lever_actuator_stroke = 0.15 * seg_frac
+        elif seg.name == "FASTEN_LEVER_OVER_CENTER_CLOSE":
+            self.overpack_lid_seated = True
+            self.hold_down_force_n = LEVER_HOLD_DOWN_FORCE_N
+            self.rim_jaw_stroke = 0.35
+            # Smooth over-center cam curve: folds toggle lever from 105 deg (OPEN) -> 0 deg (FLUSH LOCKED)
+            s_cam = seg_frac * seg_frac * (3.0 - 2.0 * seg_frac)
+            self.lever_actuator_stroke = 0.15 + 0.85 * s_cam
+            self.toggle_lever_angle_deg = LEVER_OPEN_ANGLE_DEG * (1.0 - s_cam)
+            self.band_hoop_tension_n = LEVER_BAND_HOOP_TENSION_N * (s_cam ** 1.2)
+        elif seg.name == "FASTEN_LEVER_LATCH_VERIFY_OPEN_JAWS":
+            self.overpack_lid_seated = True
+            self.toggle_lever_angle_deg = 0.0
+            self.band_hoop_tension_n = LEVER_BAND_HOOP_TENSION_N
+            self.lever_latch_verified = True
+            self.hold_down_force_n = LEVER_HOLD_DOWN_FORCE_N * (1.0 - seg_frac)
+            self.lever_actuator_stroke = 1.0 - seg_frac
+            self.rim_jaw_stroke = 0.35 * (1.0 - seg_frac)
+        elif seg.name in ("RETRACT_ABOVE_SEALED_OVERPACK", "RETURN_NE_SAFE_HOME"):
+            self.rim_jaw_stroke = 0.0
+            self.lever_actuator_stroke = 0.0
+            self.hold_down_force_n = 0.0
+        elif seg.name == "FASTEN_BAYONET_LUG_ALIGN":
             self.overpack_lid_seated = True
             self.bayonet_twist_deg = 0.0
             self.bayonet_preload_n = 0.0
@@ -916,10 +1017,15 @@ class KawasakiLidExecutor:
             "model": "Kawasaki_RS080N",
             "phase": self.current_phase,
             "busy": self.is_busy,
-            "fastening_mode": self.active_plan.fastening_mode if self.active_plan else "BAYONET_LOCK_BOLT",
+            "fastening_mode": self.active_plan.fastening_mode if self.active_plan else "LEVER_LOCK_BAND",
             "lid_grasped": self.lid_grasped,
             "overpack_lid_seated": self.overpack_lid_seated,
             "overpack_lid_sealed": self.overpack_lid_sealed,
+            "rim_jaw_stroke": round(float(self.rim_jaw_stroke), 3),
+            "hold_down_force_n": round(float(self.hold_down_force_n), 1),
+            "toggle_lever_angle_deg": round(float(self.toggle_lever_angle_deg), 1),
+            "band_hoop_tension_n": round(float(self.band_hoop_tension_n), 1),
+            "lever_latch_verified": self.lever_latch_verified,
             "bayonet_twist_deg": round(float(self.bayonet_twist_deg), 2),
             "bayonet_preload_n": round(float(self.bayonet_preload_n), 1),
             "bayonet_torque_nm": round(float(self.bayonet_torque_nm), 1),
@@ -960,10 +1066,11 @@ class KawasakiLidRig:
         self._dof_indices: List[int] = []
         self._prev_full: Optional[np.ndarray] = None
         self._carried_lid_prim_path = f"{prim_path}/link6/ModularLidToolAdapter/CarriedOverpackLid"
-        self._nutrunner_spindle_op = None
-        self._bayonet_led_shader = None
-        self._bayonet_ring_rot_op = None
-        self._lock_bolt_ops: List[Tuple[float, float, float, object]] = []
+        self._rim_jaw_ops: List[Tuple[float, float, object]] = []
+        self._lever_pusher_rot_op = None
+        self._seated_lever_rot_op = None
+        self._keeper_clip_op = None
+        self._status_led_shader = None
         self._last_anim_key: Tuple = ()
         self._remaining_magazine_lids: int = 6
         self._seal_latched_this_cycle: bool = False
@@ -1063,9 +1170,10 @@ class KawasakiLidRig:
                 m.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
                 return m
 
-            m_dark = _mat("/World/Robots/Looks/KawasakiToolDark", (0.14, 0.15, 0.17), 0.25, 0.72)
-            m_accent = _mat("/World/Robots/Looks/KawasakiToolAccent", (0.90, 0.68, 0.08), 0.10, 0.78)
-            m_lid = _mat("/World/Robots/Looks/CarriedOverpackLidSilver", (0.64, 0.67, 0.71), 0.30, 0.58)
+            m_dark = _mat("/World/Robots/Looks/KawasakiToolDark", (0.14, 0.16, 0.18), 0.45, 0.55)
+            m_steel = _mat("/World/Robots/Looks/KawasakiToolSteel", (0.48, 0.52, 0.56), 0.65, 0.38)
+            m_accent = _mat("/World/Robots/Looks/KawasakiToolOrange", (0.92, 0.38, 0.08), 0.20, 0.55)
+            m_lid = _mat("/World/Robots/Looks/CarriedOverpackLidSilver", (0.66, 0.69, 0.73), 0.40, 0.48)
 
             def _cyl(sub: str, z_c: float, rad: float, h: float, mat):
                 c = UsdGeom.Cylinder.Define(self.stage, f"{ad_root}/{sub}")
@@ -1076,42 +1184,98 @@ class KawasakiLidRig:
                 UsdShade.MaterialBindingAPI.Apply(c.GetPrim()).Bind(mat)
                 return c
 
+            # 1) Heavy-Duty 3-Arm Spider Frame + Center Spring Hold-Down Platen (`collide=False`)
             _cyl("IsoFlangePlate", 0.020, 0.095, 0.040, m_dark)
-            _cyl("ModularToolInterfaceBell", 0.080, 0.135, 0.085, m_accent)
-            # Hot-Cell Bayonet / Breech-Lock Torque Drive Hub + 3 Machined Drive Dogs + Retractable Servo Nutrunner
-            _cyl("BayonetDrivePlate", 0.145, 0.255, 0.036, m_dark)
-            _cyl("VacuumLifterCore", 0.168, 0.130, 0.022, m_dark)
-            for d_idx in range(3):
-                ang = (2.0 * math.pi * d_idx) / 3.0
+            _cyl("CentralActuatorHousing", 0.072, 0.125, 0.068, m_dark)
+            _cyl("CenterHoldDownPlaten", 0.165, 0.160, 0.028, m_dark)
+            for g_idx in range(3):
+                ga = (2.0 * math.pi * g_idx) / 3.0 + math.pi / 3.0
+                rod = UsdGeom.Cylinder.Define(self.stage, f"{ad_root}/PlatenGuideRod_{g_idx}")
+                rod.CreateAxisAttr("Z")
+                rod.CreateRadiusAttr(0.012)
+                rod.CreateHeightAttr(0.065)
+                UsdGeom.Xformable(rod).AddTranslateOp().Set(
+                    Gf.Vec3d(0.105 * math.cos(ga), 0.105 * math.sin(ga), 0.128)
+                )
+                UsdShade.MaterialBindingAPI.Apply(rod.GetPrim()).Bind(m_steel)
+
+            # 3 Radial Spider Arms (0, 120, 240 deg) + 3 Sliding L-Profile Rim-Clamping Jaws
+            self._rim_jaw_ops = []
+            for j_idx in range(3):
+                ang_deg = 120.0 * j_idx
+                ang = math.radians(ang_deg)
                 ca, sa = math.cos(ang), math.sin(ang)
-                dog = UsdGeom.Cube.Define(self.stage, f"{ad_root}/BayonetDriveDog_{d_idx}")
-                dog.CreateSizeAttr(1.0)
-                dxf = UsdGeom.Xformable(dog)
-                dxf.AddTranslateOp().Set(Gf.Vec3d(ca * 0.215, sa * 0.215, 0.172))
-                dxf.AddRotateZOp().Set(math.degrees(ang))
-                dxf.AddScaleOp().Set(Gf.Vec3f(0.055, 0.042, 0.048))
-                UsdShade.MaterialBindingAPI.Apply(dog.GetPrim()).Bind(m_accent)
+                beam = UsdGeom.Cube.Define(self.stage, f"{ad_root}/SpiderArm_{j_idx}")
+                beam.CreateSizeAttr(1.0)
+                bxf = UsdGeom.Xformable(beam)
+                bxf.AddTranslateOp().Set(Gf.Vec3d(ca * 0.235, sa * 0.235, 0.108))
+                bxf.AddRotateZOp().Set(ang_deg)
+                bxf.AddScaleOp().Set(Gf.Vec3f(0.350, 0.064, 0.036))
+                UsdShade.MaterialBindingAPI.Apply(beam.GetPrim()).Bind(m_dark)
 
-            # Retractable Coaxial Servo Nutrunner Spindle + Hex Socket (extends +45mm during Safety Lock-Bolt torquing)
-            spindle_xf = UsdGeom.Xform.Define(self.stage, f"{ad_root}/ServoNutrunnerSpindle")
-            self._nutrunner_spindle_op = UsdGeom.Xformable(spindle_xf).AddTranslateOp()
-            self._nutrunner_spindle_op.Set(Gf.Vec3d(0.0, 0.0, 0.0))
-            m_brass = _mat("/World/Robots/Looks/KawasakiNutrunnerBrass", (0.84, 0.66, 0.22), 0.75, 0.32)
-            s_body = UsdGeom.Cylinder.Define(self.stage, f"{ad_root}/ServoNutrunnerSpindle/Body")
-            s_body.CreateAxisAttr("Z")
-            s_body.CreateRadiusAttr(0.032)
-            s_body.CreateHeightAttr(0.095)
-            UsdGeom.Xformable(s_body).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 0.135))
-            UsdShade.MaterialBindingAPI.Apply(s_body.GetPrim()).Bind(m_dark)
-            s_tip = UsdGeom.Cylinder.Define(self.stage, f"{ad_root}/ServoNutrunnerSpindle/HexSocket")
-            s_tip.CreateAxisAttr("Z")
-            s_tip.CreateRadiusAttr(0.022)
-            s_tip.CreateHeightAttr(0.045)
-            UsdGeom.Xformable(s_tip).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 0.195))
-            UsdShade.MaterialBindingAPI.Apply(s_tip.GetPrim()).Bind(m_brass)
+                jaw_root = f"{ad_root}/RimClampJaw_{j_idx}"
+                j_xf = UsdGeom.Xform.Define(self.stage, jaw_root)
+                jt_op = UsdGeom.Xformable(j_xf).AddTranslateOp()
+                jt_op.Set(Gf.Vec3d(ca * RIM_JAW_OPEN_R_M, sa * RIM_JAW_OPEN_R_M, 0.0))
+                UsdGeom.Xformable(j_xf).AddRotateZOp().Set(ang_deg)
 
-            # 360-degree Seal Status LED Ring (Blue Idle -> Amber Bayonet Twist -> Cyan Bolt Torque -> Green Verified)
-            led_mpath = "/World/Robots/Looks/KawasakiBayonetLed"
+                slider = UsdGeom.Cube.Define(self.stage, f"{jaw_root}/SliderBlock")
+                slider.CreateSizeAttr(1.0)
+                sxf = UsdGeom.Xformable(slider)
+                sxf.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 0.142))
+                sxf.AddScaleOp().Set(Gf.Vec3f(0.056, 0.070, 0.036))
+                UsdShade.MaterialBindingAPI.Apply(slider.GetPrim()).Bind(m_steel)
+
+                cheek = UsdGeom.Cube.Define(self.stage, f"{jaw_root}/VerticalCheek")
+                cheek.CreateSizeAttr(1.0)
+                cxf = UsdGeom.Xformable(cheek)
+                cxf.AddTranslateOp().Set(Gf.Vec3d(0.012, 0.0, 0.198))
+                cxf.AddScaleOp().Set(Gf.Vec3f(0.026, 0.072, 0.098))
+                UsdShade.MaterialBindingAPI.Apply(cheek.GetPrim()).Bind(m_dark)
+
+                # Inward L-hook lip that slides directly underneath the 356.5 mm V-band rim!
+                hook = UsdGeom.Cube.Define(self.stage, f"{jaw_root}/BottomHookLip")
+                hook.CreateSizeAttr(1.0)
+                hxf = UsdGeom.Xformable(hook)
+                hxf.AddTranslateOp().Set(Gf.Vec3d(-0.014, 0.0, 0.242))
+                hxf.AddScaleOp().Set(Gf.Vec3f(0.052, 0.072, 0.016))
+                UsdShade.MaterialBindingAPI.Apply(hook.GetPrim()).Bind(m_steel)
+                self._rim_jaw_ops.append((ca, sa, jt_op))
+
+            # 2) Tangential Over-Center Cam-Lever Closer Arm at +60 deg in link6 (+120 deg NW in world)
+            lev_ang = math.radians(60.0)
+            lca, lsa = math.cos(lev_ang), math.sin(lev_ang)
+            strut = UsdGeom.Cube.Define(self.stage, f"{ad_root}/LeverActuatorStrut")
+            strut.CreateSizeAttr(1.0)
+            stxf = UsdGeom.Xformable(strut)
+            stxf.AddTranslateOp().Set(Gf.Vec3d(lca * 0.245, lsa * 0.245, 0.112))
+            stxf.AddRotateZOp().Set(60.0)
+            stxf.AddScaleOp().Set(Gf.Vec3f(0.280, 0.048, 0.030))
+            UsdShade.MaterialBindingAPI.Apply(strut.GetPrim()).Bind(m_dark)
+
+            piv_path = f"{ad_root}/LeverPusherPivot"
+            piv_xf = UsdGeom.Xform.Define(self.stage, piv_path)
+            UsdGeom.Xformable(piv_xf).AddTranslateOp().Set(Gf.Vec3d(lca * 0.378, lsa * 0.378, 0.205))
+            UsdGeom.Xformable(piv_xf).AddRotateZOp().Set(60.0)
+            self._lever_pusher_rot_op = UsdGeom.Xformable(piv_xf).AddRotateZOp(opSuffix="sweep")
+            self._lever_pusher_rot_op.Set(0.0)
+
+            pusher = UsdGeom.Cube.Define(self.stage, f"{piv_path}/PusherArm")
+            pusher.CreateSizeAttr(1.0)
+            pxf = UsdGeom.Xformable(pusher)
+            pxf.AddTranslateOp().Set(Gf.Vec3d(0.025, 0.065, 0.0))
+            pxf.AddScaleOp().Set(Gf.Vec3f(0.045, 0.140, 0.036))
+            UsdShade.MaterialBindingAPI.Apply(pusher.GetPrim()).Bind(m_accent)
+
+            roller = UsdGeom.Cylinder.Define(self.stage, f"{piv_path}/CamRoller")
+            roller.CreateAxisAttr("Z")
+            roller.CreateRadiusAttr(0.020)
+            roller.CreateHeightAttr(0.052)
+            UsdGeom.Xformable(roller).AddTranslateOp().Set(Gf.Vec3d(0.005, 0.125, 0.0))
+            UsdShade.MaterialBindingAPI.Apply(roller.GetPrim()).Bind(m_steel)
+
+            # 360-degree Seal Status LED Ring (Blue Idle -> Amber Clamping/Lever Sweep -> Green Verified)
+            led_mpath = "/World/Robots/Looks/KawasakiLeverLockLed"
             led_mat = UsdShade.Material.Define(self.stage, led_mpath)
             led_sh = UsdShade.Shader.Define(self.stage, f"{led_mpath}/Shader")
             led_sh.CreateIdAttr("UsdPreviewSurface")
@@ -1119,17 +1283,36 @@ class KawasakiLidRig:
             led_sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.10, 0.35, 0.50))
             led_sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.30)
             led_mat.CreateSurfaceOutput().ConnectToSource(led_sh.ConnectableAPI(), "surface")
-            self._bayonet_led_shader = led_sh
-            _cyl("SealStatusLedRing", 0.115, 0.155, 0.018, led_mat)
+            self._status_led_shader = led_sh
+            _cyl("SealStatusLedRing", 0.095, 0.132, 0.016, led_mat)
 
-            carried_lid = _cyl(
-                "CarriedOverpackLid",
-                MODULAR_TOOL_TCP_Z_M + OVERPACK_LID_THICKNESS_M * 0.5,
-                OVERPACK_LID_RADIUS_M,
-                OVERPACK_LID_THICKNESS_M,
-                m_lid,
+            # Carried Lid Assembly (includes V-band rim + open 105-deg Toggle Lever while carried!)
+            clid_root = f"{ad_root}/CarriedOverpackLid"
+            UsdGeom.Xform.Define(self.stage, clid_root)
+            c_disc = UsdGeom.Cylinder.Define(self.stage, f"{clid_root}/LidDisc")
+            c_disc.CreateAxisAttr("Z")
+            c_disc.CreateRadiusAttr(float(OVERPACK_LID_RADIUS_M - 0.006))
+            c_disc.CreateHeightAttr(float(OVERPACK_LID_THICKNESS_M))
+            UsdGeom.Xformable(c_disc).AddTranslateOp().Set(
+                Gf.Vec3d(0.0, 0.0, MODULAR_TOOL_TCP_Z_M + OVERPACK_LID_THICKNESS_M * 0.5)
             )
-            UsdGeom.Imageable(carried_lid.GetPrim()).MakeInvisible()
+            UsdShade.MaterialBindingAPI.Apply(c_disc.GetPrim()).Bind(m_lid)
+            c_vband = UsdGeom.Cylinder.Define(self.stage, f"{clid_root}/VBandCollar")
+            c_vband.CreateAxisAttr("Z")
+            c_vband.CreateRadiusAttr(float(OVERPACK_LID_RADIUS_M + 0.004))
+            c_vband.CreateHeightAttr(0.028)
+            UsdGeom.Xformable(c_vband).AddTranslateOp().Set(
+                Gf.Vec3d(0.0, 0.0, MODULAR_TOOL_TCP_Z_M + 0.032)
+            )
+            UsdShade.MaterialBindingAPI.Apply(c_vband.GetPrim()).Bind(m_steel)
+            c_lev = UsdGeom.Cube.Define(self.stage, f"{clid_root}/OpenToggleLever")
+            c_lev.CreateSizeAttr(1.0)
+            clxf = UsdGeom.Xformable(c_lev)
+            clxf.AddTranslateOp().Set(Gf.Vec3d(lca * 0.435, lsa * 0.435, MODULAR_TOOL_TCP_Z_M + 0.032))
+            clxf.AddRotateZOp().Set(75.0)
+            clxf.AddScaleOp().Set(Gf.Vec3f(0.165, 0.026, 0.024))
+            UsdShade.MaterialBindingAPI.Apply(c_lev.GetPrim()).Bind(m_accent)
+            UsdGeom.Imageable(self.stage.GetPrimAtPath(clid_root)).MakeInvisible()
 
         art_roots = [
             p.GetPath().pathString
@@ -1166,8 +1349,8 @@ class KawasakiLidRig:
             fastening_mode=fastening_mode,
         )
         self._seal_latched_this_cycle = False
-        self._bayonet_ring_rot_op = None
-        self._lock_bolt_ops = []
+        self._seated_lever_rot_op = None
+        self._keeper_clip_op = None
         self._last_anim_key = ()
         self.executor.start_plan(plan)
         return plan
@@ -1250,96 +1433,101 @@ class KawasakiLidRig:
                         pass
                     rim_z = 0.955 if overpack_prim_path.endswith("Overpack320L") else (0.15 + 0.955)
                     m_lid = self.stage.GetPrimAtPath("/World/Robots/Looks/CarriedOverpackLidSilver")
-                    m_acc = self.stage.GetPrimAtPath("/World/Robots/Looks/KawasakiToolAccent")
-                    m_brass = self.stage.GetPrimAtPath("/World/Robots/Looks/KawasakiNutrunnerBrass")
+                    m_steel = self.stage.GetPrimAtPath("/World/Robots/Looks/KawasakiToolSteel")
+                    m_acc = self.stage.GetPrimAtPath("/World/Robots/Looks/KawasakiToolOrange")
                     if not switched:
-                        lid_p = f"{overpack_prim_path}/SeatedBayonetLid"
+                        lid_p = f"{overpack_prim_path}/SeatedVBandLid"
                         if not self.stage.GetPrimAtPath(lid_p).IsValid():
                             lc = UsdGeom.Cylinder.Define(self.stage, lid_p)
                             lc.CreateAxisAttr("Z")
-                            lc.CreateRadiusAttr(float(OVERPACK_LID_RADIUS_M + 0.014))
+                            lc.CreateRadiusAttr(float(OVERPACK_LID_RADIUS_M + 0.004))
                             lc.CreateHeightAttr(float(OVERPACK_LID_THICKNESS_M))
                             UsdGeom.Xformable(lc).AddTranslateOp().Set(
-                                Gf.Vec3d(0.0, 0.0, rim_z + OVERPACK_LID_THICKNESS_M * 0.5)
+                                Gf.Vec3d(0.0, 0.0, rim_z - OVERPACK_LID_THICKNESS_M * 0.5)
                             )
                             if m_lid and m_lid.IsValid():
                                 UsdShade.MaterialBindingAPI.Apply(lc.GetPrim()).Bind(UsdShade.Material(m_lid))
                         else:
                             UsdGeom.Imageable(self.stage.GetPrimAtPath(lid_p)).MakeVisible()
 
-                    # Spawn 3D Rotating 6-Lug Bayonet Breech Ring + 2x Descending Anti-Rotation Safety Lock-Bolts!
-                    bay_root = f"{overpack_prim_path}/BayonetLockHardware"
-                    if not self.stage.GetPrimAtPath(bay_root).IsValid():
-                        bx_xf = UsdGeom.Xform.Define(self.stage, bay_root)
-                        UsdGeom.Xformable(bx_xf).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, rim_z + 0.032))
-                        self._bayonet_ring_rot_op = UsdGeom.Xformable(bx_xf).AddRotateZOp()
-                        self._bayonet_ring_rot_op.Set(0.0)
-                        for l_idx in range(BAYONET_NUM_LUGS):
-                            ang = (2.0 * math.pi * l_idx) / BAYONET_NUM_LUGS
-                            ca, sa = math.cos(ang), math.sin(ang)
-                            lug = UsdGeom.Cube.Define(self.stage, f"{bay_root}/BayonetLug_{l_idx}")
-                            lug.CreateSizeAttr(1.0)
-                            lxf = UsdGeom.Xformable(lug)
-                            lxf.AddTranslateOp().Set(Gf.Vec3d(ca * (OVERPACK_LID_RADIUS_M + 0.012), sa * (OVERPACK_LID_RADIUS_M + 0.012), 0.0))
-                            lxf.AddRotateZOp().Set(math.degrees(ang))
-                            lxf.AddScaleOp().Set(Gf.Vec3f(0.048, 0.082, 0.034))
-                            if m_acc and m_acc.IsValid():
-                                UsdShade.MaterialBindingAPI.Apply(lug.GetPrim()).Bind(UsdShade.Material(m_acc))
-                        # 2x Diametrically Opposite Captive Anti-Rotation Safety Lock-Bolts (SE -45 deg, NW +135 deg)
-                        self._lock_bolt_ops = []
-                        bolt_root = f"{overpack_prim_path}/BayonetSafetyBolts"
-                        UsdGeom.Xform.Define(self.stage, bolt_root)
-                        for b_idx, ang_deg in enumerate(BAYONET_LOCK_BOLT_ANGLES_DEG):
-                            rad = math.radians(ang_deg)
-                            bx_l = BAYONET_LOCK_BOLT_RADIUS_M * math.cos(rad)
-                            by_l = BAYONET_LOCK_BOLT_RADIUS_M * math.sin(rad)
-                            bz_top = rim_z + 0.056
-                            bolt = UsdGeom.Cylinder.Define(self.stage, f"{bolt_root}/SafetyLockBolt_{b_idx + 1}")
-                            bolt.CreateAxisAttr("Z")
-                            bolt.CreateRadiusAttr(0.022)
-                            bolt.CreateHeightAttr(0.042)
-                            bt_op = UsdGeom.Xformable(bolt).AddTranslateOp()
-                            bt_op.Set(Gf.Vec3d(bx_l, by_l, bz_top))
-                            if m_brass and m_brass.IsValid():
-                                UsdShade.MaterialBindingAPI.Apply(bolt.GetPrim()).Bind(UsdShade.Material(m_brass))
-                            self._lock_bolt_ops.append((bx_l, by_l, bz_top, bt_op))
+                    # Spawn realistic V-Band Split Clevis + Pivoting Over-Center Toggle Lever + Spring Keeper Latch at +120 deg NW!
+                    vlev_root = f"{overpack_prim_path}/VBandLeverLockAssembly"
+                    if not self.stage.GetPrimAtPath(vlev_root).IsValid():
+                        w_ang = math.radians(120.0)
+                        wca, wsa = math.cos(w_ang), math.sin(w_ang)
+                        r_band = OVERPACK_LID_RADIUS_M + 0.006
+                        v_xf = UsdGeom.Xform.Define(self.stage, vlev_root)
+                        UsdGeom.Xformable(v_xf).AddTranslateOp().Set(
+                            Gf.Vec3d(wca * r_band, wsa * r_band, rim_z - 0.016)
+                        )
+                        UsdGeom.Xformable(v_xf).AddRotateZOp().Set(120.0)
+
+                        # Fixed split-band clevis ears & drawbar link on the V-band ring
+                        for s_idx, y_off in enumerate((-0.028, 0.028)):
+                            ear = UsdGeom.Cube.Define(self.stage, f"{vlev_root}/ClevisEar_{s_idx}")
+                            ear.CreateSizeAttr(1.0)
+                            exf = UsdGeom.Xformable(ear)
+                            exf.AddTranslateOp().Set(Gf.Vec3d(0.016, y_off, 0.0))
+                            exf.AddScaleOp().Set(Gf.Vec3f(0.032, 0.016, 0.030))
+                            if m_steel and m_steel.IsValid():
+                                UsdShade.MaterialBindingAPI.Apply(ear.GetPrim()).Bind(UsdShade.Material(m_steel))
+
+                        piv_p = f"{vlev_root}/ToggleLeverPivot"
+                        lp_xf = UsdGeom.Xform.Define(self.stage, piv_p)
+                        UsdGeom.Xformable(lp_xf).AddTranslateOp().Set(Gf.Vec3d(0.022, -0.024, 0.0))
+                        # 0 deg = folded flush along +Y tangent of V-band; -105 deg = swung radially outward (OPEN)
+                        self._seated_lever_rot_op = UsdGeom.Xformable(lp_xf).AddRotateZOp()
+                        self._seated_lever_rot_op.Set(-float(LEVER_OPEN_ANGLE_DEG))
+
+                        handle = UsdGeom.Cube.Define(self.stage, f"{piv_p}/ToggleLeverHandle")
+                        handle.CreateSizeAttr(1.0)
+                        h_xf = UsdGeom.Xformable(handle)
+                        h_xf.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.085, 0.0))
+                        h_xf.AddScaleOp().Set(Gf.Vec3f(0.024, 0.175, 0.026))
+                        if m_acc and m_acc.IsValid():
+                            UsdShade.MaterialBindingAPI.Apply(handle.GetPrim()).Bind(UsdShade.Material(m_acc))
+
+                        keeper = UsdGeom.Cube.Define(self.stage, f"{vlev_root}/SafetyKeeperClip")
+                        keeper.CreateSizeAttr(1.0)
+                        k_xf = UsdGeom.Xformable(keeper)
+                        self._keeper_clip_op = k_xf.AddTranslateOp()
+                        self._keeper_clip_op.Set(Gf.Vec3d(0.022, 0.155, 0.028))
+                        k_xf.AddScaleOp().Set(Gf.Vec3f(0.034, 0.022, 0.032))
+                        if m_steel and m_steel.IsValid():
+                            UsdShade.MaterialBindingAPI.Apply(keeper.GetPrim()).Bind(UsdShade.Material(m_steel))
 
         if not grasped and prev_grasped and carried_prim and carried_prim.IsValid():
             UsdGeom.Imageable(carried_prim).MakeInvisible()
 
-        # Animate Bayonet 6-Lug Twist (0 -> +25 deg), Retractable Nutrunner Spindle, 2x Lock-Bolts (-18mm), & LED Ring
+        # Animate 3-Jaw Rim Clamping Stroke, Tangential Cam-Lever Closer Sweep, V-Band Toggle Lever (105 -> 0 deg), & LED
         anim_key = (
-            round(float(self.executor.bayonet_twist_deg), 1),
-            round(float(self.executor.lock_bolt_1_progress), 2),
-            round(float(self.executor.lock_bolt_2_progress), 2),
-            bool(self.executor.nutrunner_spindle_extended),
-            bool(self.executor.overpack_lid_sealed or self.executor.bayonet_lock_verified),
+            round(float(self.executor.rim_jaw_stroke), 2),
+            round(float(self.executor.lever_actuator_stroke), 2),
+            round(float(self.executor.toggle_lever_angle_deg), 1),
+            bool(self.executor.overpack_lid_sealed or self.executor.lever_latch_verified),
         )
         if anim_key != self._last_anim_key:
             from pxr import Gf
 
-            if self._bayonet_ring_rot_op is not None:
-                self._bayonet_ring_rot_op.Set(float(self.executor.bayonet_twist_deg))
-            if self._nutrunner_spindle_op is not None:
-                z_ext = 0.045 if self.executor.nutrunner_spindle_extended else 0.0
-                self._nutrunner_spindle_op.Set(Gf.Vec3d(0.0, 0.0, z_ext))
-            if len(self._lock_bolt_ops) == 2:
-                for b_prog, (bx_l, by_l, bz_top, bt_op) in zip(
-                    (self.executor.lock_bolt_1_progress, self.executor.lock_bolt_2_progress),
-                    self._lock_bolt_ops,
-                ):
-                    bt_op.Set(Gf.Vec3d(bx_l, by_l, bz_top - BAYONET_LOCK_BOLT_TRAVEL_M * float(b_prog)))
-            if self._bayonet_led_shader is not None:
-                if self.executor.overpack_lid_sealed or self.executor.bayonet_lock_verified:
-                    rgb, em = Gf.Vec3f(0.12, 0.88, 0.34), Gf.Vec3f(0.06, 0.55, 0.18)  # Green: Sealed & Verified
-                elif self.executor.nutrunner_spindle_extended:
-                    rgb, em = Gf.Vec3f(0.15, 0.85, 0.95), Gf.Vec3f(0.06, 0.48, 0.58)  # Cyan: Safety Lock-Bolt Nutrunner
-                elif self.executor.bayonet_twist_deg > 0.5 or self.executor.bayonet_preload_n > 50.0:
-                    rgb, em = Gf.Vec3f(0.98, 0.65, 0.08), Gf.Vec3f(0.65, 0.35, 0.04)  # Amber: Bayonet Preload/Twist
+            r_jaw = RIM_JAW_OPEN_R_M - (RIM_JAW_OPEN_R_M - RIM_JAW_GRIP_R_M) * float(self.executor.rim_jaw_stroke)
+            for ca, sa, jt_op in self._rim_jaw_ops:
+                jt_op.Set(Gf.Vec3d(ca * r_jaw, sa * r_jaw, 0.0))
+            if self._lever_pusher_rot_op is not None:
+                self._lever_pusher_rot_op.Set(-38.0 * float(self.executor.lever_actuator_stroke))
+            if self._seated_lever_rot_op is not None:
+                self._seated_lever_rot_op.Set(-float(self.executor.toggle_lever_angle_deg))
+            if self._keeper_clip_op is not None:
+                z_keep = 0.002 if self.executor.lever_latch_verified or self.executor.toggle_lever_angle_deg < 8.0 else 0.028
+                self._keeper_clip_op.Set(Gf.Vec3d(0.022, 0.155, z_keep))
+            if self._status_led_shader is not None:
+                if self.executor.overpack_lid_sealed or self.executor.lever_latch_verified:
+                    rgb, em = Gf.Vec3f(0.12, 0.88, 0.34), Gf.Vec3f(0.06, 0.55, 0.18)  # Green: Lever Latched & Sealed
+                elif self.executor.lever_actuator_stroke > 0.05 or self.executor.hold_down_force_n > 50.0:
+                    rgb, em = Gf.Vec3f(0.98, 0.52, 0.08), Gf.Vec3f(0.65, 0.28, 0.04)  # Orange-Amber: Lever Closing
                 else:
-                    rgb, em = Gf.Vec3f(0.25, 0.72, 0.95), Gf.Vec3f(0.10, 0.35, 0.50)  # Blue: Standby/Carry
-                self._bayonet_led_shader.GetInput("diffuseColor").Set(rgb)
-                self._bayonet_led_shader.GetInput("emissiveColor").Set(em)
+                    rgb, em = Gf.Vec3f(0.25, 0.72, 0.95), Gf.Vec3f(0.10, 0.35, 0.50)  # Blue: Standby / 3-Jaw Carry
+                self._status_led_shader.GetInput("diffuseColor").Set(rgb)
+                self._status_led_shader.GetInput("emissiveColor").Set(em)
             self._last_anim_key = anim_key
 
         if self.art is not None and self._ctrl is not None:

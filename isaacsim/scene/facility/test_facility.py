@@ -498,7 +498,7 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     for d in drums:
         router.inject_drum(d)
 
-    for _ in range(3000):
+    for _ in range(5500):
         router.step(0.1)
         assert router.doors.check_airlock_invariant()
         if (
@@ -551,9 +551,14 @@ def test_signal_driven_conveyor_decon_off_and_arm_handoff():
     assert d_contam.route == "PENDING_SCAN"
     assert d_clean.route == "PENDING_SCAN"
 
-    # Advance until first drum hits scanner -> MUST stop and wait indefinitely until external signal arrives
-    for _ in range(120):
+    # Advance until first drum hits scanner -> MUST decelerate smoothly to 0 m/s and wait for external signal
+    saw_ramp = False
+    for _ in range(250):
         router.step(0.1)
+        if 0.01 < router.active_drums["SIG_CONTAM"].current_speed_mps < router.belt_speed_mps:
+            saw_ramp = True
+    assert saw_ramp is True
+    assert router.belt_speed_mps <= 0.40
     assert router.scanner_active_drum_id == "SIG_CONTAM"
     assert router.active_drums["SIG_CONTAM"].state == "AT_SCANNER_WAIT_SIGNAL"
     assert router.active_drums["SIG_CONTAM"].route == "PENDING_SCAN"
@@ -571,7 +576,7 @@ def test_signal_driven_conveyor_decon_off_and_arm_handoff():
     assert router.diverter_1_state == "DIVERT_BYPASS"
 
     # Advance until SIG_CLEAN arrives at scanner & SIG_CONTAM travels along Bypass
-    for _ in range(150):
+    for _ in range(250):
         router.step(0.1)
         if router.scanner_active_drum_id == "SIG_CLEAN":
             break
@@ -581,7 +586,7 @@ def test_signal_driven_conveyor_decon_off_and_arm_handoff():
     assert router.diverter_1_state == "STRAIGHT_CLEAN"
 
     # Advance until both drums reach their robot pickup stations (and verify ZERO decon shutter opens!)
-    for _ in range(400):
+    for _ in range(850):
         router.step(0.1)
         assert router.doors.doors["decon_intake_shutter"].is_closed
         assert router.doors.doors["decon_pass_shutter"].is_closed
@@ -649,7 +654,7 @@ def test_zpa_photo_sensors_corner_headway_and_forklift_full_pallet_dispatch():
     saw_bypass_hold = False
     saw_clean_hold = False
 
-    for _ in range(550):
+    for _ in range(1150):
         router.step(0.1)
         active = [d for d in router.active_drums.values() if d.state != "DELIVERED"]
         for i in range(len(active)):
@@ -711,8 +716,10 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         "auto_door_controller.py",
         "conveyor_router.py",
         "mockup_pallet_factory.py",
+        "radiation_overlay.py",
         "render_floorplan.py",
         "carter_usd_setup.py",
+        "standalone_patrol_driver.py",
         "forklift_rig.py",
         "forklift_safety.py",
         "facility_arm_controller.py",
@@ -761,3 +768,64 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
                         assert parts[1] not in forbidden_isaacsim_subpkgs, (
                             f"{py_path} imports local folder via '{node.module}'"
                         )
+
+
+def test_arm1_far_to_near_slots_standalone_patrol_and_radiation_shielding():
+    import math
+    from facility.radiation_overlay import (
+        collect_facility_radiation_sources,
+        evaluate_dose_msvh_at_xy,
+    )
+    from fanuc_m900ib700e.facility_arm_controller import DualFanucSafetyPlanner
+    from nova_carter.standalone_patrol_driver import StandalonePatrolPlanner
+
+    cfg = load_facility_config()
+    arm_planner = DualFanucSafetyPlanner(cfg)
+    bx, by = arm_planner.arm1_base_xyz[0], arm_planner.arm1_base_xyz[1]
+    for g in ("A", "B"):
+        order = arm_planner.ordered_pallet_slots_far_to_near(g)
+        assert sorted(order) == [0, 1, 2, 3]
+        dists = [
+            math.hypot(arm_planner.pallet_slot_world_xy(g, idx)[0] - bx, arm_planner.pallet_slot_world_xy(g, idx)[1] - by)
+            for idx in order
+        ]
+        assert dists == sorted(dists, reverse=True), f"Load {g} must fill strictly FARTHEST -> NEAREST: {dists}"
+
+    # Verify 3D radiation field source model & 86% dose drop upon V-band Lever-Lock lid sealing!
+    c_open, s_open = collect_facility_radiation_sources(
+        cfg,
+        hotcell_overpack_xyz=(11.95, 5.20, 0.40),
+        hotcell_has_drum=True,
+        hotcell_drum_dose_msvh=3.20,
+        hotcell_lid_sealed=False,
+        include_storage_background=False,
+    )
+    c_seal, s_seal = collect_facility_radiation_sources(
+        cfg,
+        hotcell_overpack_xyz=(11.95, 5.20, 0.40),
+        hotcell_has_drum=True,
+        hotcell_drum_dose_msvh=3.20,
+        hotcell_lid_sealed=True,
+        include_storage_background=False,
+    )
+    dose_unsealed = evaluate_dose_msvh_at_xy((13.00, 5.20), c_open, s_open)
+    dose_sealed = evaluate_dose_msvh_at_xy((13.00, 5.20), c_seal, s_seal)
+    assert dose_unsealed > 2.0
+    assert dose_sealed < dose_unsealed * 0.20  # >= 80% shielding reduction!
+
+    # Verify Nova Carter StandalonePatrolPlanner: yields to Forklift B within 2.6m & respects Dual-Door Airlock invariant
+    door_ctrl = AutoDoorController(cfg)
+    patrol = StandalonePatrolPlanner(cfg)
+    v_yield, _, st_yield = patrol.step(0.1, (30.0, 12.35), math.pi, door_ctrl=door_ctrl, forklift_xy=(28.5, 12.35))
+    assert v_yield == 0.0 and st_yield["state"] == "YIELD_TO_FORKLIFT"
+
+    # Simulate patrol traversing through Patrol Airlock -> invariant MUST never break
+    x, y, yaw = 33.60, 13.20, -math.pi / 2.0
+    for _ in range(900):
+        v, w, _ = patrol.step(0.1, (x, y), yaw, door_ctrl=door_ctrl, forklift_xy=None, ambient_dose_msvh=0.05)
+        yaw += w * 0.1
+        x += v * math.cos(yaw) * 0.1
+        y += v * math.sin(yaw) * 0.1
+        door_ctrl.step(0.1)
+        assert door_ctrl.check_airlock_invariant()
+    assert patrol.stage_idx >= 5  # Reached inside/past Patrol Airlock cleanly!

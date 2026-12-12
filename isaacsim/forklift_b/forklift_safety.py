@@ -101,7 +101,7 @@ class ForkliftSafetySpec:
     forward_wheel_sign: float = -1.0
     wheel_cmd_max_radps: float = 30.0
     speed_gain: float = 2.0
-    steer_max_rad: float = 0.60
+    steer_max_rad: float = 0.85
     loaded_corner_steer_max_rad: float = 0.35
     static_friction: float = 0.85
     dynamic_friction: float = 0.75
@@ -769,27 +769,231 @@ class ForkliftWaypointStep:
     target_xy: Tuple[float, float]
     fork_height_m: float = 0.16
     reverse: bool = False
-    arrival_tol_m: float = 0.22
-    hold_sec: float = 0.25
+    arrival_tol_m: float = 0.46
+    hold_sec: float = 0.20
+    on_arrive_event: str = ""
+    event_meta: Dict = field(default_factory=dict)
 
 
 class ForkliftAutonomousPlanner:
-    """Zero-sensor deterministic waypoint follower for Forklift B (manual/remote teleop removed per nuclear policy)."""
+    """Command-driven pallet transport, empty-pallet refill, & overpack delivery planner for Forklift B."""
 
     def __init__(self, facility_cfg: Dict):
         self.cfg = facility_cfg
         self.queue: List[ForkliftWaypointStep] = []
+        self.pending_missions: List[Dict] = []
+        self.emitted_events: List[Dict] = []
+        self.completed_missions: List[str] = []
         self.active_mission_name: str = "IDLE"
+        self.active_mission_spec: Dict = {}
         self._hold_remaining: float = 0.0
+        self._arrived_event_fired: bool = False
+        self._kturn_aligning: bool = False
 
     @property
     def is_busy(self) -> bool:
-        return bool(self.queue)
+        return bool(self.queue) or bool(self.pending_missions)
 
     def cancel(self) -> None:
         self.queue.clear()
+        self.pending_missions.clear()
         self.active_mission_name = "IDLE"
+        self.active_mission_spec = {}
         self._hold_remaining = 0.0
+        self._arrived_event_fired = False
+
+    def pop_events(self) -> List[Dict]:
+        ev = list(self.emitted_events)
+        self.emitted_events.clear()
+        return ev
+
+    def enqueue_mission_dict(self, cmd: Dict) -> Dict:
+        """Accept a structured mission command (execute immediately if IDLE, otherwise queue in FIFO)."""
+        action = str(cmd.get("action", "TRANSPORT")).upper()
+        if action == "CANCEL":
+            self.cancel()
+            return {"ok": True, "status": "CANCELLED", "mission": "IDLE", "queued": 0}
+        if self.queue:
+            self.pending_missions.append(dict(cmd))
+            return {
+                "ok": True,
+                "status": "QUEUED",
+                "active_mission": self.active_mission_name,
+                "queued": len(self.pending_missions),
+            }
+        steps = self._start_mission_dict(cmd)
+        return {
+            "ok": True,
+            "status": "STARTED",
+            "mission": self.active_mission_name,
+            "waypoints": len(steps),
+            "queued": len(self.pending_missions),
+        }
+
+    def _start_mission_dict(self, cmd: Dict) -> List[ForkliftWaypointStep]:
+        action = str(cmd.get("action", "TRANSPORT")).upper()
+        self.active_mission_spec = dict(cmd)
+        if action in ("EXCHANGE_CLEAN_PALLET", "EXCHANGE_AND_DELIVER"):
+            dock = str(cmd.get("dock", cmd.get("source_dock", "LOAD_A"))).upper()
+            grade = "B" if "B" in dock else "A"
+            zone = str(cmd.get("target_zone", grade)).upper()
+            slot_idx = int(cmd.get("target_slot", cmd.get("target_slot_index", 0)))
+            return self.plan_clean_pallet_exchange_mission(grade=grade, target_zone=zone, slot_index=slot_idx)
+        if action in ("REFILL_EMPTY_PALLET", "REFILL_EMPTY"):
+            dock = str(cmd.get("dock", cmd.get("target_dock", "LOAD_A"))).upper()
+            grade = "B" if "B" in dock else "A"
+            return self.plan_refill_empty_pallet_mission(grade=grade)
+        if action in ("DELIVER_SEALED_OVERPACK", "TRANSPORT_OVERPACK"):
+            zone = str(cmd.get("target_zone", "Q1")).upper()
+            slot_idx = int(cmd.get("target_slot", cmd.get("target_slot_index", 0)))
+            return self.plan_deliver_sealed_overpack_mission(target_zone=zone, slot_index=slot_idx)
+        zone = str(cmd.get("target_zone", "B")).upper()
+        slot_idx = int(cmd.get("target_slot_index", cmd.get("target_slot", 0)))
+        return self.plan_corridor_to_bay_mission(zone, slot_idx)
+
+    def _refill_empty_substeps(self, grade: str) -> List[ForkliftWaypointStep]:
+        g = "B" if grade.upper() == "B" else "A"
+        pz = self.cfg["pallet_zones"]
+        load_key = "load_b" if g == "B" else "load_a"
+        load_xy = tuple(map(float, pz[load_key]["center_xy"]))
+        steps = [
+            ForkliftWaypointStep((19.95, 16.25), fork_height_m=0.12, arrival_tol_m=0.75, hold_sec=0.15, on_arrive_event="PICK_EMPTY_STACK", event_meta={"grade": g}),
+            ForkliftWaypointStep((20.40, 13.00), fork_height_m=0.18, reverse=True, arrival_tol_m=0.85),
+        ]
+        if g == "B":
+            steps.extend([
+                ForkliftWaypointStep((load_xy[0] + 2.05, load_xy[1]), fork_height_m=0.10, arrival_tol_m=0.75, hold_sec=0.20, on_arrive_event="REFILL_DOCK_EMPTY", event_meta={"grade": "B"}),
+                ForkliftWaypointStep((20.20, 12.34), fork_height_m=0.12, reverse=True, arrival_tol_m=0.85),
+            ])
+        else:
+            # Approach Load A via wide-open Y=10.40 -> X=10.60 West (+X) clearance!
+            steps.extend([
+                ForkliftWaypointStep((19.40, 10.40), fork_height_m=0.18, reverse=True, arrival_tol_m=0.85),
+                ForkliftWaypointStep((10.60, 10.40), fork_height_m=0.18, arrival_tol_m=0.85),
+                ForkliftWaypointStep((10.60, load_xy[1]), fork_height_m=0.18, arrival_tol_m=0.85),
+                ForkliftWaypointStep((load_xy[0] - 2.05, load_xy[1]), fork_height_m=0.10, arrival_tol_m=0.75, hold_sec=0.20, on_arrive_event="REFILL_DOCK_EMPTY", event_meta={"grade": "A"}),
+                ForkliftWaypointStep((10.60, load_xy[1]), fork_height_m=0.12, reverse=True, arrival_tol_m=0.85),
+                ForkliftWaypointStep((10.60, 10.40), fork_height_m=0.12, reverse=True, arrival_tol_m=0.85),
+                ForkliftWaypointStep((19.40, 10.40), fork_height_m=0.12, arrival_tol_m=0.85),
+            ])
+        return steps
+
+    def plan_refill_empty_pallet_mission(self, grade: str = "A") -> List[ForkliftWaypointStep]:
+        """Fetch an empty 2x2 pallet from NE Empty Stack and seat it into `Load A` or `Load B`."""
+        g = "B" if grade.upper() == "B" else "A"
+        fcfg = self.cfg.get("robots", {}).get("forklift_b", {})
+        home_xy = tuple(map(float, fcfg.get("home_xy", [19.20, 10.20])))
+        steps = self._refill_empty_substeps(g) + [ForkliftWaypointStep(home_xy, fork_height_m=0.06)]
+        self.queue = list(steps)
+        self.active_mission_name = f"REFILL_EMPTY_LOAD_{g}"
+        self._hold_remaining = 0.0
+        self._arrived_event_fired = False
+        return steps
+
+    def plan_clean_pallet_exchange_mission(
+        self, grade: str = "A", target_zone: str = "A", slot_index: int = 0
+    ) -> List[ForkliftWaypointStep]:
+        """3-Step Clean Pallet Exchange in the wide-open 7.7m East Hall (`X=17.5..21.5`, zero wall proximity):
+        1) Full 4-drum pallet at Load A/B -> move to Buffer A/B
+        2) Empty pallet from NE Empty Stack -> refill Load A/B FIRST (unblocks ARM #1)
+        3) Pick full 4-drum pallet from Buffer A/B -> Clean Auto-Door -> Bay A/B target slot -> return Home
+        """
+        g = "B" if grade.upper() == "B" else "A"
+        z = target_zone.upper() if target_zone.upper() in ("A", "B") else g
+        pz = self.cfg["pallet_zones"]
+        fcfg = self.cfg.get("robots", {}).get("forklift_b", {})
+        home_xy = tuple(map(float, fcfg.get("home_xy", [19.20, 10.20])))
+        load_xy = tuple(map(float, pz["load_b" if g == "B" else "load_a"]["center_xy"]))
+        buf_xy = tuple(map(float, pz["buffer_b" if g == "B" else "buffer_a"]["center_xy"]))
+        zones = self.cfg.get("storage_zones", {})
+        zspec = zones.get(z, zones.get("A"))
+        slots = zspec.get("slots_xy", [zspec["entry_xy"]])
+        drop_xy = tuple(map(float, slots[slot_index % len(slots)]))
+        entry_xy = tuple(map(float, zspec["entry_xy"]))
+        cx_wall = float(self.cfg["facility"]["central_wall_x_m"])
+        door_y = float(self.cfg["gates"]["clean_auto_door"]["center_xy"][1])
+
+        if g == "B":
+            step1_and_2 = [
+                # Step 1 (East corridor natural 90-deg left arc): North to (19.60, 11.70) -> West into Load B -> Buffer B
+                ForkliftWaypointStep((19.60, 11.70), fork_height_m=0.10, arrival_tol_m=0.85),
+                ForkliftWaypointStep((load_xy[0] + 2.05, load_xy[1]), fork_height_m=0.16, arrival_tol_m=0.75, hold_sec=0.15, on_arrive_event="PICK_DOCK_PALLET", event_meta={"grade": "B"}),
+                ForkliftWaypointStep((20.20, 12.34), fork_height_m=0.18, reverse=True, arrival_tol_m=0.85),
+                ForkliftWaypointStep((buf_xy[0] + 2.05, buf_xy[1]), fork_height_m=0.10, arrival_tol_m=0.75, hold_sec=0.15, on_arrive_event="DROP_AT_BUFFER", event_meta={"grade": "B", "buffer_xy": buf_xy}),
+                ForkliftWaypointStep((19.90, 12.90), fork_height_m=0.12, reverse=True, arrival_tol_m=0.85),
+                # Step 2: Refill empty pallet from NE Empty Stack into Load B FIRST!
+                *self._refill_empty_substeps("B"),
+                # Step 3a: Pick full pallet from Buffer B -> reverse-turn to face East toward CleanAutoDoor
+                ForkliftWaypointStep((buf_xy[0] + 2.05, buf_xy[1]), fork_height_m=0.18, arrival_tol_m=0.75, hold_sec=0.15, on_arrive_event="PICK_BUFFER_PALLET", event_meta={"grade": "B"}),
+                ForkliftWaypointStep((19.40, 14.80), fork_height_m=0.20, reverse=True, arrival_tol_m=0.85),
+                ForkliftWaypointStep((20.40, door_y), fork_height_m=0.20, arrival_tol_m=0.85),
+            ]
+        else:
+            step1_and_2 = [
+                # Step 1 (West corridor): approach Load A from West -> pick full pallet -> place on Buffer A
+                ForkliftWaypointStep((10.60, 10.40), fork_height_m=0.10),
+                ForkliftWaypointStep((10.60, load_xy[1]), fork_height_m=0.10),
+                ForkliftWaypointStep((load_xy[0] - 1.85, load_xy[1]), fork_height_m=0.16, arrival_tol_m=0.45, hold_sec=0.20, on_arrive_event="PICK_DOCK_PALLET", event_meta={"grade": "A"}),
+                ForkliftWaypointStep((10.60, buf_xy[1]), fork_height_m=0.18, reverse=True),
+                ForkliftWaypointStep((buf_xy[0] - 1.85, buf_xy[1]), fork_height_m=0.10, arrival_tol_m=0.45, hold_sec=0.20, on_arrive_event="DROP_AT_BUFFER", event_meta={"grade": "A", "buffer_xy": buf_xy}),
+                ForkliftWaypointStep((10.60, 10.40), fork_height_m=0.12, reverse=True),
+                ForkliftWaypointStep((19.40, 10.40), fork_height_m=0.12),
+                # Step 2: Refill empty pallet from NE Empty Stack into Load A FIRST!
+                *self._refill_empty_substeps("A"),
+                # Step 3a: Pick full pallet from Buffer A
+                ForkliftWaypointStep((10.60, 10.40), fork_height_m=0.10),
+                ForkliftWaypointStep((10.60, buf_xy[1]), fork_height_m=0.10),
+                ForkliftWaypointStep((buf_xy[0] - 1.85, buf_xy[1]), fork_height_m=0.18, arrival_tol_m=0.45, hold_sec=0.20, on_arrive_event="PICK_BUFFER_PALLET", event_meta={"grade": "A"}),
+                ForkliftWaypointStep((10.60, 10.40), fork_height_m=0.20, reverse=True),
+                ForkliftWaypointStep((19.80, door_y), fork_height_m=0.20),
+            ]
+
+        steps: List[ForkliftWaypointStep] = [
+            *step1_and_2,
+            ForkliftWaypointStep((cx_wall + 1.40, door_y), fork_height_m=0.20, arrival_tol_m=0.72),
+            ForkliftWaypointStep(entry_xy, fork_height_m=0.16, arrival_tol_m=0.65, hold_sec=0.25, on_arrive_event="DROP_AT_STORAGE", event_meta={"grade": g, "zone": z, "slot_index": slot_index, "drop_xy": drop_xy}),
+            ForkliftWaypointStep((cx_wall + 1.40, door_y), fork_height_m=0.10, reverse=True, arrival_tol_m=0.72),
+            ForkliftWaypointStep(home_xy, fork_height_m=0.05, reverse=True, arrival_tol_m=0.72),
+        ]
+        self.queue = list(steps)
+        self.active_mission_name = f"EXCHANGE_LOAD_{g}_TO_BAY_{z}_SLOT_{slot_index}"
+        self._hold_remaining = 0.0
+        self._arrived_event_fired = False
+        return steps
+
+    def plan_deliver_sealed_overpack_mission(
+        self, target_zone: str = "Q1", slot_index: int = 0
+    ) -> List[ForkliftWaypointStep]:
+        """Pick sealed 320L Overpack at Hot Cell ExitDock -> Quarantine Auto-Door -> Q1/Q2 -> 3-Stage Wheel Decon -> Home."""
+        z = target_zone.upper() if target_zone.upper() in ("Q1", "Q2") else "Q1"
+        fcfg = self.cfg.get("robots", {}).get("forklift_b", {})
+        home_xy = tuple(map(float, fcfg.get("home_xy", [19.20, 10.20])))
+        exit_xy = tuple(map(float, self.cfg["pallet_lanes"]["south_overpack_lane"]["exit_dock_xy"]))
+        zones = self.cfg.get("storage_zones", {})
+        zspec = zones.get(z, zones.get("Q1"))
+        slots = zspec.get("slots_xy", [zspec["entry_xy"]])
+        drop_xy = tuple(map(float, slots[slot_index % len(slots)]))
+        entry_xy = tuple(map(float, zspec["entry_xy"]))
+        cx_wall = float(self.cfg["facility"]["central_wall_x_m"])
+        door_y = float(self.cfg["gates"]["quarantine_auto_door"]["center_xy"][1])
+        decon_pad = tuple(map(float, fcfg.get("decon_east_pad_xy", [cx_wall + 1.50, door_y])))
+
+        steps = [
+            ForkliftWaypointStep((19.20, exit_xy[1]), fork_height_m=0.22),
+            ForkliftWaypointStep((exit_xy[0] + 1.80, exit_xy[1]), fork_height_m=0.30, hold_sec=0.40, on_arrive_event="PICK_EXIT_OVERPACK", event_meta={"zone": z, "slot_index": slot_index}),
+            ForkliftWaypointStep((19.20, exit_xy[1]), fork_height_m=0.24, reverse=True),
+            ForkliftWaypointStep((19.20, door_y), fork_height_m=0.22),
+            ForkliftWaypointStep((cx_wall + 1.40, door_y), fork_height_m=0.22),
+            ForkliftWaypointStep(entry_xy, fork_height_m=0.16, hold_sec=0.50, on_arrive_event="DROP_AT_QUARANTINE", event_meta={"zone": z, "slot_index": slot_index, "drop_xy": drop_xy}),
+            ForkliftWaypointStep(decon_pad, fork_height_m=0.10, hold_sec=0.5),
+            ForkliftWaypointStep((cx_wall - 1.80, door_y), fork_height_m=0.10),
+            ForkliftWaypointStep(home_xy, fork_height_m=0.05),
+        ]
+        self.queue = list(steps)
+        self.active_mission_name = f"DELIVER_OVERPACK_TO_{z}_SLOT_{slot_index}"
+        self._hold_remaining = 0.0
+        self._arrived_event_fired = False
+        return steps
 
     def plan_corridor_to_bay_mission(self, target_zone: str = "B", slot_index: int = 0) -> List[ForkliftWaypointStep]:
         """Build a pre-validated rail-like corridor -> auto-door -> storage aisle mission."""
@@ -827,6 +1031,7 @@ class ForkliftAutonomousPlanner:
         self.queue = list(steps)
         self.active_mission_name = f"TRANSPORT_{z}_{slot_index}"
         self._hold_remaining = 0.0
+        self._arrived_event_fired = False
         return steps
 
     def compute_command(
@@ -841,32 +1046,79 @@ class ForkliftAutonomousPlanner:
     ) -> Tuple[float, float, Optional[float]]:
         """Return `(requested_linear_mps, requested_steer_rad, requested_lift_abs_m)`."""
         if not self.queue:
-            self.active_mission_name = "IDLE"
-            return (0.0, 0.0, None)
+            if self.pending_missions:
+                next_cmd = self.pending_missions.pop(0)
+                self._start_mission_dict(next_cmd)
+            else:
+                self.active_mission_name = "IDLE"
+                return (0.0, 0.0, None)
 
         step = self.queue[0]
-        dx = float(step.target_xy[0]) - float(forklift_xy[0])
-        dy = float(step.target_xy[1]) - float(forklift_xy[1])
-        dist = math.hypot(dx, dy)
+        # Track the minimum-phase front-axle / mast point (+0.50m ahead of rear origin) in forward drive
+        # so rear-wheel-swivel tail swing never creates a ~0.66m non-minimum-phase orbit around waypoints!
+        if step.reverse:
+            ctrl_x, ctrl_y = float(forklift_xy[0]), float(forklift_xy[1])
+        else:
+            ctrl_x = float(forklift_xy[0]) + 0.50 * math.cos(fork_heading_rad)
+            ctrl_y = float(forklift_xy[1]) + 0.50 * math.sin(fork_heading_rad)
+
+        dx_center = float(step.target_xy[0]) - float(forklift_xy[0])
+        dy_center = float(step.target_xy[1]) - float(forklift_xy[1])
+        dist_center = math.hypot(dx_center, dy_center)
+
+        dx = float(step.target_xy[0]) - ctrl_x
+        dy = float(step.target_xy[1]) - ctrl_y
+        dist = min(dist_center, math.hypot(dx, dy))
 
         if dist <= step.arrival_tol_m:
+            if not self._arrived_event_fired:
+                self._arrived_event_fired = True
+                if step.on_arrive_event:
+                    self.emitted_events.append({
+                        "event": step.on_arrive_event,
+                        "mission": self.active_mission_name,
+                        "xy": step.target_xy,
+                        **step.event_meta,
+                    })
             if self._hold_remaining <= 0.0:
                 self._hold_remaining = max(0.05, step.hold_sec)
             self._hold_remaining -= max(0.0, float(dt))
             if self._hold_remaining <= 0.0:
                 self.queue.pop(0)
+                self._arrived_event_fired = False
+                self._kturn_aligning = False
                 if not self.queue:
-                    self.active_mission_name = "IDLE"
+                    self.completed_missions.append(self.active_mission_name)
+                    if self.pending_missions:
+                        self._start_mission_dict(self.pending_missions.pop(0))
+                    else:
+                        self.active_mission_name = "IDLE"
             return (0.0, 0.0, step.fork_height_m)
 
         desired_travel_yaw = math.atan2(dy, dx)
         ref_heading = _wrap_pi(fork_heading_rad + math.pi) if step.reverse else fork_heading_rad
         yaw_err = _wrap_pi(desired_travel_yaw - ref_heading)
-        steer = max(-max_steer_rad, min(max_steer_rad, 1.45 * yaw_err * (-1.0 if step.reverse else 1.0)))
 
-        # Slow down cleanly on sharp turns or final approach
-        turn_scale = max(0.25, 1.0 - abs(yaw_err) / 1.4)
-        approach_scale = min(1.0, max(0.25, dist / 1.2))
-        spd = (reverse_speed_mps if step.reverse else cruise_speed_mps) * turn_scale * approach_scale
-        signed_spd = -spd if step.reverse else spd
+        # Anti-orbit 2-point K-turn alignment: if a waypoint slips inside the minimum turning radius
+        # (dist < 1.80m and |yaw_err| > 68 deg), briefly back/pull out while counter-steering until aligned!
+        if not self._kturn_aligning and dist < 1.80 and abs(yaw_err) > 1.18:
+            self._kturn_aligning = True
+        elif self._kturn_aligning and (abs(yaw_err) <= 0.30 or dist >= 2.35):
+            self._kturn_aligning = False
+
+        eff_reverse = (not step.reverse) if self._kturn_aligning else step.reverse
+        # Hardware-probed `ForkliftB/forklift_b.usd` kingpin (`back_wheel_swivel` axis = -Z):
+        # Forward drive: `+steer` rotates chassis CCW (+Z). Reverse drive: `-steer` rotates chassis CCW (+Z).
+        steer_gain = 1.85 if self._kturn_aligning else 1.45
+        steer = max(-max_steer_rad, min(max_steer_rad, steer_gain * yaw_err * (-1.0 if eff_reverse else 1.0)))
+
+        if self._kturn_aligning:
+            k_spd = (reverse_speed_mps if eff_reverse else cruise_speed_mps) * 0.80
+            return (-k_spd if eff_reverse else k_spd, steer, step.fork_height_m)
+
+        # Crisp AGV cornering speed without crawling
+        turn_scale = max(0.48, 1.0 - 0.52 * abs(yaw_err) / math.pi)
+        approach_scale = min(1.0, max(0.42, dist / 0.90))
+        spd = (reverse_speed_mps if eff_reverse else cruise_speed_mps) * turn_scale * approach_scale
+        signed_spd = -spd if eff_reverse else spd
         return (signed_spd, steer, step.fork_height_m)

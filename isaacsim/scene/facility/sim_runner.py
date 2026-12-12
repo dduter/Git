@@ -58,7 +58,10 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--demo-arms", action="store_true", help="Run live ARM #1 palletize & ARM #2 -> ARM #3 overpack+lid cycles")
     ap.add_argument("--no-forklift", action="store_true", help="Skip spawning live articulated ForkliftB (use static mockup)")
     ap.add_argument("--no-forklift-pallets", action="store_true", help="Keep static dock pallets instead of 4-way dynamic pallets")
-    ap.add_argument("--demo-forklift", action="store_true", help="Dispatch autonomous Forklift B corridor->bay transport demo")
+    ap.add_argument("--demo-forklift", action="store_true", help="Dispatch autonomous Forklift B pallet exchange & refill missions")
+    ap.add_argument("--demo-patrol", action="store_true", help="Enable built-in Nova Carter autonomous patrol loop")
+    ap.add_argument("--no-patrol", action="store_true", help="Disable built-in Nova Carter standalone patrol driver")
+    ap.add_argument("--no-radiation-field", action="store_true", help="Disable live 3D dynamic radiation scalar PointInstancer overlay")
     ap.add_argument("--no-storage-mockups", action="store_true", help="Skip East Storage 16-slot PointInstancer mockups")
     ap.add_argument("--no-decor", action="store_true", help="Skip non-essential bollards/HEPA decorative prims")
     ap.add_argument("--no-teammate-robots", action="store_true", help="Skip FANUC/ForkliftB visual placeholders")
@@ -187,7 +190,12 @@ def main() -> int:
         build_facility_scene,
     )
     from facility.layout_spec import load_facility_config
-    from facility.mockup_pallet_factory import spawn_200l_drum
+    from facility.mockup_pallet_factory import spawn_200l_drum, spawn_mockup_2x2_pallet
+    from facility.radiation_overlay import (
+        FacilityRadiationFieldOverlay,
+        collect_facility_radiation_sources,
+        evaluate_dose_msvh_at_xy,
+    )
     from fanuc_m900ib700e.facility_arm_controller import (
         FacilityDualArmRig,
         spawn_overpack_on_1x1_pallet_unit,
@@ -200,6 +208,7 @@ def main() -> int:
         configure_on_demand_snapshot_camera,
         prune_unused_carter_sensors,
     )
+    from nova_carter.standalone_patrol_driver import StandalonePatrolRig
 
     cfg = load_facility_config()
     world = World(stage_units_in_meters=1.0)
@@ -300,6 +309,7 @@ def main() -> int:
                 stage,
                 cfg,
                 spawn_dynamic_facility_pallets=not args.no_forklift_pallets,
+                load_a_initial_drums=0 if use_conveyor_arm_handoff else 3,
                 log_dir=ISAACSIM_ROOT.parent / "logs",
             )
         except Exception as exc:
@@ -309,6 +319,10 @@ def main() -> int:
     # Spawn Nova Carter at HOME_SAFE (33.60, 13.20, yaw=180 deg) with single 2D LiDAR + pruned unused sensors
     carter_cam_path: Optional[str] = None
     carter_prim_path = "/World/Robots/NovaCarter"
+    patrol_rig: Optional[StandalonePatrolRig] = None
+    use_standalone_patrol = bool(
+        enable_carter and (args.demo_patrol or ((not use_ros2) and (not args.no_patrol)))
+    )
     if enable_carter:
         if assets_root:
             carter_usd = f"{assets_root}/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd"
@@ -325,9 +339,27 @@ def main() -> int:
             if use_ros2:
                 configure_carter_ros2_namespace(stage, carter_prim, "/nova_carter")
             carter_cam_path = configure_on_demand_snapshot_camera(stage, carter_prim)
-            print(f"[sim_runner] Spawned Nova Carter at HOME_SAFE {p_spawn} | On-Demand cam: {carter_cam_path}")
+            if use_standalone_patrol:
+                try:
+                    patrol_rig = StandalonePatrolRig(world, stage, cfg, carter_prim_path=carter_prim)
+                except Exception as exc:
+                    print(f"[sim_runner] WARNING: StandalonePatrolRig init skipped ({exc})")
+                    patrol_rig = None
+            print(
+                f"[sim_runner] Spawned Nova Carter at HOME_SAFE {p_spawn} | "
+                f"standalone_patrol={patrol_rig is not None} | On-Demand cam: {carter_cam_path}"
+            )
         else:
             print("[sim_runner] WARNING: Omniverse assets_root unavailable; continuing without Nova Carter USD")
+
+    rad_overlay: Optional[FacilityRadiationFieldOverlay] = None
+    if not args.no_radiation_field:
+        try:
+            rad_overlay = FacilityRadiationFieldOverlay(stage)
+            print("[sim_runner] Live 3D Dynamic Radiation Field PointInstancer active (4.0 Hz, shielded overpack attenuation enabled)")
+        except Exception as exc:
+            print(f"[sim_runner] WARNING: Radiation overlay skipped ({exc})")
+            rad_overlay = None
 
     door_ctrl = AutoDoorController(cfg, decon_time_scale=args.decon_time_scale)
     conv_router = FacilityConveyorRouter(
@@ -552,30 +584,49 @@ def main() -> int:
         if args.demo_arms and not use_conveyor_arm_handoff:
             dual_arms.start_demo_cycles()
     if args.demo_arms and use_conveyor_arm_handoff:
-        # Inject 2 deterministic starter drums onto the signal-driven conveyor (1 Damaged Bypass + 1 Clean ILW)
-        # so the conveyor -> scanner -> diverter -> ARM #1 & ARM #2 -> ARM #3 Bayonet pipeline runs immediately!
-        for starter in (
-            DrumSpecInput(
-                drum_id="DRUM_SIGNAL_BYPASS_01",
-                legal_grade="A",
-                dose_msvh=3.10,
-                surface_bq_cm2=0.8,
-                damaged=True,
-                mass_kg=260.0,
-                dent_seed=11,
-                serial="2026000901",
+        # Inject starter drums onto the signal-driven conveyor (1 Damaged High-Dose Bypass + 2 Clean ILW spaced safely)
+        # so the conveyor smooth ramp -> scanner -> diverter -> ARM #1 far-to-near Load A + ARM #2 -> ARM #3 V-Band Lever-Lock runs right away!
+        for starter, x_offset in (
+            (
+                DrumSpecInput(
+                    drum_id="DRUM_SIGNAL_BYPASS_01",
+                    legal_grade="A",
+                    dose_msvh=3.20,
+                    surface_bq_cm2=0.8,
+                    damaged=True,
+                    mass_kg=260.0,
+                    dent_seed=11,
+                    serial="2026000901",
+                ),
+                0.0,
             ),
-            DrumSpecInput(
-                drum_id="DRUM_SIGNAL_CLEAN_02",
-                legal_grade="A",
-                dose_msvh=0.45,
-                surface_bq_cm2=0.3,
-                damaged=False,
-                mass_kg=240.0,
-                serial="2026000902",
+            (
+                DrumSpecInput(
+                    drum_id="DRUM_SIGNAL_CLEAN_02",
+                    legal_grade="A",
+                    dose_msvh=0.95,
+                    surface_bq_cm2=0.3,
+                    damaged=False,
+                    mass_kg=240.0,
+                    serial="2026000902",
+                ),
+                -1.35,
+            ),
+            (
+                DrumSpecInput(
+                    drum_id="DRUM_SIGNAL_CLEAN_03",
+                    legal_grade="A",
+                    dose_msvh=0.88,
+                    surface_bq_cm2=0.2,
+                    damaged=False,
+                    mass_kg=235.0,
+                    serial="2026000903",
+                ),
+                -2.70,
             ),
         ):
             ad_st = conv_router.inject_drum(starter)
+            ad_st.xy = (ad_st.xy[0] + x_offset, ad_st.xy[1])
             drum_ops[starter.drum_id] = _spawn_conveyor_drum(
                 starter.drum_id,
                 (ad_st.xy[0], ad_st.xy[1], ad_st.z),
@@ -589,8 +640,7 @@ def main() -> int:
             conv_router.newly_spawned_drums = [
                 nd for nd in conv_router.newly_spawned_drums if nd.spec.drum_id != starter.drum_id
             ]
-        # Give starter drums a clear 2.0s lead before random intake adds further drums
-        conv_router._random_intake_timer = max(conv_router._random_intake_timer, 8.0)
+        conv_router._random_intake_timer = max(conv_router._random_intake_timer, 6.0)
     if arm3_rig is not None:
         arm3_rig.initialize_after_reset()
         if args.demo_arms and only_mode == "arm3":
@@ -598,7 +648,12 @@ def main() -> int:
     if forklift_rig is not None:
         forklift_rig.initialize_after_reset()
         if args.demo_forklift:
-            forklift_rig.auto_planner.plan_corridor_to_bay_mission("B", 0)
+            # Start with a real communication command to exchange the full 4-drum Load B pallet & refill an empty pallet!
+            forklift_rig.handle_mission_json(
+                json.dumps({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_B", "target_zone": "B", "target_slot": 0})
+            )
+    if patrol_rig is not None:
+        patrol_rig.initialize_after_reset()
     for _ in range(15):
         world.step(render=True)
 
@@ -723,22 +778,148 @@ def main() -> int:
     active_arm1_t_op = None
     active_arm1_dz: Optional[float] = None
     active_arm1_place_xyz: Optional[tuple[float, float, float]] = None
+    active_arm1_grade: str = "A"
+    active_arm1_slot_idx: int = 0
+    active_arm1_dose_msvh: float = 0.5
 
     active_arm2_drum_id: Optional[str] = None
     active_arm2_t_op = None
     active_arm2_dz: Optional[float] = None
     active_arm2_place_xyz: Optional[tuple[float, float, float]] = None
+    active_arm2_dose_msvh: float = 3.0
+    hotcell_drum_present: bool = not use_conveyor_arm_handoff
+    hotcell_drum_dose_msvh: float = 3.20
+    hotcell_lid_currently_sealed: bool = False
     prev_arm1_completed: int = 0
     prev_arm2_completed: int = 0
-    # Sync open pallet slots with ForkliftRig's pre-loaded dynamic pallets (Load A has 3 drums -> slot 3 open; Load B has 4 drums -> full)
+    last_patrol_status: Optional[Dict] = None
+    bay_slot_cursor: Dict[str, int] = {"A": 0, "B": 0, "Q1": 0}
+    refill_pallet_seq: int = 0
+
+    def _far_to_near_slots(grade: str) -> list[int]:
+        if dual_arms is not None:
+            return dual_arms.planner.ordered_pallet_slots_far_to_near(grade)
+        return [0, 1, 2, 3]
+
+    def _ensure_kinematic_t_op(prim_path: str):
+        from pxr import UsdPhysics
+
+        p = stage.GetPrimAtPath(prim_path)
+        if not p or not p.IsValid():
+            return None
+        for sub in Usd.PrimRange(p):
+            if sub.HasAPI(UsdPhysics.RigidBodyAPI):
+                UsdPhysics.RigidBodyAPI(sub).CreateKinematicEnabledAttr(True)
+            if sub.HasAPI(UsdPhysics.CollisionAPI):
+                UsdPhysics.CollisionAPI(sub).CreateCollisionEnabledAttr(False)
+        xf = UsdGeom.Xformable(p)
+        ops = xf.GetOrderedXformOps()
+        t_op = next((op for op in ops if op.GetOpType() == UsdGeom.XformOp.TypeTranslate), None)
+        if t_op is None:
+            t_op = xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble)
+        return t_op
+
+    def _move_bundle(bundle: Optional[Dict], cx: float, cy: float, base_z: float) -> None:
+        if bundle is None:
+            return
+        bundle["xy_z"] = (float(cx), float(cy), float(base_z))
+        pt_op = bundle.get("pallet_t_op")
+        if pt_op is None and bundle.get("pallet_path"):
+            pt_op = _ensure_kinematic_t_op(bundle["pallet_path"])
+            bundle["pallet_t_op"] = pt_op
+        if pt_op is not None:
+            pt_op.Set(Gf.Vec3d(float(cx), float(cy), float(base_z)))
+        for item in bundle.get("items", []):
+            it_op = item.get("t_op")
+            if it_op is None and item.get("path"):
+                it_op = _ensure_kinematic_t_op(item["path"])
+                item["t_op"] = it_op
+            if it_op is not None:
+                it_op.Set(Gf.Vec3d(float(cx) + item["dx"], float(cy) + item["dy"], float(base_z) + item["dz"]))
+
+    la_xy = tuple(map(float, cfg["pallet_zones"]["load_a"]["center_xy"]))
+    lb_xy = tuple(map(float, cfg["pallet_zones"]["load_b"]["center_xy"]))
+    ed_xy = tuple(map(float, cfg["pallet_lanes"]["south_overpack_lane"]["exit_dock_xy"]))
+    half_p = 0.625 / 2.0
+    all_4_off = ((-half_p, -half_p), (half_p, -half_p), (-half_p, half_p), (half_p, half_p))
+
+    dock_bundles: Dict[str, Optional[Dict]] = {"A": None, "B": None}
+    buffer_bundles: Dict[str, Optional[Dict]] = {"A": None, "B": None}
+    forklift_carried_bundle: Optional[Dict] = None
+    exit_dock_bundle: Optional[Dict] = None
+
     if forklift_rig is not None and (not args.no_forklift_pallets):
-        arm1_open_slots: Dict[str, list[int]] = {"A": [3], "B": []}
-        for pre_id in ("PRELOAD_A0", "PRELOAD_A1", "PRELOAD_A2"):
-            conv_router.pallet_load_a.add_drum(pre_id)
+        if use_conveyor_arm_handoff:
+            # Load A starts EMPTY (0/4) -> ARM #1 fills strictly FARTHEST -> NEAREST! Load B starts 4/4 FULL for immediate Forklift exchange!
+            arm1_open_slots: Dict[str, list[int]] = {"A": _far_to_near_slots("A"), "B": []}
+            dock_bundles["A"] = {
+                "pallet_path": "/World/Robots/ForkliftPallets/LoadA_GradeA_2x2",
+                "pallet_t_op": None,
+                "xy_z": (la_xy[0], la_xy[1], 0.0),
+                "items": [],
+            }
+        else:
+            arm1_open_slots = {"A": [3], "B": []}
+            for pre_id in ("PRELOAD_A0", "PRELOAD_A1", "PRELOAD_A2"):
+                conv_router.pallet_load_a.add_drum(pre_id)
+            dock_bundles["A"] = {
+                "pallet_path": "/World/Robots/ForkliftPallets/LoadA_GradeA_2x2",
+                "pallet_t_op": None,
+                "xy_z": (la_xy[0], la_xy[1], 0.0),
+                "items": [
+                    {
+                        "path": f"/World/Robots/ForkliftPallets/LoadA_GradeA_2x2_Drum_{i}",
+                        "t_op": None,
+                        "dx": all_4_off[i][0],
+                        "dy": all_4_off[i][1],
+                        "dz": 0.312,
+                        "dose": 0.75,
+                    }
+                    for i in range(3)
+                ],
+            }
         for pre_id in ("PRELOAD_B0", "PRELOAD_B1", "PRELOAD_B2", "PRELOAD_B3"):
             conv_router.pallet_load_b.add_drum(pre_id)
+        dock_bundles["B"] = {
+            "pallet_path": "/World/Robots/ForkliftPallets/LoadB_GradeB_2x2",
+            "pallet_t_op": None,
+            "xy_z": (lb_xy[0], lb_xy[1], 0.0),
+            "items": [
+                {
+                    "path": f"/World/Robots/ForkliftPallets/LoadB_GradeB_2x2_Drum_{i}",
+                    "t_op": None,
+                    "dx": all_4_off[i][0],
+                    "dy": all_4_off[i][1],
+                    "dz": 0.312,
+                    "dose": 0.22,
+                }
+                for i in range(4)
+            ],
+        }
+        exit_dock_bundle = {
+            "pallet_path": "/World/Robots/ForkliftPallets/ExitDock_Overpack320L",
+            "pallet_t_op": None,
+            "xy_z": (ed_xy[0], ed_xy[1], 0.25),
+            "items": [
+                {
+                    "path": "/World/Robots/ForkliftPallets/ExitDock_Overpack320L_Drum_0",
+                    "t_op": None,
+                    "dx": 0.0,
+                    "dy": 0.0,
+                    "dz": 0.312,
+                    "dose": 0.35,
+                }
+            ],
+        }
+        if use_conveyor_arm_handoff or args.demo_forklift:
+            # Pre-stabilize dock & exit pallets as kinematic so Forklift B picks them up cleanly without tipping drums!
+            for b_init in (dock_bundles["A"], dock_bundles["B"], exit_dock_bundle):
+                if b_init is not None:
+                    _ensure_kinematic_t_op(b_init["pallet_path"])
+                    for it_init in b_init.get("items", []):
+                        _ensure_kinematic_t_op(it_init["path"])
     else:
-        arm1_open_slots = {"A": [0, 1, 2, 3], "B": [0, 1, 2, 3]}
+        arm1_open_slots = {"A": _far_to_near_slots("A"), "B": _far_to_near_slots("B")}
 
     try:
         while sim_app.is_running():
@@ -756,6 +937,87 @@ def main() -> int:
                     patrol_carter_xy=_query_carter_xy(),
                     frame_idx=frame_count,
                 )
+                fk_xy, fk_heading = forklift_rig.get_world_xy_and_heading()
+                fk_h = float(last_forklift_status.get("fork_height_m", 0.12)) if last_forklift_status else 0.12
+                if forklift_carried_bundle is not None:
+                    import math as _m
+
+                    carry_x = fk_xy[0] + 1.44 * _m.cos(fk_heading)
+                    carry_y = fk_xy[1] + 1.44 * _m.sin(fk_heading)
+                    _move_bundle(forklift_carried_bundle, carry_x, carry_y, max(0.08, fk_h))
+
+                for fk_ev in forklift_rig.auto_planner.pop_events():
+                    ev_name = fk_ev["event"]
+                    ev_g = str(fk_ev.get("grade", "A")).upper()
+                    if ev_name == "PICK_DOCK_PALLET":
+                        if dock_bundles.get(ev_g) is not None:
+                            forklift_carried_bundle = dock_bundles[ev_g]
+                            dock_bundles[ev_g] = None
+                        conv_router.pallet_seating_sensors[ev_g] = False
+                        print(f"[sim_runner][ForkliftB] Picked full 4-drum pallet from Load {ev_g} -> reversing to Buffer {ev_g}", flush=True)
+                    elif ev_name == "DROP_AT_BUFFER":
+                        bxy = fk_ev.get("buffer_xy", cfg["pallet_zones"]["buffer_b" if ev_g == "B" else "buffer_a"]["center_xy"])
+                        _move_bundle(forklift_carried_bundle, float(bxy[0]), float(bxy[1]), 0.0)
+                        buffer_bundles[ev_g] = forklift_carried_bundle
+                        forklift_carried_bundle = None
+                        _maybe_capture_milestone("forklift_buffer", hall_cam, "08a_forklift_buffer_drop.png")
+                        print(f"[sim_runner][ForkliftB] Seated full pallet on Buffer {ev_g} {bxy} -> heading to Empty Pallet Stack", flush=True)
+                    elif ev_name == "PICK_EMPTY_STACK":
+                        if conv_router.empty_stack_remaining > 0:
+                            conv_router.empty_stack_remaining -= 1
+                        refill_pallet_seq += 1
+                        new_p_path = f"/World/Facility/RefillPallets/EmptyPallet_{ev_g}_{refill_pallet_seq:03d}"
+                        st_xy = cfg["pallet_zones"]["empty_pallet_stack"]["center_xy"]
+                        spawn_mockup_2x2_pallet(
+                            stage, new_p_path, (float(st_xy[0]), float(st_xy[1]), 0.16), grade_label=ev_g, num_drums=0, collide=False
+                        )
+                        forklift_carried_bundle = {
+                            "pallet_path": new_p_path,
+                            "pallet_t_op": None,
+                            "xy_z": (float(st_xy[0]), float(st_xy[1]), 0.16),
+                            "items": [],
+                        }
+                        print(
+                            f"[sim_runner][ForkliftB] Picked fresh empty 2x2 pallet from Empty Stack "
+                            f"(remaining={conv_router.empty_stack_remaining})",
+                            flush=True,
+                        )
+                    elif ev_name == "REFILL_DOCK_EMPTY":
+                        dxy = lb_xy if ev_g == "B" else la_xy
+                        _move_bundle(forklift_carried_bundle, dxy[0], dxy[1], 0.0)
+                        dock_bundles[ev_g] = forklift_carried_bundle
+                        forklift_carried_bundle = None
+                        pal_obj = conv_router.pallet_load_b if ev_g == "B" else conv_router.pallet_load_a
+                        pal_obj.drums.clear()
+                        pal_obj.state = "LOADING"
+                        conv_router.pallet_seating_sensors[ev_g] = True
+                        arm1_open_slots[ev_g] = _far_to_near_slots(ev_g)
+                        _maybe_capture_milestone("forklift_refill", hall_cam, "08b_forklift_empty_refilled.png")
+                        print(
+                            f"[sim_runner][ForkliftB] Refilled fresh empty pallet into Load {ev_g} {dxy} -> "
+                            f"ARM #1 unlocked (far-to-near slots {arm1_open_slots[ev_g]})",
+                            flush=True,
+                        )
+                    elif ev_name == "PICK_BUFFER_PALLET":
+                        if buffer_bundles.get(ev_g) is not None:
+                            forklift_carried_bundle = buffer_bundles[ev_g]
+                            buffer_bundles[ev_g] = None
+                        print(f"[sim_runner][ForkliftB] Picked full 4-drum pallet from Buffer {ev_g} -> delivering to Storage Bay", flush=True)
+                    elif ev_name == "DROP_AT_STORAGE":
+                        dxy = fk_ev.get("drop_xy", (25.72, 15.25))
+                        _move_bundle(forklift_carried_bundle, float(dxy[0]), float(dxy[1]), 0.0)
+                        forklift_carried_bundle = None
+                        print(f"[sim_runner][ForkliftB] Delivered full 4-drum pallet to Bay {fk_ev.get('zone')} at {dxy}", flush=True)
+                    elif ev_name == "PICK_EXIT_OVERPACK":
+                        if exit_dock_bundle is not None:
+                            forklift_carried_bundle = exit_dock_bundle
+                            exit_dock_bundle = None
+                        print("[sim_runner][ForkliftB] Picked sealed 320L Overpack at ExitDock -> Quarantine Storage", flush=True)
+                    elif ev_name == "DROP_AT_QUARANTINE":
+                        dxy = fk_ev.get("drop_xy", (24.90, 5.45))
+                        _move_bundle(forklift_carried_bundle, float(dxy[0]), float(dxy[1]), 0.0)
+                        forklift_carried_bundle = None
+                        print(f"[sim_runner][ForkliftB] Stored sealed 320L Overpack in {fk_ev.get('zone')} at {dxy}", flush=True)
 
             if dual_arms is not None and world.is_playing():
                 fk_lock_1 = bool(last_forklift_status and last_forklift_status.get("handoff_interlock_arm1", False))
@@ -786,6 +1048,16 @@ def main() -> int:
                                 active_arm1_t_op.Set(Gf.Vec3d(g1[0], g1[1], g1[2] + active_arm1_dz))
                         elif p1 == "RELEASE_HOOKS" and active_arm1_place_xyz is not None:
                             active_arm1_t_op.Set(Gf.Vec3d(*active_arm1_place_xyz))
+                            if dock_bundles.get(active_arm1_grade) is not None:
+                                p_cx, p_cy, _ = dock_bundles[active_arm1_grade]["xy_z"]
+                                dock_bundles[active_arm1_grade]["items"].append({
+                                    "path": f"/World/Facility/ActiveDrums/{active_arm1_drum_id}",
+                                    "t_op": active_arm1_t_op,
+                                    "dx": float(active_arm1_place_xyz[0]) - float(p_cx),
+                                    "dy": float(active_arm1_place_xyz[1]) - float(p_cy),
+                                    "dz": float(active_arm1_place_xyz[2]),
+                                    "dose": active_arm1_dose_msvh,
+                                })
                             active_arm1_t_op = None
 
                     if active_arm2_drum_id and active_arm2_t_op is not None:
@@ -804,8 +1076,29 @@ def main() -> int:
                     if active_arm1_drum_id and dual_arms.exec_arm1.completed_count > prev_arm1_completed:
                         prev_arm1_completed = dual_arms.exec_arm1.completed_count
                         conv_router.complete_clean_pickup_drum(active_arm1_drum_id)
-                        print(f"[sim_runner] ARM #1 completed palletizing conveyor drum {active_arm1_drum_id}", flush=True)
-                        _maybe_capture_milestone("arm1_done", hall_cam, "06b_arm1_loadA_full_4of4.png")
+                        print(
+                            f"[sim_runner] ARM #1 completed palletizing conveyor drum {active_arm1_drum_id} "
+                            f"(Load {active_arm1_grade} slot {active_arm1_slot_idx}, remaining slots={arm1_open_slots[active_arm1_grade]})",
+                            flush=True,
+                        )
+                        _maybe_capture_milestone("arm1_first_far_slot", hall_cam, "06b_arm1_far_slot_first.png")
+                        pal_done = conv_router.pallet_load_b if active_arm1_grade == "B" else conv_router.pallet_load_a
+                        if pal_done.is_full and not arm1_open_slots[active_arm1_grade] and forklift_rig is not None:
+                            conv_router.forklift_dispatch_events.clear()
+                            b_slot = bay_slot_cursor[active_arm1_grade] % 4
+                            bay_slot_cursor[active_arm1_grade] += 1
+                            cmd_res = forklift_rig.handle_mission_json(
+                                json.dumps({
+                                    "action": "EXCHANGE_CLEAN_PALLET",
+                                    "dock": f"LOAD_{active_arm1_grade}",
+                                    "target_zone": active_arm1_grade,
+                                    "target_slot": b_slot,
+                                })
+                            )
+                            print(
+                                f"[sim_runner] Load {active_arm1_grade} 4/4 FULL -> sent communication cmd to Forklift B: {cmd_res}",
+                                flush=True,
+                            )
                         active_arm1_drum_id = None
                         active_arm1_t_op = None
                         active_arm1_dz = None
@@ -813,6 +1106,9 @@ def main() -> int:
                     if active_arm2_drum_id and dual_arms.exec_arm2.completed_count > prev_arm2_completed:
                         prev_arm2_completed = dual_arms.exec_arm2.completed_count
                         conv_router.complete_hotcell_bypass_drum(active_arm2_drum_id)
+                        hotcell_drum_present = True
+                        hotcell_drum_dose_msvh = active_arm2_dose_msvh
+                        hotcell_lid_currently_sealed = False
                         # Drum is now encapsulated inside the 320L Overpack (hide inner prim once overpack exits)
                         d2_prim = stage.GetPrimAtPath(f"/World/Facility/ActiveDrums/{active_arm2_drum_id}")
                         if d2_prim and d2_prim.IsValid():
@@ -823,20 +1119,24 @@ def main() -> int:
                         active_arm2_dz = None
                         active_arm2_place_xyz = None
 
-                    if dual_arms.enable_arm1 and not dual_arms.exec_arm1.is_busy and active_arm1_drum_id is None:
+                    if dual_arms.enable_arm1 and not dual_arms.exec_arm1.is_busy and active_arm1_drum_id is None and pal_seated:
                         peek_clean = conv_router.get_ready_clean_drum()
                         if peek_clean is not None:
                             g_lbl = "B" if str(peek_clean.spec.legal_grade).upper() == "B" else "A"
                             pal_cur = conv_router.pallet_load_a if g_lbl == "A" else conv_router.pallet_load_b
-                            if not arm1_open_slots[g_lbl] and len(pal_cur.drum_ids) == 0:
-                                arm1_open_slots[g_lbl] = [0, 1, 2, 3]
-                            if arm1_open_slots[g_lbl]:
+                            if not arm1_open_slots[g_lbl] and len(pal_cur.drums) == 0:
+                                arm1_open_slots[g_lbl] = _far_to_near_slots(g_lbl)
+                            if arm1_open_slots[g_lbl] and conv_router.pallet_seating_sensors.get(g_lbl, True):
                                 ready_clean = conv_router.claim_clean_pickup_drum()
                                 slot_idx = arm1_open_slots[g_lbl].pop(0)
                                 active_arm1_t_op = drum_ops.pop(ready_clean.spec.drum_id, None)
                                 active_arm1_dz = None
+                                active_arm1_grade = g_lbl
+                                active_arm1_slot_idx = slot_idx
+                                active_arm1_dose_msvh = float(ready_clean.spec.dose_msvh)
                                 sxy = dual_arms.planner.pallet_slot_world_xy(g_lbl, slot_idx)
-                                active_arm1_place_xyz = (float(sxy[0]), float(sxy[1]), 0.165)
+                                deck_z = 0.312 if (forklift_rig is not None and not args.no_forklift_pallets) else 0.165
+                                active_arm1_place_xyz = (float(sxy[0]), float(sxy[1]), deck_z)
                                 dual_arms.exec_arm1.start_plan(
                                     dual_arms.planner.plan_arm1_palletize(
                                         grade=g_lbl,
@@ -847,7 +1147,7 @@ def main() -> int:
                                 active_arm1_drum_id = ready_clean.spec.drum_id
                                 print(
                                     f"[sim_runner] Conveyor arrival signal -> ARM #1 dispatched for {active_arm1_drum_id} "
-                                    f"(Load {g_lbl} slot {slot_idx})",
+                                    f"(Load {g_lbl} FAR-TO-NEAR slot {slot_idx})",
                                     flush=True,
                                 )
 
@@ -864,6 +1164,7 @@ def main() -> int:
                         if ready_hc is not None:
                             active_arm2_t_op = drum_ops.pop(ready_hc.spec.drum_id, None)
                             active_arm2_dz = None
+                            active_arm2_dose_msvh = float(ready_hc.spec.dose_msvh)
                             ox, oy = dual_arms.planner.overpack_load_xy
                             active_arm2_place_xyz = (float(ox), float(oy), 0.43)
                             dual_arms.exec_arm2.start_plan(
@@ -882,16 +1183,22 @@ def main() -> int:
                     if (
                         forklift_rig is not None
                         and conv_router.forklift_dispatch_events
-                        and not forklift_rig.auto_planner.is_busy
                         and not dual_arms.exec_arm1.is_busy
                     ):
                         fk_ev = conv_router.forklift_dispatch_events.pop(0)
                         fk_grade = str(fk_ev["grade"]).upper()
-                        fk_slot = forklift_bay_slot_cursor.get(fk_grade, 0) % 4
-                        forklift_bay_slot_cursor[fk_grade] = fk_slot + 1
-                        forklift_rig.auto_planner.plan_corridor_to_bay_mission(fk_grade, fk_slot)
+                        fk_slot = bay_slot_cursor.get(fk_grade, 0) % 4
+                        bay_slot_cursor[fk_grade] = fk_slot + 1
+                        cmd_res = forklift_rig.handle_mission_json(
+                            json.dumps({
+                                "action": "EXCHANGE_CLEAN_PALLET",
+                                "dock": f"LOAD_{fk_grade}",
+                                "target_zone": fk_grade,
+                                "target_slot": fk_slot,
+                            })
+                        )
                         print(
-                            f"[sim_runner] Pallet 4/4 full signal -> Forklift B auto-dispatched to Bay {fk_grade} slot {fk_slot}",
+                            f"[sim_runner] Pallet 4/4 full signal -> Forklift B communication dispatch: {cmd_res}",
                             flush=True,
                         )
 
@@ -915,26 +1222,86 @@ def main() -> int:
                     arm2_busy=arm2_busy_now,
                     overpack_prim_path=op_path,
                 )
+                if arm3_rig.executor.overpack_lid_sealed:
+                    hotcell_lid_currently_sealed = True
                 if milestone_dir is not None and last_arm3_status:
                     p3 = str(last_arm3_status.get("phase", ""))
-                    if p3 == "ENGAGE_LID_PICKUP_PAD":
-                        _maybe_capture_milestone("arm3_pick", hotcell_cam, "01_arm3_pick_lid.png")
+                    if p3 == "ENGAGE_LID_PICKUP_PAD" and arm3_rig.executor.seg_elapsed > 0.35:
+                        _maybe_capture_milestone("arm3_pick", hotcell_cam, "01_arm3_3jaw_clamp_lid.png")
                     elif p3 == "SWING_LID_TO_OVERPACK" and arm3_rig.executor.seg_elapsed > 1.2:
-                        _maybe_capture_milestone("arm3_carry", hotcell_cam, "02_arm3_carry_lid.png")
-                    elif p3 == "FASTEN_BAYONET_TWIST_LOCK" and arm3_rig.executor.seg_elapsed > 0.65:
-                        _maybe_capture_milestone("arm3_bayonet_twist", hotcell_cam, "03_arm3_bayonet_twist_25deg.png")
-                    elif p3 == "FASTEN_BOLT1_TORQUE" and arm3_rig.executor.seg_elapsed > 0.45:
-                        _maybe_capture_milestone("arm3_bolt1", hotcell_cam, "04a_arm3_lock_bolt1_se.png")
-                    elif p3 == "FASTEN_BOLT2_TORQUE" and arm3_rig.executor.seg_elapsed > 0.45:
-                        _maybe_capture_milestone("arm3_bolt2", hotcell_cam, "04b_arm3_lock_bolt2_nw.png")
-                    elif p3 in ("FASTEN_D_COLLET_VERIFY", "FASTEN_D_COLLET_LOCK"):
-                        _maybe_capture_milestone("arm3_crimp", hotcell_cam, "03_arm3_collet_crimp_180bar.png")
+                        _maybe_capture_milestone("arm3_carry", hotcell_cam, "02_arm3_3jaw_carry_lid.png")
+                    elif p3 == "FASTEN_LEVER_HOLD_DOWN_PRESS" and arm3_rig.executor.seg_elapsed > 0.30:
+                        _maybe_capture_milestone("arm3_press", hotcell_cam, "03a_arm3_platen_hold_down_lever_open.png")
+                    elif p3 == "FASTEN_LEVER_OVER_CENTER_CLOSE" and arm3_rig.executor.seg_elapsed > 0.70:
+                        _maybe_capture_milestone("arm3_lever_sweep", hotcell_cam, "03b_arm3_cam_arm_folding_toggle_lever.png")
                     elif p3 == "RETRACT_ABOVE_SEALED_OVERPACK" and arm3_rig.executor.seg_elapsed > 0.4:
-                        _maybe_capture_milestone("arm3_retract", hotcell_cam, "04_arm3_sealed_retract.png")
+                        _maybe_capture_milestone("arm3_retract", hotcell_cam, "04_arm3_jaws_open_lever_locked.png")
                 if arm3_finished_clear and dual_arms is not None:
                     dual_arms.notify_arm3_lid_sealed_and_clear(door_ctrl=door_ctrl)
+                    hotcell_drum_present = False
+                    if forklift_rig is not None and args.demo_forklift:
+                        q_slot = bay_slot_cursor["Q1"] % 4
+                        bay_slot_cursor["Q1"] += 1
+                        q_res = forklift_rig.handle_mission_json(
+                            json.dumps({
+                                "action": "DELIVER_SEALED_OVERPACK",
+                                "source_dock": "EXIT_DOCK",
+                                "target_zone": "Q1",
+                                "target_slot": q_slot,
+                            })
+                        )
+                        print(f"[sim_runner] Sealed 320L Overpack ready -> sent communication cmd to Forklift B: {q_res}", flush=True)
                 if arm3_finished_clear:
-                    _maybe_capture_milestone("arm3_done", hotcell_cam, "05_arm3_cycle_complete.png")
+                    _maybe_capture_milestone("arm3_done", hotcell_cam, "05_arm3_lever_lock_complete.png")
+
+            # Live 3D Dynamic Radiation Field (4 Hz PointInstancer + 86% Shielded Overpack Attenuation) & Nova Carter Patrol!
+            conv_rad = [
+                (ad.xy[0], ad.xy[1], ad.z, ad.spec.dose_msvh)
+                for ad in conv_router.active_drums.values()
+                if ad.state not in ("DELIVERED", "CLAIMED_BY_ARM1", "CLAIMED_BY_ARM2")
+            ]
+            carried_rad = []
+            if active_arm1_drum_id:
+                g1_now = _query_gripper_xyz("arm_1")
+                if g1_now is not None:
+                    carried_rad.append((g1_now[0], g1_now[1], max(0.3, g1_now[2] - 0.9), active_arm1_dose_msvh))
+            if active_arm2_drum_id:
+                g2_now = _query_gripper_xyz("arm_2")
+                if g2_now is not None:
+                    carried_rad.append((g2_now[0], g2_now[1], max(0.3, g2_now[2] - 0.9), active_arm2_dose_msvh))
+            seated_rad = []
+            for b_dict in (dock_bundles.get("A"), dock_bundles.get("B"), buffer_bundles.get("A"), buffer_bundles.get("B"), forklift_carried_bundle):
+                if b_dict is not None:
+                    bx_c, by_c, bz_c = b_dict["xy_z"]
+                    for it in b_dict.get("items", []):
+                        seated_rad.append((bx_c + it["dx"], by_c + it["dy"], bz_c + it["dz"], float(it.get("dose", 0.4))))
+
+            hc_op_xy = cfg["enclosures"]["overpack_hot_cell"]["overpack_load_xy"]
+            rad_centers, rad_strengths = collect_facility_radiation_sources(
+                cfg,
+                conveyor_drums=conv_rad,
+                carried_drums=carried_rad,
+                seated_clean_drums=seated_rad,
+                hotcell_overpack_xyz=(float(hc_op_xy[0]), float(hc_op_xy[1]), 0.40),
+                hotcell_has_drum=hotcell_drum_present,
+                hotcell_drum_dose_msvh=hotcell_drum_dose_msvh,
+                hotcell_lid_sealed=hotcell_lid_currently_sealed,
+            )
+            if rad_overlay is not None and world.is_playing():
+                rad_overlay.step(dt_step, rad_centers, rad_strengths)
+
+            if patrol_rig is not None and world.is_playing():
+                c_xy = _query_carter_xy() or (33.60, 13.20)
+                c_dose = evaluate_dose_msvh_at_xy(c_xy, rad_centers, rad_strengths)
+                fk_xy_now = tuple(last_forklift_status["position_xy"]) if (last_forklift_status and "position_xy" in last_forklift_status) else None
+                last_patrol_status = patrol_rig.step(
+                    dt_step,
+                    door_ctrl=door_ctrl,
+                    forklift_xy=fk_xy_now,
+                    ambient_dose_msvh=c_dose,
+                )
+                if milestone_dir is not None and patrol_rig.planner.stage_idx >= 2:
+                    _maybe_capture_milestone("patrol_active", top_cam, "09_patrol_and_radiation_top.png")
 
             if milestone_dir is not None:
                 if conv_router.scanner_active_drum_id:
@@ -1064,12 +1431,15 @@ def main() -> int:
     finally:
         elapsed = max(1e-3, time.monotonic() - fps_t0)
         avg_fps = frame_count / elapsed
-        print(f"[sim_runner] Measured steady-state FPS: {avg_fps:.1f} ({frame_count} frames in {elapsed:.1f}s)")
+        print(f"[sim_runner] Measured steady-state FPS: {avg_fps:.1f} ({frame_count} frames in {elapsed:.1f}s)", flush=True)
         print(
             f"[sim_runner] Final cycle summary: "
             f"arm1={last_arm1_status} | arm2={last_arm2_status} | arm3={last_arm3_status} | "
-            f"forklift={last_forklift_status and {'zone': last_forklift_status.get('zone_id'), 'xy': last_forklift_status.get('position_xy')}} | "
-            f"airlock_ok={door_ctrl.check_airlock_invariant()}"
+            f"forklift={last_forklift_status and {'zone': last_forklift_status.get('zone_id'), 'mission': last_forklift_status.get('mission'), 'xy': last_forklift_status.get('position_xy')}} | "
+            f"patrol={last_patrol_status} | "
+            f"rad_points={rad_overlay.active_point_count if rad_overlay is not None else 0} | "
+            f"airlock_ok={door_ctrl.check_airlock_invariant()}",
+            flush=True,
         )
         if ros_node is not None:
             import rclpy

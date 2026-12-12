@@ -616,3 +616,46 @@ def test_autonomous_zero_sensor_forklift_planner_and_no_manual_teleop():
     assert any(abs(s.target_xy[0] - 24.50) < 0.01 and abs(s.target_xy[1] - 3.00) < 0.01 for s in steps_quar)
     planner.cancel()
     assert not planner.is_busy
+
+
+def test_forklift_communication_mission_queue_exchange_refill_and_overpack():
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+
+    r1 = planner.enqueue_mission_dict({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_A", "target_zone": "A", "target_slot": 1})
+    assert r1["ok"] is True and r1["status"] == "STARTED"
+    assert "EXCHANGE_LOAD_A_TO_BAY_A_SLOT_1" in planner.active_mission_name
+
+    # Second command while busy MUST queue cleanly in FIFO
+    r2 = planner.enqueue_mission_dict({"action": "DELIVER_SEALED_OVERPACK", "source_dock": "EXIT_DOCK", "target_zone": "Q2", "target_slot": 2})
+    assert r2["ok"] is True and r2["status"] == "QUEUED" and r2["queued"] == 1
+
+    # Verify exact 3-step event sequence on EXCHANGE_CLEAN_PALLET (Buffer -> Empty Stack Refill FIRST -> Storage Bay)
+    ev_names = [s.on_arrive_event for s in planner.queue if s.on_arrive_event]
+    assert ev_names == [
+        "PICK_DOCK_PALLET",
+        "DROP_AT_BUFFER",
+        "PICK_EMPTY_STACK",
+        "REFILL_DOCK_EMPTY",
+        "PICK_BUFFER_PALLET",
+        "DROP_AT_STORAGE",
+    ]
+
+    # Step through completion of mission 1 -> verify mission 2 starts automatically from FIFO queue!
+    while planner.queue and "EXCHANGE_LOAD_A" in planner.active_mission_name:
+        target = planner.queue[0].target_xy
+        planner.compute_command(0.6, target, 0.0)
+    fired = [e["event"] for e in planner.pop_events()]
+    assert "REFILL_DOCK_EMPTY" in fired and "DROP_AT_STORAGE" in fired
+    assert "DELIVER_OVERPACK_TO_Q2_SLOT_2" in planner.active_mission_name
+
+    # Hardware-verified kingpin polarity (`back_wheel_swivel` axis = -Z in ForkliftB USD):
+    # Target to the LEFT (+Y when facing +X, yaw_err > 0) uses positive swivel in forward drive, negative in reverse.
+    planner.cancel()
+    planner.queue = [planner._refill_empty_substeps("B")[0]]  # (19.85, 16.25)
+    lin_f, steer_f, _ = planner.compute_command(0.1, (18.0, 15.0), 0.0)
+    assert lin_f > 0.0 and steer_f > 0.0
+    planner.queue[0].reverse = True
+    lin_r, steer_r, _ = planner.compute_command(0.1, (18.0, 15.0), math.pi)
+    assert lin_r < 0.0 and steer_r < 0.0
+

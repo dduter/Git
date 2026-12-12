@@ -122,6 +122,7 @@ class ActiveDrum:
     delivered_target: Optional[str] = None  # "LOAD_A" | "LOAD_B" | "SEALED_EXIT_DOCK"
     scanner_verdict_received: bool = False
     zpa_blocked: bool = False
+    current_speed_mps: float = 0.0
 
 
 @dataclass
@@ -159,6 +160,8 @@ class FacilityConveyorRouter:
         self.doors = door_ctrl if door_ctrl is not None else AutoDoorController(self.cfg)
         conv_cfg = self.cfg["conveyors"]
         self.belt_speed_mps = float(conv_cfg["speed_mps"])
+        self.belt_accel_mps2 = float(conv_cfg.get("accel_mps2", 0.36))
+        self.belt_decel_mps2 = float(conv_cfg.get("decel_mps2", 0.40))
         self.belt_z = float(conv_cfg["surface_z_m"])
         self.overpack_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"])
         self.floor_z = float(self.cfg["pallet_zones"]["floor_z_m"])
@@ -710,6 +713,22 @@ class FacilityConveyorRouter:
         self._exiting_overpack_drum = drum
         drum.state = "WAITING_OVERPACK"
 
+    def _ahead_clearance_m(self, drum: ActiveDrum, ux: float, uy: float) -> float:
+        """Return remaining clear distance (m) before the 2D Euclidean disk ZPA guard behind an ahead drum."""
+        guard_r = self.min_drum_spacing_m + 0.01
+        min_gap = 999.0
+        for other in self.active_drums.values():
+            if other is drum or other.state == "DELIVERED":
+                continue
+            rx = other.xy[0] - drum.xy[0]
+            ry = other.xy[1] - drum.xy[1]
+            proj = rx * ux + ry * uy
+            perp = abs(-rx * uy + ry * ux)
+            if proj > 0.0 and perp < guard_r:
+                min_fwd = math.sqrt(max(0.0, guard_r ** 2 - perp ** 2))
+                min_gap = min(min_gap, proj - min_fwd)
+        return min_gap
+
     def _clamp_step_by_spacing(self, drum: ActiveDrum, ux: float, uy: float, desired_step: float) -> float:
         """Zero-overhead 2D Euclidean disk ZPA spacing guard across straightaways, 90-deg L-corners, and T-merges."""
         allowed = float(desired_step)
@@ -811,8 +830,10 @@ class FacilityConveyorRouter:
                 "CLAIMED_BY_ARM1",
                 "CLAIMED_BY_ARM2",
             ):
+                drum.current_speed_mps = 0.0
                 continue
             if drum.state == "AT_SCANNER_WAIT_SIGNAL":
+                drum.current_speed_mps = 0.0
                 self.scanner_active_drum_id = drum.spec.drum_id
                 if self.scanner_auto_verdict:
                     drum.dwell_remaining = max(0.0, drum.dwell_remaining - dt)
@@ -820,16 +841,20 @@ class FacilityConveyorRouter:
                         self._apply_scanner_verdict(drum, source="AUTO_SCANNER")
                 continue
             if drum.state == "WAITING_OVERPACK":
+                drum.current_speed_mps = 0.0
                 # Retry encapsulation as soon as fresh [1x1 Pallet + Empty 320L Overpack] arrives at `load_xy`
                 if drum is not self._exiting_overpack_drum and self.pallet_overpack.state == "LOADING" and self.exiting_overpack_pallet is None:
                     self._on_drum_arrived(drum)
                 continue
             if self.belt_hold:
+                drum.current_speed_mps = 0.0
                 continue
             if drum.dwell_remaining > 0.0:
+                drum.current_speed_mps = 0.0
                 drum.dwell_remaining = max(0.0, drum.dwell_remaining - dt)
                 continue
             if drum.wp_index >= len(drum.waypoints):
+                drum.current_speed_mps = 0.0
                 self._on_drum_arrived(drum)
                 continue
 
@@ -843,18 +868,47 @@ class FacilityConveyorRouter:
                 continue
 
             ux, uy = dx / dist, dy / dist
-            desired_step = min(dist, self.belt_speed_mps * dt)
+            rxy = (round(tx, 2), round(ty, 2))
+            is_scanner_stop = self.signal_driven and (not drum.scanner_verdict_received) and (rxy == self._xy_scanner)
+            is_final_stop = (drum.wp_index == len(drum.waypoints) - 1)
+            ahead_gap = self._ahead_clearance_m(drum, ux, uy)
+            if ahead_gap <= 0.015:
+                drum.zpa_blocked = True
+                drum.current_speed_mps = 0.0
+                continue
+
+            # Compute smooth braking distance to next mandatory stop (Scanner signal stop, Final pickup pocket, or Ahead ZPA photo-eye)
+            stop_dist = ahead_gap
+            if is_scanner_stop or is_final_stop:
+                stop_dist = min(stop_dist, dist)
+
+            # Smooth deceleration envelope v = sqrt(2 * a_dec * d) + gentle 0.035 m/s creep into final latch
+            if stop_dist < 2.0:
+                v_brake = max(0.035, math.sqrt(max(0.0, 2.0 * self.belt_decel_mps2 * stop_dist)))
+            else:
+                v_brake = self.belt_speed_mps
+            # Gentle cornering cap around Diverter #1 & Bypass 90-deg turn
+            is_corner_wp = (not is_final_stop) and (not is_scanner_stop) and (dist < 0.45)
+            v_cap = min(self.belt_speed_mps, 0.22 if is_corner_wp else self.belt_speed_mps, v_brake)
+
+            if drum.current_speed_mps < v_cap:
+                drum.current_speed_mps = min(v_cap, drum.current_speed_mps + self.belt_accel_mps2 * dt)
+            else:
+                drum.current_speed_mps = max(v_cap, drum.current_speed_mps - self.belt_decel_mps2 * 1.35 * dt)
+
+            desired_step = min(dist, drum.current_speed_mps * dt)
             step_d = self._clamp_step_by_spacing(drum, ux, uy, desired_step)
             if step_d <= 1e-6 and desired_step > 1e-6:
                 drum.zpa_blocked = True
+                drum.current_speed_mps = 0.0
                 continue
             drum.zpa_blocked = False
 
             if step_d >= dist - 1e-6:
                 drum.xy = (tx, ty)
-                rxy = (round(tx, 2), round(ty, 2))
-                if self.signal_driven and (not drum.scanner_verdict_received) and rxy == self._xy_scanner:
-                    # Arrived at Cam #1 / Radiation Portal Scanner: STOP belt segment & await verdict signal!
+                if is_scanner_stop:
+                    # Arrived smoothly at Cam #1 / Radiation Portal Scanner: settle to 0 m/s & await verdict signal!
+                    drum.current_speed_mps = 0.0
                     drum.wp_index += 1
                     drum.state = "AT_SCANNER_WAIT_SIGNAL"
                     drum.dwell_remaining = self.scanner_dwell_sec
@@ -880,6 +934,7 @@ class FacilityConveyorRouter:
 
                 drum.wp_index += 1
                 if drum.wp_index >= len(drum.waypoints):
+                    drum.current_speed_mps = 0.0
                     if drum.route == "HIGH_DOSE_BYPASS":
                         self.doors.request_close("bypass_entry_shutter", drum.spec.drum_id)
                     self._on_drum_arrived(drum)
