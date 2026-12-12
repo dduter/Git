@@ -224,6 +224,9 @@ conveyors:
   surface_z_m: 0.65
   belt_width_m: 0.88
   speed_mps: 0.65
+  decon_enabled: false                      # Decon branch conveyor belt POWERED OFF (zero drums routed to decon)
+  signal_driven_routing: true               # Stop at scanner_xy -> wait for verdict signal -> actuate diverter
+  scanner_dwell_sec: 0.80                   # Scanner sensor/vision hold duration before auto-verdict (or external ROS 2 signal)
   intake_mainline:
     tunnel_rect_xy: [-1.80, 15.15, 0.80, 16.55]
     spawn_xy: [-1.20, 15.85]
@@ -332,7 +335,7 @@ cells:
     reach_m: 2.10
     payload_rated_kg: 80.0
     role: "overpack_lid_pickup_seat_and_modular_fasten"
-    fastening_mode: "D_COLLET_CRIMP"        # Option D: 32kg 8-jaw radial collet crimping bell (zero loose bolts, coaxial seal)
+    fastening_mode: "BAYONET_LOCK_BOLT"     # Real Hot-Cell Bayonet/Breech-Lock twist (25 deg) + 2x Anti-Rotation Safety Lock-Bolts
     overpack_pallet_dock_xy: [11.95, 5.20]
     overpack_lid_stand_xy: [13.15, 7.95]
   decon_booth:

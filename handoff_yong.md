@@ -1,28 +1,25 @@
-# 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
+# Handoff — `yongsoo` Branch (Multi-PC Continuity)
 
-- **마지막 작업 PC**: 데스크탑 GPU PC (Ubuntu 24.04.5 / RTX 4070 SUPER 12GB / Isaac Sim 5.1.0 / ROS 2 Jazzy)
-- **마지막 갱신**: 2026-12-12 10:50 · **현재 브랜치**: `yongsoo` (`ARM #3 D_COLLET_CRIMP` 체결 확정 + GPU PC 풀 E2E 검증 완료)
-- **주의**: `isaacsim/`(시뮬레이션) · `src/`(ROS 2) 분리 유지 (`isaacpjt/` 제거 완료, NVIDIA 캐시는 `isaacsim/scene/assets/*/nvidia_*/` 로컬 보관 + `.gitignore`)
+## 1. 마지막 작업 정보
+- **마지막 PC**: 데스크탑 GPU PC (Ubuntu 24.04.5 LTS, RTX 4070 SUPER 12GB, Isaac Sim 5.1.0, ROS 2 Jazzy)
+- **마지막 시각**: 2026-12-12 11:39 KST
+- **브랜치**: `yongsoo` (이전 커밋 `856b3d8` 이후 **신호 기반 컨베이어(제염 OFF) + `ARM #3` 베이오넷 회전 잠금·이중 안전 볼트** 구현·검증 완료)
+- **저장소 구조**: `isaacsim/` (Isaac Sim 3D 씬·로봇·에셋) / `src/` (ROS 2 패키지 3종) 엄격 분리
 
-## 1. 완료 및 검증 요약 (100% PASS)
-- **단위·빌드 검증**: `colcon build --symlink-install` **3/3 PASS**, 통합 CPU `pytest` **121 / 121 PASS** (`test_facility.py`·`test_forklift_b.py` 로컬 캐시 목업 `_Prim.GetReferences()` 보완 + `test_d_collet_crimp_3stage_fastening_and_lock_verification` 추가).
-- **`ARM #3 (Kawasaki RS080N)` 체결 방식 확정 (`D_COLLET_CRIMP`)**:
-  - **32 kg 8조 방사형 콜릿 크림핑 벨** (툴 32kg + 뚜껑 6kg = 38kg, 정격 80kg의 47.5%, 무볼트 동축 압착).
-  - 3단계 시퀀스(`FASTEN_D_COLLET_CLOSE` → `VERIFY/LOCK 180 bar + J6 ±8° 토크 검증` → `OPEN`) + 3D 애니메이션 8조 조·유압 칼라·녹색 밀봉 LED 링 구현 (`--only arm3` 실실행 **`39.5 FPS`**, `collet_lock_verified=True`).
-- **GPU PC 실실행 디버깅 3건 해결**:
-  1. 라이브 `ARM #1/#2` 구동 시 정적 `TeammateRobots` FANUC 2대가 중복 생성되던 버그 제거 (`sim_runner.py`).
-  2. `ARM #2` 적입 후 `J1=0°`(동쪽) 복귀로 `ARM #3` 작업구역과 겹치던 현상 → `J1=-160°` 서측 안전 퇴피 자세로 수정 (`facility_arm_controller.py`).
-  3. `Cam1` 스캐너 북측 기둥 가림 보정 (`position_xyz: [2.85, 17.05, 1.26]`, 3개 `facility_zones.yaml` 동기화) 및 `--capture-milestones` 단계별 3D 캡처 추가.
-- **전체 `36×20m` ROS 2 + Nav2 + SCADA 통합 E2E (`ROS_DOMAIN_ID=59`)**:
-  - `SCADA(/api/facility/*)` + `/arm_3/state` + `/forklift_b/odom` 연결, 자동문·에어락 동시 개방 차단(`airlock_invariant_ok=True`), `/arm_3/cmd` 원격 `D_COLLET_CRIMP` 완료, On-Demand 스냅샷(`297 KB` PNG) 서빙, **`HOME_SAFE → Bay B → Patrol Airlock → Q2` `SUCCEEDED` (`alerts=0`)**.
+## 2. 완료 및 검증 요약
+- **신호 기반 컨베이어 재설계 & 제염 구역 완전 OFF (`conveyor_router.py`, `facility_builder.py`, `sim_runner.py`, `facility_zones.yaml` ×3)**:
+  - `conveyors.decon_enabled: false` 기본 고정 + 제염 분기 벨트 암회색 비활성화 및 `Decon_LockoutBar` 설치, 3종 제염 셔터 상시 폐쇄(제염 진입 드럼 0건; 오염/손상/고선량 전원 바이패스 직행).
+  - 투입 시 `PENDING_SCAN` → 스캐너 정지(`AT_SCANNER_WAIT_SIGNAL`) → 외부 `/facility/scanner/verdict` 또는 자동 스캐너 판독 신호 → 다이버터 #1 전환 + `1.08 m` 포토아이 간격 유지(`CLAIMED_BY_ARM1/2` 포함 점유 보호) + `belt_hold` 지원.
+  - `CleanPickup`/`Bypass` 도착 신호 시 `ARM #1`/`ARM #2` 자동 출동 + FK 정밀 추종으로 **실제 컨베이어 드럼** 픽업·안착(`Load A` 빈 3번 슬롯 4/4 직립 적재 및 핫셀 오버팩 적입 육안 검증).
+- **`ARM #3 (Kawasaki RS080N)` 실제 핫셀 베이오넷 회전 잠금 + 이중 안전 볼트 (`BAYONET_LOCK_BOLT`)**:
+  - `34 kg` 베이오넷 드라이버·서보 너트러너 헤드 + `6 kg` 뚜껑 = `40 kg` (`50.0%` of `80 kg`).
+  - 6단계(`-25°` 러그 정렬 → `-8 mm` `1,200 N` 가스켓 예압 → `J6 +25.0°` 6-러그 회전 잠금 `95 Nm` → SE 안전 락 볼트 #1 `45 Nm` → 180° 대향 NW 안전 락 볼트 #2 `45 Nm` → `bayonet_lock_verified=True`) + 3D 회전 러그·하강 볼트(`-18 mm`)·LED 링 실구동 육안 검증 완료.
+- **검증 수치**: CPU `pytest` **`123 / 123 PASS`** (`84 IsaacSim + 39 ROS 2`), GPU 5대 로봇 전체 파이프라인(`v37_bayonet_conveyor_full` + `v37_arm1_fk_final`) 육안 검수 완료.
 
-## 2. 다음 PC별 할 일 (Next Steps)
-1. **작업 시작 전**: `git pull origin yongsoo` (신규 GPU PC는 `isaacsim/scene/facility/cache_facility_assets.py` 1회 실행).
-2. **후속 작업 후보**:
-   - `nuclear_manager` SCADA 웹 대시보드 UI에 `/arm_1~3/state`(특히 `ARM #3 D_COLLET_CRIMP` 압력·잠금 상태) 및 `36×20m` 중앙 평면도 캔버스 연동.
-   - 2-PC 폐쇄망 분산(`ROS_DOMAIN_ID=129`)으로 5대 로봇 + Nav2 + SCADA 동시 구동 시 `30 FPS+` 튜닝.
-   - 필요 시 `project` 브랜치 머지(사용자 명시 지시 시에만 진행).
+## 3. 다음 PC별 할 일
+- **개인 PC(노트북)**: `git pull origin yongsoo` 후 비전 노드(`/facility/scanner/verdict`) 또는 SCADA 제어 연동 로직 확장·CPU `pytest`.
+- **GPU PC(공동/데스크탑)**: 팀원 비전(`Cam #1`/`Cam #2`) 실노드와 `/facility/scanner/verdict` 실시간 연결 시연 및 `project` 통합 PR 준비.
 
-## 3. 환경 주의사항
-- Isaac Sim 실행 시 반드시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH` + `LD_LIBRARY_PATH="$HOME/isaacsim/exts/isaacsim.ros2.bridge/jazzy/lib"` 격리 (`isaacsim/__init__.py` 생성 금지).
-- 테스트 격리: `ROS_DOMAIN_ID=59` + 명시적 PID 종료 (`pkill -f` 금지).
+## 4. 환경 주의사항
+- `isaacsim/__init__.py` 및 `isaacsim/scene/__init__.py` 생성 금지 (pytest 격리 테스트가 검사).
+- GPU Isaac Sim 실행 시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH -u CMAKE_PREFIX_PATH ~/isaacsim/python.sh ...` 필수 (`ROS_DOMAIN_ID=59` 테스트 격리).

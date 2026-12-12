@@ -111,15 +111,16 @@ def generate_random_intake_drum(seq: int, rng: Optional[random.Random] = None, s
 @dataclass
 class ActiveDrum:
     spec: DrumSpecInput
-    route: str                     # HIGH_DOSE_BYPASS | DECON_PASS | DECON_FAIL | CLEAN_DIRECT
+    route: str                     # PENDING_SCAN | HIGH_DOSE_BYPASS | DECON_PASS | DECON_FAIL | CLEAN_DIRECT
     waypoints: List[Tuple[float, float]]
     wp_index: int = 0
-    xy: Tuple[float, float] = (-1.20, 15.55)
+    xy: Tuple[float, float] = (-1.20, 15.85)
     z: float = 0.65
-    state: str = "MOVING"          # MOVING | DECON_PROCESSING | WAITING_OVERPACK | DELIVERED
+    state: str = "MOVING_TO_SCANNER"  # MOVING_TO_SCANNER | AT_SCANNER_WAIT_SIGNAL | MOVING | AT_CLEAN_PICKUP_WAIT_ARM1 | AT_BYPASS_WAIT_ARM2 | CLAIMED_BY_ARM1 | CLAIMED_BY_ARM2 | WAITING_OVERPACK | DELIVERED
     dwell_remaining: float = 0.0
     exposed_to_open_air_while_contam: bool = False
     delivered_target: Optional[str] = None  # "LOAD_A" | "LOAD_B" | "SEALED_EXIT_DOCK"
+    scanner_verdict_received: bool = False
 
 
 @dataclass
@@ -131,15 +132,41 @@ class ForkliftExchangeTask:
 
 
 class FacilityConveyorRouter:
-    """Kinematic conveyor + floor-marked Load A/B + South Buffer 3-step Forklift exchange."""
+    """Signal-driven conveyor router (decon OFF by default) + ARM #1/#2 handoff + 3-step Forklift exchange."""
 
-    def __init__(self, cfg: Optional[Dict] = None, door_ctrl: Optional[AutoDoorController] = None):
+    def __init__(
+        self,
+        cfg: Optional[Dict] = None,
+        door_ctrl: Optional[AutoDoorController] = None,
+        *,
+        decon_enabled: Optional[bool] = None,
+        signal_driven: Optional[bool] = None,
+        scanner_auto_verdict: bool = True,
+        external_arm_handoff: bool = False,
+    ):
         self.cfg = cfg if cfg is not None else load_facility_config()
         self.doors = door_ctrl if door_ctrl is not None else AutoDoorController(self.cfg)
-        self.belt_speed_mps = float(self.cfg["conveyors"]["speed_mps"])
-        self.belt_z = float(self.cfg["conveyors"]["surface_z_m"])
+        conv_cfg = self.cfg["conveyors"]
+        self.belt_speed_mps = float(conv_cfg["speed_mps"])
+        self.belt_z = float(conv_cfg["surface_z_m"])
         self.overpack_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"])
         self.floor_z = float(self.cfg["pallet_zones"]["floor_z_m"])
+
+        self.decon_enabled: bool = (
+            bool(decon_enabled) if decon_enabled is not None else bool(conv_cfg.get("decon_enabled", False))
+        )
+        self.signal_driven: bool = (
+            bool(signal_driven) if signal_driven is not None else bool(conv_cfg.get("signal_driven_routing", True))
+        )
+        self.scanner_dwell_sec: float = float(conv_cfg.get("scanner_dwell_sec", 0.80))
+        self.scanner_auto_verdict: bool = bool(scanner_auto_verdict)
+        self.external_arm_handoff: bool = bool(external_arm_handoff)
+        self.belt_hold: bool = False
+        self.min_drum_spacing_m: float = 1.08
+        self.diverter_1_state: str = "IDLE"        # IDLE | STRAIGHT_CLEAN | DIVERT_BYPASS
+        self.diverter_2_state: str = "LOCKED_OFF" if not self.decon_enabled else "IDLE"
+        self.scanner_active_drum_id: Optional[str] = None
+        self.scanner_signal_history: List[Dict] = []
 
         self.active_drums: Dict[str, ActiveDrum] = {}
         self.completed_drums: List[Dict] = []
@@ -201,6 +228,8 @@ class FacilityConveyorRouter:
 
         gates = self.cfg["gates"]
         im = self.cfg["conveyors"]["intake_mainline"]
+        self._xy_scanner = (round(float(im["scanner_xy"][0]), 2), round(float(im["scanner_xy"][1]), 2))
+        self._xy_diverter1 = (round(float(im["diverter_1_high_dose_xy"][0]), 2), round(float(im["diverter_1_high_dose_xy"][1]), 2))
         self._xy_decon_intake = (round(float(gates["decon_intake_shutter"]["center_xy"][0]), 2), round(float(gates["decon_intake_shutter"]["center_xy"][1]), 2))
         self._xy_turntable = (round(float(self.cfg["enclosures"]["decon_booth"]["turntable_xy"][0]), 2), round(float(self.cfg["enclosures"]["decon_booth"]["turntable_xy"][1]), 2))
         self._xy_decon_pass = (round(float(gates["decon_pass_shutter"]["center_xy"][0]), 2), round(float(gates["decon_pass_shutter"]["center_xy"][1]), 2))
@@ -223,47 +252,195 @@ class FacilityConveyorRouter:
         if spec.damaged or spec.dose_msvh > KORAD_DOSE_LIMIT_MSVH:
             return "HIGH_DOSE_BYPASS"
         if spec.surface_bq_cm2 > KORAD_SURFACE_LIMIT_BQ_CM2:
+            # When Decon conveyor branch is OFF (`decon_enabled=False`), NEVER route drums to decon!
+            # Contaminated drums bypass directly into the negative-pressure Hot Cell for 320L overpack sealing.
+            if not self.decon_enabled:
+                return "HIGH_DOSE_BYPASS"
             if spec.post_decon_bq_cm2 <= KORAD_SURFACE_LIMIT_BQ_CM2:
                 return "DECON_PASS"
             return "DECON_FAIL"
         return "CLEAN_DIRECT"
 
-    def build_route_waypoints(self, route: str) -> List[Tuple[float, float]]:
+    def build_post_scanner_waypoints(self, route: str) -> List[Tuple[float, float]]:
         c = self.cfg["conveyors"]
         im = c["intake_mainline"]
-        spawn = tuple(im["spawn_xy"])
-        scanner = tuple(im["scanner_xy"])
         d1 = tuple(im["diverter_1_high_dose_xy"])
         d2 = tuple(im["diverter_2_surface_decon_xy"])
         pickup = tuple(im["clean_pickup_xy"])
 
         if route == "HIGH_DOSE_BYPASS":
-            return [spawn, scanner] + [tuple(p) for p in c["enclosed_bypass_tunnel"]["waypoints_xy"]]
-        if route == "DECON_PASS":
+            return [tuple(p) for p in c["enclosed_bypass_tunnel"]["waypoints_xy"]]
+        if route == "DECON_PASS" and self.decon_enabled:
             return (
-                [spawn, scanner, d1]
+                [d1]
                 + [tuple(p) for p in c["decon_intake_branch"]["waypoints_xy"]]
                 + [tuple(p) for p in c["decon_pass_return_branch"]["waypoints_xy"][1:]]
             )
-        if route == "DECON_FAIL":
+        if route == "DECON_FAIL" and self.decon_enabled:
             return (
-                [spawn, scanner, d1]
+                [d1]
                 + [tuple(p) for p in c["decon_intake_branch"]["waypoints_xy"]]
                 + [tuple(p) for p in c["decon_fail_direct_branch"]["waypoints_xy"][1:]]
             )
-        return [spawn, scanner, d1, d2, pickup]
+        return [d1, d2, pickup]
+
+    def build_route_waypoints(self, route: str) -> List[Tuple[float, float]]:
+        im = self.cfg["conveyors"]["intake_mainline"]
+        spawn = tuple(im["spawn_xy"])
+        scanner = tuple(im["scanner_xy"])
+        return [spawn, scanner] + self.build_post_scanner_waypoints(route)
 
     def inject_drum(self, spec: DrumSpecInput) -> ActiveDrum:
         self._serial_seq += 1
         if not spec.serial:
             spec.serial = f"{2026000000 + self._serial_seq:010d}"
-        route = self.classify_route(spec)
-        wps = self.build_route_waypoints(route)
-        drum = ActiveDrum(spec=spec, route=route, waypoints=wps, wp_index=1, xy=wps[0], z=self.belt_z)
+        im = self.cfg["conveyors"]["intake_mainline"]
+        spawn = tuple(im["spawn_xy"])
+        scanner = tuple(im["scanner_xy"])
+        if self.signal_driven:
+            # True signal-driven flow: enter mainline without pre-committing route until scanner verdict signal arrives!
+            drum = ActiveDrum(
+                spec=spec,
+                route="PENDING_SCAN",
+                waypoints=[spawn, scanner],
+                wp_index=1,
+                xy=spawn,
+                z=self.belt_z,
+                state="MOVING_TO_SCANNER",
+                scanner_verdict_received=False,
+            )
+        else:
+            route = self.classify_route(spec)
+            wps = self.build_route_waypoints(route)
+            drum = ActiveDrum(
+                spec=spec,
+                route=route,
+                waypoints=wps,
+                wp_index=1,
+                xy=wps[0],
+                z=self.belt_z,
+                state="MOVING",
+                scanner_verdict_received=True,
+            )
+            self.route_counts[route] += 1
         self.active_drums[spec.drum_id] = drum
-        self.route_counts[route] += 1
         self.newly_spawned_drums.append(drum)
         return drum
+
+    def set_belt_hold(self, hold: bool) -> None:
+        self.belt_hold = bool(hold)
+
+    def _apply_scanner_verdict(self, drum: ActiveDrum, *, source: str = "AUTO_SCANNER") -> Dict:
+        route = self.classify_route(drum.spec)
+        drum.route = route
+        drum.scanner_verdict_received = True
+        drum.waypoints = list(drum.waypoints[: drum.wp_index]) + self.build_post_scanner_waypoints(route)
+        drum.state = "MOVING"
+        drum.dwell_remaining = 0.0
+        self.route_counts[route] += 1
+        self.diverter_1_state = "DIVERT_BYPASS" if route == "HIGH_DOSE_BYPASS" else "STRAIGHT_CLEAN"
+        if self.scanner_active_drum_id == drum.spec.drum_id:
+            self.scanner_active_drum_id = None
+        record = {
+            "drum_id": drum.spec.drum_id,
+            "source": source,
+            "route": route,
+            "legal_grade": drum.spec.legal_grade,
+            "dose_msvh": drum.spec.dose_msvh,
+            "surface_bq_cm2": drum.spec.surface_bq_cm2,
+            "damaged": drum.spec.damaged,
+            "diverter_1": self.diverter_1_state,
+            "decon_enabled": self.decon_enabled,
+        }
+        self.scanner_signal_history.append(record)
+        return record
+
+    def submit_scanner_signal(
+        self,
+        drum_id: Optional[str] = None,
+        *,
+        dose_msvh: Optional[float] = None,
+        surface_bq_cm2: Optional[float] = None,
+        damaged: Optional[bool] = None,
+        legal_grade: Optional[str] = None,
+        post_decon_bq_cm2: Optional[float] = None,
+        source: str = "EXTERNAL_ROS2_SIGNAL",
+    ) -> Dict:
+        """Receive external scanner/vision verdict signal and actuate Diverter #1 for the waiting drum."""
+        target_id = drum_id or self.scanner_active_drum_id
+        if not target_id or target_id not in self.active_drums:
+            return {"ok": False, "reason": "NO_DRUM_AT_SCANNER"}
+        drum = self.active_drums[target_id]
+        if drum.state != "AT_SCANNER_WAIT_SIGNAL":
+            return {"ok": False, "reason": f"DRUM_NOT_WAITING_SCAN:{drum.state}"}
+        if dose_msvh is not None:
+            drum.spec.dose_msvh = float(dose_msvh)
+        if surface_bq_cm2 is not None:
+            drum.spec.surface_bq_cm2 = float(surface_bq_cm2)
+        if damaged is not None:
+            drum.spec.damaged = bool(damaged)
+        if legal_grade is not None:
+            drum.spec.legal_grade = str(legal_grade).upper()
+        if post_decon_bq_cm2 is not None:
+            drum.spec.post_decon_bq_cm2 = float(post_decon_bq_cm2)
+        rec = self._apply_scanner_verdict(drum, source=source)
+        return {"ok": True, **rec}
+
+    def get_ready_clean_drum(self) -> Optional[ActiveDrum]:
+        for d in self.active_drums.values():
+            if d.state == "AT_CLEAN_PICKUP_WAIT_ARM1":
+                return d
+        return None
+
+    def claim_clean_pickup_drum(self) -> Optional[ActiveDrum]:
+        d = self.get_ready_clean_drum()
+        if d is not None:
+            d.state = "CLAIMED_BY_ARM1"
+        return d
+
+    def complete_clean_pickup_drum(self, drum_id: str) -> bool:
+        d = self.active_drums.get(drum_id)
+        if d is None:
+            return False
+        if d.spec.legal_grade.upper() == "A":
+            self.pallet_load_a.add_drum(d.spec.drum_id)
+            d.delivered_target = "LOAD_A"
+            if self.pallet_load_a.is_full:
+                if self.external_arm_handoff:
+                    self.pallet_load_a.state = "FULL_WAITING_FORKLIFT"
+                else:
+                    self._enqueue_clean_exchange("A")
+        else:
+            self.pallet_load_b.add_drum(d.spec.drum_id)
+            d.delivered_target = "LOAD_B"
+            if self.pallet_load_b.is_full:
+                if self.external_arm_handoff:
+                    self.pallet_load_b.state = "FULL_WAITING_FORKLIFT"
+                else:
+                    self._enqueue_clean_exchange("B")
+        self._complete_drum_record(d)
+        return True
+
+    def get_ready_hotcell_drum(self) -> Optional[ActiveDrum]:
+        for d in self.active_drums.values():
+            if d.state == "AT_BYPASS_WAIT_ARM2":
+                return d
+        return None
+
+    def claim_hotcell_bypass_drum(self) -> Optional[ActiveDrum]:
+        d = self.get_ready_hotcell_drum()
+        if d is not None:
+            d.state = "CLAIMED_BY_ARM2"
+        return d
+
+    def complete_hotcell_bypass_drum(self, drum_id: str) -> bool:
+        d = self.active_drums.get(drum_id)
+        if d is None:
+            return False
+        self.arm2_encapsulated_count += 1
+        d.delivered_target = "SEALED_EXIT_DOCK"
+        self._complete_drum_record(d)
+        return True
 
     def configure_random_intake(
         self,
@@ -454,6 +631,10 @@ class FacilityConveyorRouter:
 
     def _on_drum_arrived(self, drum: ActiveDrum) -> None:
         if drum.route in ("CLEAN_DIRECT", "DECON_PASS"):
+            if self.external_arm_handoff:
+                # Hold physically on CleanPickup pocket until live ARM #1 claims & completes palletizing!
+                drum.state = "AT_CLEAN_PICKUP_WAIT_ARM1"
+                return
             if drum.spec.legal_grade.upper() == "A":
                 self.pallet_load_a.add_drum(drum.spec.drum_id)
                 drum.delivered_target = "LOAD_A"
@@ -470,6 +651,11 @@ class FacilityConveyorRouter:
         # Hot Cell Overpack arrival (`HIGH_DOSE_BYPASS` or `DECON_FAIL`):
         self.doors.request_close("decon_fail_shutter", "conveyor_router")
         self.doors.request_close("bypass_entry_shutter", "conveyor_router")
+        if self.external_arm_handoff:
+            # Hold physically on Hot Cell Bypass stand until live ARM #2 claims & inserts into 320L Overpack!
+            drum.state = "AT_BYPASS_WAIT_ARM2"
+            return
+
         # Wait safely at handoff stand if previous overpack is sealing/exiting or fresh 1x1 pallet+overpack is gliding in
         if self.pallet_overpack.state != "LOADING" or self.pallet_overpack.is_full or self.exiting_overpack_pallet is not None:
             drum.state = "WAITING_OVERPACK"
@@ -484,23 +670,56 @@ class FacilityConveyorRouter:
         self._exiting_overpack_drum = drum
         drum.state = "WAITING_OVERPACK"
 
+    def _is_blocked_ahead(self, drum: ActiveDrum, ux: float, uy: float) -> bool:
+        """Conveyor photo-eye anti-collision check: stop smoothly if another belt drum (including one currently being picked by ARM #1/#2) is within 1.08 m ahead."""
+        for other in self.active_drums.values():
+            if other is drum:
+                continue
+            if other.state == "DELIVERED":
+                continue
+            rx = other.xy[0] - drum.xy[0]
+            ry = other.xy[1] - drum.xy[1]
+            proj = rx * ux + ry * uy
+            if 0.0 < proj < self.min_drum_spacing_m:
+                perp = abs(-rx * uy + ry * ux)
+                if perp < 0.65:
+                    return True
+        return False
+
     def step(self, dt: float) -> None:
         dt = max(0.0, float(dt))
         if self.doors.estop_active:
             self.doors.step(dt)
             return
 
-        self._step_random_intake(dt)
+        if not self.belt_hold:
+            self._step_random_intake(dt)
         self._step_forklift_exchange(dt)
-        self._step_overpack_auto_supply(dt)
+        if not self.external_arm_handoff:
+            self._step_overpack_auto_supply(dt)
 
         for drum in list(self.active_drums.values()):
-            if drum.state == "DELIVERED":
+            if drum.state in (
+                "DELIVERED",
+                "AT_CLEAN_PICKUP_WAIT_ARM1",
+                "AT_BYPASS_WAIT_ARM2",
+                "CLAIMED_BY_ARM1",
+                "CLAIMED_BY_ARM2",
+            ):
+                continue
+            if drum.state == "AT_SCANNER_WAIT_SIGNAL":
+                self.scanner_active_drum_id = drum.spec.drum_id
+                if self.scanner_auto_verdict:
+                    drum.dwell_remaining = max(0.0, drum.dwell_remaining - dt)
+                    if drum.dwell_remaining <= 0.0:
+                        self._apply_scanner_verdict(drum, source="AUTO_SCANNER")
                 continue
             if drum.state == "WAITING_OVERPACK":
                 # Retry encapsulation as soon as fresh [1x1 Pallet + Empty 320L Overpack] arrives at `load_xy`
                 if drum is not self._exiting_overpack_drum and self.pallet_overpack.state == "LOADING" and self.exiting_overpack_pallet is None:
                     self._on_drum_arrived(drum)
+                continue
+            if self.belt_hold:
                 continue
             if drum.dwell_remaining > 0.0:
                 drum.dwell_remaining = max(0.0, drum.dwell_remaining - dt)
@@ -512,25 +731,37 @@ class FacilityConveyorRouter:
             tx, ty = drum.waypoints[drum.wp_index]
             dx, dy = tx - drum.xy[0], ty - drum.xy[1]
             dist = math.hypot(dx, dy)
+            if dist > 1e-6 and self._is_blocked_ahead(drum, dx / dist, dy / dist):
+                continue
+
             step_d = self.belt_speed_mps * dt
 
             if dist <= step_d + 1e-6:
                 drum.xy = (tx, ty)
                 rxy = (round(tx, 2), round(ty, 2))
-                if rxy == self._xy_decon_intake:
-                    self.doors.request_open("decon_intake_shutter", drum.spec.drum_id)
-                elif rxy == self._xy_turntable:
-                    self.doors.request_close("decon_intake_shutter", drum.spec.drum_id)
-                    drum.dwell_remaining = 0.5
-                elif rxy == self._xy_decon_pass and drum.route == "DECON_PASS":
-                    self.doors.request_close("decon_intake_shutter", drum.spec.drum_id)
-                    self.doors.step(2.0)
-                    self.doors.request_open("decon_pass_shutter", drum.spec.drum_id, decon_pass=True)
-                elif rxy == self._xy_return_merge and drum.route == "DECON_PASS":
-                    self.doors.request_close("decon_pass_shutter", drum.spec.drum_id)
-                elif rxy == self._xy_decon_fail and drum.route == "DECON_FAIL":
-                    self.doors.request_open("decon_fail_shutter", drum.spec.drum_id, decon_fail=True)
-                elif rxy == self._xy_bypass_shutter and drum.route == "HIGH_DOSE_BYPASS":
+                if self.signal_driven and (not drum.scanner_verdict_received) and rxy == self._xy_scanner:
+                    # Arrived at Cam #1 / Radiation Portal Scanner: STOP belt segment & await verdict signal!
+                    drum.wp_index += 1
+                    drum.state = "AT_SCANNER_WAIT_SIGNAL"
+                    drum.dwell_remaining = self.scanner_dwell_sec
+                    self.scanner_active_drum_id = drum.spec.drum_id
+                    continue
+
+                if self.decon_enabled:
+                    if rxy == self._xy_decon_intake:
+                        self.doors.request_open("decon_intake_shutter", drum.spec.drum_id)
+                    elif rxy == self._xy_turntable:
+                        self.doors.request_close("decon_intake_shutter", drum.spec.drum_id)
+                        drum.dwell_remaining = 0.5
+                    elif rxy == self._xy_decon_pass and drum.route == "DECON_PASS":
+                        self.doors.request_close("decon_intake_shutter", drum.spec.drum_id)
+                        self.doors.step(2.0)
+                        self.doors.request_open("decon_pass_shutter", drum.spec.drum_id, decon_pass=True)
+                    elif rxy == self._xy_return_merge and drum.route == "DECON_PASS":
+                        self.doors.request_close("decon_pass_shutter", drum.spec.drum_id)
+                    elif rxy == self._xy_decon_fail and drum.route == "DECON_FAIL":
+                        self.doors.request_open("decon_fail_shutter", drum.spec.drum_id, decon_fail=True)
+                if rxy == self._xy_bypass_shutter and drum.route == "HIGH_DOSE_BYPASS":
                     self.doors.request_open("bypass_entry_shutter", drum.spec.drum_id)
 
                 drum.wp_index += 1
@@ -544,7 +775,17 @@ class FacilityConveyorRouter:
         self.doors.step(dt)
 
     def get_status_dict(self) -> Dict:
+        ready_clean = self.get_ready_clean_drum()
+        ready_hc = self.get_ready_hotcell_drum()
         return {
+            "decon_enabled": self.decon_enabled,
+            "signal_driven": self.signal_driven,
+            "belt_hold": self.belt_hold,
+            "diverter_1_state": self.diverter_1_state,
+            "diverter_2_state": self.diverter_2_state,
+            "scanner_active_drum_id": self.scanner_active_drum_id,
+            "ready_clean_drum_id": ready_clean.spec.drum_id if ready_clean else None,
+            "ready_hotcell_drum_id": ready_hc.spec.drum_id if ready_hc else None,
             "route_counts": dict(self.route_counts),
             "active_drums": [
                 {

@@ -522,3 +522,29 @@
 ### 5. 핵심 성과 지표 요약
 - **자동화 테스트**: `colcon build` 3/3 PASS, CPU `pytest` **`121 / 121 PASS`** (`7.2s`).
 - **GPU PC 실실행 검증**: `ARM #3 D_COLLET_CRIMP` 단독 **`39.5 FPS`** (`completed_count=1`, `collet_lock_verified=True`), 5대 로봇 고속 디버그 완료, `36×20m` ROS 2 + Nav2 + `/arm_3/cmd` + Forklift + SCADA 풀 E2E **`SUCCEEDED` (`alerts=0`, `airlock_invariant_ok=True`)**.
+
+---
+
+## [2026-12-12 (2차)] 신호 기반 컨베이어(제염 OFF) 전면 재설계 및 `ARM #3` 베이오넷 회전 잠금·이중 안전 볼트 구현
+
+### 1. 문제 배경 및 요구사항
+- 기존 `conveyor_router.py`가 투입 시점에 4개 경로를 미리 확정해 논스톱 이동하고, 끝단 도착 시 드럼을 `MakeInvisible()` 처리해 `ARM #1`/`ARM #2`와 신호 단절 상태였던 점 확인.
+- 사용자 확정 사항: ① **제염 구역 컨베이어 완전 OFF**(드럼 진입 0건, 오염/손상/고선량 전원 바이패스 직행) + 스캐너 신호 기반 분기 및 로봇팔 실드럼 핸드오프 연동, ② `ARM #3` 체결 방식을 실제 원전 핫셀 차폐 오버팩 표준인 **베이오넷(Bayonet / Breech-Lock) 회전 잠금 + 2× 풀림방지 안전 락 볼트(`BAYONET_LOCK_BOLT`)**로 고도화.
+
+### 2. 핵심 구현 내용
+- **신호 기반 컨베이어 & 제염 OFF** (`conveyor_router.py`, `facility_builder.py`, `sim_runner.py`, `facility_zones.yaml` ×3):
+  - `conveyors.decon_enabled: false` 기본 설정, 제염 분기 벨트 암회색 비활성화 및 `Decon_LockoutBar_Intake/Return` 설치, 제염 셔터 3종 상시 폐쇄.
+  - 드럼 투입 시 `PENDING_SCAN` → `scanner_xy` 정지(`AT_SCANNER_WAIT_SIGNAL`) → 외부 `/facility/scanner/verdict` 또는 자동 스캐너 판독 → 다이버터 #1 전환 + `1.08 m` 포토아이 간격 보호 + `belt_hold` 정지/재개 구현.
+  - `CleanPickup` / `Bypass` 도착 신호 시 `ARM #1` / `ARM #2` 자동 출동 및 실제 도착 컨베이어 드럼 핸드오프 연결.
+- **`ARM #3` 베이오넷 + 2× 안전 락 볼트** (`kawasaki_lid_controller.py`, `test_kawasaki_rs080n.py`):
+  - `34 kg` 베이오넷 드라이버 + 신축식 동축 서보 너트러너 헤드(`40 kg` 총 하중 = 정격 `50%`).
+  - `-25°` 러그 정렬 → `-8 mm`(`1,200 N`) 가스켓 예압 → `J6 +25.0°` 6-러그 회전 잠금(`95 Nm`) → SE(`-45°`)·NW(`+135°`) 180° 대향 캡티브 안전 락 볼트 2개(`45 Nm`, `-18 mm` 하강) 3D 애니메이션 및 전 구간 RS080N 관절 한계 검증 완료.
+
+### 3. 실구동 육안 검수 중 발견·해결한 시행착오 3건
+1. **사전 적재 팔레트 슬롯 충돌**: `ForkliftRig`의 `Load A`가 0·1·2번 슬롯에 3개 드럼을 사전 배치한 상태에서 `ARM #1`이 0번 슬롯에 투하 → `arm1_open_slots`를 사전 적재 상태와 동기화해 빈 **3번 슬롯** 우선 적재 및 `4/4` 만재 시 대기하도록 수정.
+2. **포토아이 인터록 누락으로 픽업 중 뒤 드럼 추돌**: `_is_blocked_ahead`가 `CLAIMED_BY_ARM1/2` 상태를 건너뛰어 로봇팔이 잡으려는 드럼을 뒤 컨베이어 드럼이 밀어 넘어뜨림 → `"DELIVERED"`만 제외하도록 수정해 픽업 완료 전까지 뒤 드럼이 `1.08 m` 앞에서 정지하도록 해결.
+3. **`world.reset()` 이후 동적 생성 드럼의 PhysX `kinematic→dynamic` 전환 미응답**: 컨베이어에서 도착한 드럼을 PhysX 전환하는 대신, `ARM #1`/`ARM #2`의 `K.fk(chain, q_deg) + base_xyz` 정밀 FK 좌표에 맞춰 `_ARM_CARRY_PHASES` 동안 드럼을 그리퍼 후크 바로 아래에 밀리미터 단위로 추종·안착시켜 100% 직립 적재 확보.
+
+### 4. 검증 결과
+- CPU `pytest`: **`123 / 123 PASS`** (`84 IsaacSim + 39 ROS 2`).
+- GPU 5대 로봇 전체 실구동: 컨베이어 스캐너 정지 → 제염 OFF 차단 → `ARM #1` 실드럼 공중 이송 & `Load A` 4/4 직립 적재 → `ARM #2` 바이패스 드럼 오버팩 적입 → `ARM #3` 베이오넷 +25° 회전 잠금 & SE/NW 안전 볼트 2개 체결 완료까지 전 단계 3D 캡처 육안 검수 통과.

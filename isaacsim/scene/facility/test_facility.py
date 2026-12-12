@@ -462,7 +462,8 @@ def test_auto_door_interlocks_3stage_decon_and_time_scaling():
 
 
 def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
-    router = FacilityConveyorRouter()
+    # Legacy explicit `decon_enabled=True` verification (regression check when decon is turned on)
+    router = FacilityConveyorRouter(decon_enabled=True, signal_driven=True)
     init_empty = router.empty_stack_remaining
     init_lids = router.lid_magazine.remaining_lids
 
@@ -479,7 +480,7 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     for d in drums:
         router.inject_drum(d)
 
-    for _ in range(1600):
+    for _ in range(3000):
         router.step(0.1)
         assert router.doors.check_airlock_invariant()
         if (
@@ -512,6 +513,74 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     assert router.empty_stack_remaining == init_empty - 1
     assert len(router.delivered_bay_a) == 1
     assert router.buffer_a_pallet is None
+
+
+def test_signal_driven_conveyor_decon_off_and_arm_handoff():
+    """Verify default production config:
+    1) Decon conveyor branch is COMPLETELY OFF (`decon_enabled=False`) -> zero drums ever enter decon;
+       surface-contaminated drums bypass straight into Hot Cell 320L Overpack.
+    2) Drums stop at Scanner (`AT_SCANNER_WAIT_SIGNAL`) and do NOT route until explicit verdict signal arrives.
+    3) With `external_arm_handoff=True`, drums stop physically at CleanPickup & Bypass until ARM #1 / ARM #2 claim them.
+    """
+    router = FacilityConveyorRouter(scanner_auto_verdict=False, external_arm_handoff=True)
+    assert router.decon_enabled is False
+    assert router.signal_driven is True
+    assert router.diverter_2_state == "LOCKED_OFF"
+
+    # Inject a surface-contaminated drum & a clean LLW drum (both start as PENDING_SCAN!)
+    d_contam = router.inject_drum(DrumSpecInput("SIG_CONTAM", legal_grade="A", dose_msvh=0.5, surface_bq_cm2=12.0))
+    d_clean = router.inject_drum(DrumSpecInput("SIG_CLEAN", legal_grade="B", dose_msvh=0.2, surface_bq_cm2=0.3))
+    assert d_contam.route == "PENDING_SCAN"
+    assert d_clean.route == "PENDING_SCAN"
+
+    # Advance until first drum hits scanner -> MUST stop and wait indefinitely until external signal arrives
+    for _ in range(120):
+        router.step(0.1)
+    assert router.scanner_active_drum_id == "SIG_CONTAM"
+    assert router.active_drums["SIG_CONTAM"].state == "AT_SCANNER_WAIT_SIGNAL"
+    assert router.active_drums["SIG_CONTAM"].route == "PENDING_SCAN"
+
+    # Belt hold freezes second drum too
+    router.set_belt_hold(True)
+    xy_before = router.active_drums["SIG_CLEAN"].xy
+    router.step(0.5)
+    assert router.active_drums["SIG_CLEAN"].xy == xy_before
+    router.set_belt_hold(False)
+
+    # Fire external scanner verdict signal -> since decon is OFF, surface-contaminated MUST route to HIGH_DOSE_BYPASS!
+    res1 = router.submit_scanner_signal("SIG_CONTAM", surface_bq_cm2=12.0, source="TEST_VISION_NODE")
+    assert res1["ok"] is True and res1["route"] == "HIGH_DOSE_BYPASS"
+    assert router.diverter_1_state == "DIVERT_BYPASS"
+
+    # Advance until SIG_CLEAN arrives at scanner & SIG_CONTAM travels along Bypass
+    for _ in range(150):
+        router.step(0.1)
+        if router.scanner_active_drum_id == "SIG_CLEAN":
+            break
+    assert router.scanner_active_drum_id == "SIG_CLEAN"
+    res2 = router.submit_scanner_signal("SIG_CLEAN", dose_msvh=0.2, surface_bq_cm2=0.3, damaged=False)
+    assert res2["ok"] is True and res2["route"] == "CLEAN_DIRECT"
+    assert router.diverter_1_state == "STRAIGHT_CLEAN"
+
+    # Advance until both drums reach their robot pickup stations (and verify ZERO decon shutter opens!)
+    for _ in range(400):
+        router.step(0.1)
+        assert router.doors.doors["decon_intake_shutter"].is_closed
+        assert router.doors.doors["decon_pass_shutter"].is_closed
+        assert router.doors.doors["decon_fail_shutter"].is_closed
+
+    assert router.route_counts["DECON_PASS"] == 0
+    assert router.route_counts["DECON_FAIL"] == 0
+    assert router.get_ready_hotcell_drum().spec.drum_id == "SIG_CONTAM"
+    assert router.get_ready_clean_drum().spec.drum_id == "SIG_CLEAN"
+
+    # Simulate live ARM #1 & ARM #2 claiming and completing the arrived conveyor drums
+    c1 = router.claim_clean_pickup_drum()
+    c2 = router.claim_hotcell_bypass_drum()
+    assert c1.state == "CLAIMED_BY_ARM1" and c2.state == "CLAIMED_BY_ARM2"
+    assert router.complete_clean_pickup_drum("SIG_CLEAN") is True
+    assert router.complete_hotcell_bypass_drum("SIG_CONTAM") is True
+    assert len(router.completed_drums) == 2
 
 
 def test_random_waste_drum_intake_covers_low_intermediate_and_damaged():

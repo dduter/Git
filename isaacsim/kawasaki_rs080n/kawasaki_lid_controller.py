@@ -60,24 +60,36 @@ BUILTIN_RG2_REL_PRIMS: Tuple[str, ...] = (
     "right_inner_finger",
 )
 
-# Plug-and-play fastening modes (Option D 8-Jaw Radial Collet Crimping Bell selected as default hot-cell standard)
+# Plug-and-play fastening modes (Hot-Cell Bayonet / Breech-Lock + 2x Anti-Rotation Safety Lock-Bolts locked as default)
 FASTENING_MODES: Tuple[str, ...] = (
+    "BAYONET_LOCK_BOLT",  # LOCKED DEFAULT: 34kg Hot-Cell Bayonet Twist-Lock (25 deg, 95 Nm) + 2x Safety Lock-Bolts (45 Nm)
     "PLACEHOLDER_HOLD",   # Lightweight baseline: clean lid seating + 1.2s seal dwell
     "C_SPLIT_CLAMP",      # Option C: 35kg hydraulic split-ring C-clamp + toggle lever lock
-    "D_COLLET_CRIMP",     # Option D (LOCKED DEFAULT): 32kg 8-jaw radial collet crimping bell (zero loose bolts)
+    "D_COLLET_CRIMP",     # Option D: 32kg 8-jaw radial collet crimping bell
     "E_ORBITAL_WELD",     # Option E: 22kg orbital circumferential seam welding torch
     "F_SERVO_CGUN",       # Option F: 45kg 4-point (90-deg) servo C-frame clinching gun
 )
 FASTENING_TOOL_MASS_KG: Dict[str, float] = {
+    "BAYONET_LOCK_BOLT": 34.0,
     "PLACEHOLDER_HOLD": 18.0,
     "C_SPLIT_CLAMP": 35.0,
     "D_COLLET_CRIMP": 32.0,
     "E_ORBITAL_WELD": 22.0,
     "F_SERVO_CGUN": 45.0,
 }
+# Real Hot-Cell Bayonet / Breech-Lock + Dual Anti-Rotation Safety Lock-Bolt parameters
+BAYONET_NUM_LUGS: int = 6
+BAYONET_TWIST_ANGLE_DEG: float = 25.0      # 6-lug breech-lock rotation angle (entry -25 deg -> locked 0 deg)
+BAYONET_GASKET_PRELOAD_M: float = 0.008    # 8 mm axial EPDM/metal O-ring gasket compression
+BAYONET_PRELOAD_FORCE_N: float = 1200.0    # Nominal axial preload during bayonet twist
+BAYONET_NOMINAL_TORQUE_NM: float = 95.0    # Cam-lock seating torque at 25.0 deg stop
+BAYONET_LOCK_BOLT_RADIUS_M: float = 0.305  # Diametrically opposed safety lock-bolts on lid rim
+BAYONET_LOCK_BOLT_ANGLES_DEG: Tuple[float, float] = (-45.0, 135.0)  # SE & NW (180 deg apart, optimal RS080N reach)
+BAYONET_LOCK_BOLT_TORQUE_NM: float = 45.0  # Captive M12 anti-rotation lock-bolt target torque
+BAYONET_LOCK_BOLT_TRAVEL_M: float = 0.018  # 18 mm physical downward thread engagement
 COLLET_NUM_JAWS: int = 8
-COLLET_JAW_OPEN_R_M: float = 0.445         # Clears 356.5mm lid rim + 88.5mm radial margin
-COLLET_JAW_CRIMP_R_M: float = 0.365        # Snug coaxial radial crimp onto 356.5mm lid lip
+COLLET_JAW_OPEN_R_M: float = 0.445
+COLLET_JAW_CRIMP_R_M: float = 0.365
 COLLET_NOMINAL_PRESSURE_BAR: float = 180.0
 
 ARM3_PLINTH_Z_M: float = 0.35
@@ -411,9 +423,9 @@ class KawasakiLidPlanner:
         )
         self.base_yaw_deg: float = float(c3.get("yaw_deg", 180.0))
         self.reach_m: float = float(c3.get("reach_m", 2.10))
-        self.fastening_mode: str = str(c3.get("fastening_mode", "D_COLLET_CRIMP")).upper()
+        self.fastening_mode: str = str(c3.get("fastening_mode", "BAYONET_LOCK_BOLT")).upper()
         if self.fastening_mode not in FASTENING_MODES:
-            self.fastening_mode = "D_COLLET_CRIMP"
+            self.fastening_mode = "BAYONET_LOCK_BOLT"
 
         self.lid_magazine_xy: Tuple[float, float] = tuple(map(float, hc["lid_magazine_xy"]))
         self.overpack_load_xy: Tuple[float, float] = tuple(map(float, hc["overpack_load_xy"]))
@@ -526,18 +538,115 @@ class KawasakiLidPlanner:
 
         slow_zone_z = z_seat + 0.055  # Final 55 mm gasket seating at 0.045 m/s (zero drop / bounce)
 
-        if mode == "D_COLLET_CRIMP":
-            # 3-Stage Radial Collet Crimping Bell sequence (zero loose fasteners, coaxial 8-jaw crimp):
-            #   1) Close all 8 radial collet jaws smoothly onto 356.5mm lid lip (0.80s)
-            #   2) Hold 180 bar crimp pressure + J6 +/-8 deg wrist torque-lock verification (0.95s -> seals overpack!)
-            #   3) Retract all 8 radial collet jaws outward before vertical lift (0.65s)
+        if mode == "BAYONET_LOCK_BOLT":
+            # Real Hot-Cell Bayonet / Breech-Lock Twist (25 deg) + 2x Anti-Rotation Safety Lock-Bolts (SE & NW):
+            #   1) Align wrist to -25 deg lug entry phase at Z_seat
+            #   2) Apply -8 mm axial EPDM/metal O-ring gasket preload (1,200 N)
+            #   3) Twist J6 by +25.0 deg under preload -> 6 bayonet lugs cam-lock under breech collar (95 Nm)
+            #   4) Release lid lifter, lift +145 mm, transit & torque Safety Lock-Bolt #1 (SE, -45 deg, 45 Nm)
+            #   5) Transit across lid & torque Safety Lock-Bolt #2 (NW, +135 deg, 45 Nm) -> verify & seal!
+            q_preload_dict = ik_down_rs080n(
+                self.chain,
+                (self.overpack_load_xy[0], self.overpack_load_xy[1], z_seat - BAYONET_GASKET_PRELOAD_M),
+                base_xyz=self.base_xyz,
+                base_yaw_deg=self.base_yaw_deg,
+                q0_deg=down_seat[-1],
+            )
+            q_preload = _q_to_arr(q_preload_dict)
+            base_j6 = float(q_op_seat[5])
+            j6_entry = max(-345.0, min(320.0, base_j6 - BAYONET_TWIST_ANGLE_DEG))
+            j6_locked = j6_entry + BAYONET_TWIST_ANGLE_DEG
+
+            q_seat_entry = q_op_seat.copy()
+            q_seat_entry[5] = j6_entry
+            q_preload_entry = q_preload.copy()
+            q_preload_entry[5] = j6_entry
+            q_preload_locked = q_preload.copy()
+            q_preload_locked[5] = j6_locked
+
+            z_bolt_hover = z_seat + 0.145
+            z_bolt_engage = z_seat + 0.030
+            q_center_hover = _q_to_arr(
+                ik_down_rs080n(
+                    self.chain,
+                    (self.overpack_load_xy[0], self.overpack_load_xy[1], z_bolt_hover),
+                    base_xyz=self.base_xyz,
+                    base_yaw_deg=self.base_yaw_deg,
+                    q0_deg=q_preload_dict,
+                )
+            )
+            q_center_hover[5] = j6_locked
+
+            def _bolt_qs(ang_deg: float, seed_arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+                rad = math.radians(ang_deg)
+                bx = self.overpack_load_xy[0] + BAYONET_LOCK_BOLT_RADIUS_M * math.cos(rad)
+                by = self.overpack_load_xy[1] + BAYONET_LOCK_BOLT_RADIUS_M * math.sin(rad)
+                seed_d = {n: float(v) for n, v in zip(KAWASAKI_JOINT_NAMES, seed_arr)}
+                qh_d = ik_down_rs080n(
+                    self.chain, (bx, by, z_bolt_hover), base_xyz=self.base_xyz, base_yaw_deg=self.base_yaw_deg, q0_deg=seed_d
+                )
+                qb_d = ik_down_rs080n(
+                    self.chain, (bx, by, z_bolt_engage), base_xyz=self.base_xyz, base_yaw_deg=self.base_yaw_deg, q0_deg=qh_d
+                )
+                qh = _q_to_arr(qh_d)
+                qb = _q_to_arr(qb_d)
+                # Spin nutrunner J6 safely by +/-180 deg inside [-350, +350] limits
+                spin_dir = 1.0 if (float(qb[5]) + 180.0) <= 350.0 else -1.0
+                qb_spun = qb.copy()
+                qb_spun[5] = float(qb[5]) + spin_dir * 180.0
+                qh_out = qh.copy()
+                qh_out[5] = qb_spun[5]
+                return qh, qb, qb_spun, qh_out
+
+            qb1_h, qb1_down, qb1_spun, qb1_h_out = _bolt_qs(BAYONET_LOCK_BOLT_ANGLES_DEG[0], q_center_hover)
+            qb2_h, qb2_down, qb2_spun, qb2_h_out = _bolt_qs(BAYONET_LOCK_BOLT_ANGLES_DEG[1], qb1_h_out)
+
+            fasten_segments: List[LidPhaseSegment] = [
+                _smoothstep_seg("FASTEN_BAYONET_LUG_ALIGN", q_op_seat, q_seat_entry, 0.55, lid_grasped=True),
+                _smoothstep_seg("FASTEN_BAYONET_PRELOAD", q_seat_entry, q_preload_entry, 0.60, lid_grasped=True),
+                _smoothstep_seg("FASTEN_BAYONET_TWIST_LOCK", q_preload_entry, q_preload_locked, 1.35, lid_grasped=True),
+                _smoothstep_seg("FASTEN_BAYONET_RELEASE_LIFT", q_preload_locked, q_center_hover, 0.45, lid_grasped=False),
+                _smoothstep_seg("FASTEN_BOLT1_APPROACH", q_center_hover, qb1_h, 0.80, lid_grasped=False),
+                _smoothstep_seg("FASTEN_BOLT1_DESCEND", qb1_h, qb1_down, 0.45, lid_grasped=False),
+                _smoothstep_seg("FASTEN_BOLT1_TORQUE", qb1_down, qb1_spun, 0.95, lid_grasped=False),
+                _smoothstep_seg("FASTEN_BOLT1_RETRACT", qb1_spun, qb1_h_out, 0.40, lid_grasped=False),
+                _smoothstep_seg("FASTEN_BOLT2_APPROACH", qb1_h_out, qb2_h, 0.90, lid_grasped=False),
+                _smoothstep_seg("FASTEN_BOLT2_DESCEND", qb2_h, qb2_down, 0.45, lid_grasped=False),
+                _smoothstep_seg("FASTEN_BOLT2_TORQUE", qb2_down, qb2_spun, 0.95, lid_grasped=False),
+                _smoothstep_seg(
+                    "FASTEN_BOLT2_VERIFY_RETRACT",
+                    qb2_spun,
+                    qb2_h_out,
+                    0.45,
+                    lid_grasped=False,
+                    seals_overpack_on_end=True,
+                ),
+            ]
+            post_fasten_segments: List[LidPhaseSegment] = [
+                _smoothstep_seg("RETRACT_ABOVE_SEALED_OVERPACK", qb2_h_out, q_op_top, 0.90, lid_grasped=False),
+                _smoothstep_seg("RETURN_NE_SAFE_HOME", q_op_top, self.home_q_arr, 2.20, lid_grasped=False),
+            ]
+        elif mode == "D_COLLET_CRIMP":
             q_j6_cw = q_op_seat.copy()
             q_j6_cw[5] = max(-355.0, min(355.0, float(q_op_seat[5]) + 8.0))
-            fasten_segments: List[LidPhaseSegment] = [
+            fasten_segments = [
                 _hold_seg("FASTEN_D_COLLET_CLOSE", q_op_seat, 0.80, lid_grasped=True),
                 _smoothstep_seg("FASTEN_D_COLLET_VERIFY", q_op_seat, q_j6_cw, 0.48, lid_grasped=True),
                 _smoothstep_seg("FASTEN_D_COLLET_LOCK", q_j6_cw, q_op_seat, 0.47, lid_grasped=True),
                 _hold_seg("FASTEN_D_COLLET_OPEN", q_op_seat, 0.65, lid_grasped=True, seals_overpack_on_end=True),
+            ]
+            post_fasten_segments = [
+                _hold_seg("RELEASE_LID_PICKUP_PAD", q_op_seat, 0.35, lid_grasped=False),
+                _vertical_line_seg(
+                    self.chain,
+                    "RETRACT_ABOVE_SEALED_OVERPACK",
+                    up_retract,
+                    self.base_xyz,
+                    self.base_yaw_deg,
+                    lambda _z: 0.24,
+                    lid_grasped=False,
+                ),
+                _smoothstep_seg("RETURN_NE_SAFE_HOME", q_op_top, self.home_q_arr, 2.40, lid_grasped=False),
             ]
         else:
             fasten_seg_name = (
@@ -546,6 +655,19 @@ class KawasakiLidPlanner:
             fasten_dwell_sec = 1.20 if mode == "PLACEHOLDER_HOLD" else 2.20
             fasten_segments = [
                 _hold_seg(fasten_seg_name, q_op_seat, fasten_dwell_sec, lid_grasped=True, seals_overpack_on_end=True),
+            ]
+            post_fasten_segments = [
+                _hold_seg("RELEASE_LID_PICKUP_PAD", q_op_seat, 0.35, lid_grasped=False),
+                _vertical_line_seg(
+                    self.chain,
+                    "RETRACT_ABOVE_SEALED_OVERPACK",
+                    up_retract,
+                    self.base_xyz,
+                    self.base_yaw_deg,
+                    lambda _z: 0.24,
+                    lid_grasped=False,
+                ),
+                _smoothstep_seg("RETURN_NE_SAFE_HOME", q_op_top, self.home_q_arr, 2.40, lid_grasped=False),
             ]
 
         segments: List[LidPhaseSegment] = [
@@ -580,17 +702,7 @@ class KawasakiLidPlanner:
                 lid_grasped=True,
             ),
             *fasten_segments,
-            _hold_seg("RELEASE_LID_PICKUP_PAD", q_op_seat, 0.35, lid_grasped=False),
-            _vertical_line_seg(
-                self.chain,
-                "RETRACT_ABOVE_SEALED_OVERPACK",
-                up_retract,
-                self.base_xyz,
-                self.base_yaw_deg,
-                lambda _z: 0.24,
-                lid_grasped=False,
-            ),
-            _smoothstep_seg("RETURN_NE_SAFE_HOME", q_op_top, self.home_q_arr, 2.40, lid_grasped=False),
+            *post_fasten_segments,
         ]
 
         return KawasakiLidTrajectoryPlan(
@@ -617,8 +729,19 @@ class KawasakiLidExecutor:
         self.lid_grasped: bool = False
         self.overpack_lid_seated: bool = False
         self.overpack_lid_sealed: bool = False
-        self.collet_jaw_stroke: float = 0.0       # 0.0 = open (R=0.445m), 1.0 = crimped (R=0.365m)
-        self.collet_pressure_bar: float = 0.0     # Hydraulic radial crimp pressure (nominal 180 bar)
+        # Hot-Cell Bayonet / Breech-Lock + 2x Anti-Rotation Safety Lock-Bolt telemetry
+        self.bayonet_twist_deg: float = 0.0
+        self.bayonet_preload_n: float = 0.0
+        self.bayonet_torque_nm: float = 0.0
+        self.lock_bolt_1_progress: float = 0.0
+        self.lock_bolt_1_nm: float = 0.0
+        self.lock_bolt_2_progress: float = 0.0
+        self.lock_bolt_2_nm: float = 0.0
+        self.bayonet_lock_verified: bool = False
+        self.nutrunner_spindle_extended: bool = False
+        # Optional legacy Option D collet telemetry
+        self.collet_jaw_stroke: float = 0.0
+        self.collet_pressure_bar: float = 0.0
         self.collet_lock_verified: bool = False
         self.paused_reason: str = ""
         self.completed_count: int = 0
@@ -642,6 +765,15 @@ class KawasakiLidExecutor:
         self.lid_grasped = False
         self.overpack_lid_seated = False
         self.overpack_lid_sealed = False
+        self.bayonet_twist_deg = 0.0
+        self.bayonet_preload_n = 0.0
+        self.bayonet_torque_nm = 0.0
+        self.lock_bolt_1_progress = 0.0
+        self.lock_bolt_1_nm = 0.0
+        self.lock_bolt_2_progress = 0.0
+        self.lock_bolt_2_nm = 0.0
+        self.bayonet_lock_verified = False
+        self.nutrunner_spindle_extended = False
         self.collet_jaw_stroke = 0.0
         self.collet_pressure_bar = 0.0
         self.collet_lock_verified = False
@@ -700,9 +832,64 @@ class KawasakiLidExecutor:
         span = float(ts[i + 1] - ts[i])
         f = (t - float(ts[i])) / span if span > 1e-9 else 1.0
         self.current_q_deg = qs[i] + (qs[i + 1] - qs[i]) * f
-        # Update 8-Jaw Radial Collet Crimping Bell stroke, pressure & torque-lock state
+        # Update Bayonet / Breech-Lock + Dual Safety Lock-Bolt & legacy Collet telemetry
         seg_frac = min(1.0, max(0.0, self.seg_elapsed / max(1e-6, seg.duration_sec)))
-        if seg.name == "FASTEN_D_COLLET_CLOSE":
+        if seg.name == "FASTEN_BAYONET_LUG_ALIGN":
+            self.overpack_lid_seated = True
+            self.bayonet_twist_deg = 0.0
+            self.bayonet_preload_n = 0.0
+            self.bayonet_torque_nm = 0.0
+            self.nutrunner_spindle_extended = False
+        elif seg.name == "FASTEN_BAYONET_PRELOAD":
+            self.overpack_lid_seated = True
+            self.bayonet_preload_n = BAYONET_PRELOAD_FORCE_N * seg_frac
+            self.nutrunner_spindle_extended = False
+        elif seg.name == "FASTEN_BAYONET_TWIST_LOCK":
+            self.overpack_lid_seated = True
+            self.bayonet_preload_n = BAYONET_PRELOAD_FORCE_N
+            self.bayonet_twist_deg = BAYONET_TWIST_ANGLE_DEG * seg_frac
+            self.bayonet_torque_nm = BAYONET_NOMINAL_TORQUE_NM * (seg_frac ** 1.35)
+            self.nutrunner_spindle_extended = False
+        elif seg.name == "FASTEN_BAYONET_RELEASE_LIFT":
+            self.overpack_lid_seated = True
+            self.bayonet_twist_deg = BAYONET_TWIST_ANGLE_DEG
+            self.bayonet_preload_n = BAYONET_PRELOAD_FORCE_N * (1.0 - seg_frac)
+            self.bayonet_torque_nm = 0.0
+            self.nutrunner_spindle_extended = seg_frac >= 0.4
+        elif seg.name in ("FASTEN_BOLT1_APPROACH", "FASTEN_BOLT1_DESCEND"):
+            self.overpack_lid_seated = True
+            self.bayonet_twist_deg = BAYONET_TWIST_ANGLE_DEG
+            self.nutrunner_spindle_extended = True
+        elif seg.name == "FASTEN_BOLT1_TORQUE":
+            self.overpack_lid_seated = True
+            self.bayonet_twist_deg = BAYONET_TWIST_ANGLE_DEG
+            self.nutrunner_spindle_extended = True
+            self.lock_bolt_1_progress = seg_frac
+            self.lock_bolt_1_nm = BAYONET_LOCK_BOLT_TORQUE_NM * seg_frac
+        elif seg.name in ("FASTEN_BOLT1_RETRACT", "FASTEN_BOLT2_APPROACH", "FASTEN_BOLT2_DESCEND"):
+            self.overpack_lid_seated = True
+            self.bayonet_twist_deg = BAYONET_TWIST_ANGLE_DEG
+            self.lock_bolt_1_progress = 1.0
+            self.lock_bolt_1_nm = BAYONET_LOCK_BOLT_TORQUE_NM
+            self.nutrunner_spindle_extended = True
+        elif seg.name == "FASTEN_BOLT2_TORQUE":
+            self.overpack_lid_seated = True
+            self.bayonet_twist_deg = BAYONET_TWIST_ANGLE_DEG
+            self.lock_bolt_1_progress = 1.0
+            self.lock_bolt_1_nm = BAYONET_LOCK_BOLT_TORQUE_NM
+            self.nutrunner_spindle_extended = True
+            self.lock_bolt_2_progress = seg_frac
+            self.lock_bolt_2_nm = BAYONET_LOCK_BOLT_TORQUE_NM * seg_frac
+        elif seg.name == "FASTEN_BOLT2_VERIFY_RETRACT":
+            self.overpack_lid_seated = True
+            self.bayonet_twist_deg = BAYONET_TWIST_ANGLE_DEG
+            self.lock_bolt_1_progress = 1.0
+            self.lock_bolt_1_nm = BAYONET_LOCK_BOLT_TORQUE_NM
+            self.lock_bolt_2_progress = 1.0
+            self.lock_bolt_2_nm = BAYONET_LOCK_BOLT_TORQUE_NM
+            self.bayonet_lock_verified = True
+            self.nutrunner_spindle_extended = seg_frac < 0.7
+        elif seg.name == "FASTEN_D_COLLET_CLOSE":
             self.overpack_lid_seated = True
             self.collet_jaw_stroke = seg_frac
             self.collet_pressure_bar = COLLET_NOMINAL_PRESSURE_BAR * seg_frac
@@ -718,6 +905,7 @@ class KawasakiLidExecutor:
         else:
             self.collet_jaw_stroke = 0.0
             self.collet_pressure_bar = 0.0
+            self.nutrunner_spindle_extended = False
 
         is_moving = len(qs) > 2 or not np.allclose(qs[0], qs[-1])
         return (self.current_q_deg.copy(), self.lid_grasped, is_moving)
@@ -728,10 +916,16 @@ class KawasakiLidExecutor:
             "model": "Kawasaki_RS080N",
             "phase": self.current_phase,
             "busy": self.is_busy,
-            "fastening_mode": self.active_plan.fastening_mode if self.active_plan else "D_COLLET_CRIMP",
+            "fastening_mode": self.active_plan.fastening_mode if self.active_plan else "BAYONET_LOCK_BOLT",
             "lid_grasped": self.lid_grasped,
             "overpack_lid_seated": self.overpack_lid_seated,
             "overpack_lid_sealed": self.overpack_lid_sealed,
+            "bayonet_twist_deg": round(float(self.bayonet_twist_deg), 2),
+            "bayonet_preload_n": round(float(self.bayonet_preload_n), 1),
+            "bayonet_torque_nm": round(float(self.bayonet_torque_nm), 1),
+            "lock_bolt_1_nm": round(float(self.lock_bolt_1_nm), 1),
+            "lock_bolt_2_nm": round(float(self.lock_bolt_2_nm), 1),
+            "bayonet_lock_verified": self.bayonet_lock_verified,
             "collet_jaw_stroke": round(float(self.collet_jaw_stroke), 3),
             "collet_pressure_bar": round(float(self.collet_pressure_bar), 1),
             "collet_lock_verified": self.collet_lock_verified,
@@ -766,10 +960,11 @@ class KawasakiLidRig:
         self._dof_indices: List[int] = []
         self._prev_full: Optional[np.ndarray] = None
         self._carried_lid_prim_path = f"{prim_path}/link6/ModularLidToolAdapter/CarriedOverpackLid"
-        self._collet_jaw_ops: List[Tuple[float, float, object]] = []
-        self._collet_collar_op = None
-        self._collet_led_shader = None
-        self._last_jaw_stroke: float = -1.0
+        self._nutrunner_spindle_op = None
+        self._bayonet_led_shader = None
+        self._bayonet_ring_rot_op = None
+        self._lock_bolt_ops: List[Tuple[float, float, float, object]] = []
+        self._last_anim_key: Tuple = ()
         self._remaining_magazine_lids: int = 6
         self._seal_latched_this_cycle: bool = False
 
@@ -882,15 +1077,41 @@ class KawasakiLidRig:
                 return c
 
             _cyl("IsoFlangePlate", 0.020, 0.095, 0.040, m_dark)
-            _cyl("ModularToolInterfaceBell", 0.090, 0.145, 0.100, m_accent)
-            _cyl("VacuumSuctionPlate", 0.160, 0.220, 0.040, m_dark)
-            # Option D: 8-Jaw Radial Collet Crimping Bell (visual-only collide=False -> 0% extra physics cost)
-            _cyl("ColletUpperRing", 0.145, 0.430, 0.036, m_dark)
-            collar = _cyl("HydraulicActuatorCollar", 0.175, 0.445, 0.030, m_accent)
-            self._collet_collar_op = UsdGeom.Xformable(collar).GetOrderedXformOps()[0]
+            _cyl("ModularToolInterfaceBell", 0.080, 0.135, 0.085, m_accent)
+            # Hot-Cell Bayonet / Breech-Lock Torque Drive Hub + 3 Machined Drive Dogs + Retractable Servo Nutrunner
+            _cyl("BayonetDrivePlate", 0.145, 0.255, 0.036, m_dark)
+            _cyl("VacuumLifterCore", 0.168, 0.130, 0.022, m_dark)
+            for d_idx in range(3):
+                ang = (2.0 * math.pi * d_idx) / 3.0
+                ca, sa = math.cos(ang), math.sin(ang)
+                dog = UsdGeom.Cube.Define(self.stage, f"{ad_root}/BayonetDriveDog_{d_idx}")
+                dog.CreateSizeAttr(1.0)
+                dxf = UsdGeom.Xformable(dog)
+                dxf.AddTranslateOp().Set(Gf.Vec3d(ca * 0.215, sa * 0.215, 0.172))
+                dxf.AddRotateZOp().Set(math.degrees(ang))
+                dxf.AddScaleOp().Set(Gf.Vec3f(0.055, 0.042, 0.048))
+                UsdShade.MaterialBindingAPI.Apply(dog.GetPrim()).Bind(m_accent)
 
-            # 360-degree Seal Status LED Ring (Idle Grey -> Crimping Amber -> Verified Green)
-            led_mpath = "/World/Robots/Looks/KawasakiColletLed"
+            # Retractable Coaxial Servo Nutrunner Spindle + Hex Socket (extends +45mm during Safety Lock-Bolt torquing)
+            spindle_xf = UsdGeom.Xform.Define(self.stage, f"{ad_root}/ServoNutrunnerSpindle")
+            self._nutrunner_spindle_op = UsdGeom.Xformable(spindle_xf).AddTranslateOp()
+            self._nutrunner_spindle_op.Set(Gf.Vec3d(0.0, 0.0, 0.0))
+            m_brass = _mat("/World/Robots/Looks/KawasakiNutrunnerBrass", (0.84, 0.66, 0.22), 0.75, 0.32)
+            s_body = UsdGeom.Cylinder.Define(self.stage, f"{ad_root}/ServoNutrunnerSpindle/Body")
+            s_body.CreateAxisAttr("Z")
+            s_body.CreateRadiusAttr(0.032)
+            s_body.CreateHeightAttr(0.095)
+            UsdGeom.Xformable(s_body).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 0.135))
+            UsdShade.MaterialBindingAPI.Apply(s_body.GetPrim()).Bind(m_dark)
+            s_tip = UsdGeom.Cylinder.Define(self.stage, f"{ad_root}/ServoNutrunnerSpindle/HexSocket")
+            s_tip.CreateAxisAttr("Z")
+            s_tip.CreateRadiusAttr(0.022)
+            s_tip.CreateHeightAttr(0.045)
+            UsdGeom.Xformable(s_tip).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 0.195))
+            UsdShade.MaterialBindingAPI.Apply(s_tip.GetPrim()).Bind(m_brass)
+
+            # 360-degree Seal Status LED Ring (Blue Idle -> Amber Bayonet Twist -> Cyan Bolt Torque -> Green Verified)
+            led_mpath = "/World/Robots/Looks/KawasakiBayonetLed"
             led_mat = UsdShade.Material.Define(self.stage, led_mpath)
             led_sh = UsdShade.Shader.Define(self.stage, f"{led_mpath}/Shader")
             led_sh.CreateIdAttr("UsdPreviewSurface")
@@ -898,22 +1119,8 @@ class KawasakiLidRig:
             led_sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.10, 0.35, 0.50))
             led_sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.30)
             led_mat.CreateSurfaceOutput().ConnectToSource(led_sh.ConnectableAPI(), "surface")
-            self._collet_led_shader = led_sh
-            _cyl("SealStatusLedRing", 0.120, 0.165, 0.018, led_mat)
-
-            self._collet_jaw_ops = []
-            for j_idx in range(COLLET_NUM_JAWS):
-                ang = (2.0 * math.pi * j_idx) / COLLET_NUM_JAWS
-                ca, sa = math.cos(ang), math.sin(ang)
-                jaw = UsdGeom.Cube.Define(self.stage, f"{ad_root}/ColletJaw_{j_idx}")
-                jaw.CreateSizeAttr(1.0)
-                jxf = UsdGeom.Xformable(jaw)
-                t_op = jxf.AddTranslateOp()
-                t_op.Set(Gf.Vec3d(ca * COLLET_JAW_OPEN_R_M, sa * COLLET_JAW_OPEN_R_M, 0.215))
-                jxf.AddRotateZOp().Set(math.degrees(ang))
-                jxf.AddScaleOp().Set(Gf.Vec3f(0.055, 0.095, 0.115))
-                UsdShade.MaterialBindingAPI.Apply(jaw.GetPrim()).Bind(m_accent if j_idx % 2 == 0 else m_dark)
-                self._collet_jaw_ops.append((ca, sa, t_op))
+            self._bayonet_led_shader = led_sh
+            _cyl("SealStatusLedRing", 0.115, 0.155, 0.018, led_mat)
 
             carried_lid = _cyl(
                 "CarriedOverpackLid",
@@ -959,6 +1166,9 @@ class KawasakiLidRig:
             fastening_mode=fastening_mode,
         )
         self._seal_latched_this_cycle = False
+        self._bayonet_ring_rot_op = None
+        self._lock_bolt_ops = []
+        self._last_anim_key = ()
         self.executor.start_plan(plan)
         return plan
 
@@ -1028,6 +1238,8 @@ class KawasakiLidRig:
             if overpack_prim_path:
                 op_prim = self.stage.GetPrimAtPath(overpack_prim_path)
                 if op_prim and op_prim.IsValid():
+                    from pxr import Gf, UsdShade
+
                     switched = False
                     try:
                         vsets = op_prim.GetVariantSets()
@@ -1036,46 +1248,99 @@ class KawasakiLidRig:
                             switched = True
                     except Exception:
                         pass
+                    rim_z = 0.955 if overpack_prim_path.endswith("Overpack320L") else (0.15 + 0.955)
+                    m_lid = self.stage.GetPrimAtPath("/World/Robots/Looks/CarriedOverpackLidSilver")
+                    m_acc = self.stage.GetPrimAtPath("/World/Robots/Looks/KawasakiToolAccent")
+                    m_brass = self.stage.GetPrimAtPath("/World/Robots/Looks/KawasakiNutrunnerBrass")
                     if not switched:
-                        # Fallback visual lid for procedural ActiveOverpackInCell (e.g. --only arm3 mode)
-                        from pxr import Gf, UsdShade
-                        lid_p = f"{overpack_prim_path}/SeatedColletLid"
+                        lid_p = f"{overpack_prim_path}/SeatedBayonetLid"
                         if not self.stage.GetPrimAtPath(lid_p).IsValid():
                             lc = UsdGeom.Cylinder.Define(self.stage, lid_p)
                             lc.CreateAxisAttr("Z")
                             lc.CreateRadiusAttr(float(OVERPACK_LID_RADIUS_M + 0.014))
                             lc.CreateHeightAttr(float(OVERPACK_LID_THICKNESS_M))
                             UsdGeom.Xformable(lc).AddTranslateOp().Set(
-                                Gf.Vec3d(0.0, 0.0, 0.15 + 0.955 + OVERPACK_LID_THICKNESS_M * 0.5)
+                                Gf.Vec3d(0.0, 0.0, rim_z + OVERPACK_LID_THICKNESS_M * 0.5)
                             )
-                            m_lid = self.stage.GetPrimAtPath("/World/Robots/Looks/CarriedOverpackLidSilver")
                             if m_lid and m_lid.IsValid():
                                 UsdShade.MaterialBindingAPI.Apply(lc.GetPrim()).Bind(UsdShade.Material(m_lid))
                         else:
                             UsdGeom.Imageable(self.stage.GetPrimAtPath(lid_p)).MakeVisible()
 
+                    # Spawn 3D Rotating 6-Lug Bayonet Breech Ring + 2x Descending Anti-Rotation Safety Lock-Bolts!
+                    bay_root = f"{overpack_prim_path}/BayonetLockHardware"
+                    if not self.stage.GetPrimAtPath(bay_root).IsValid():
+                        bx_xf = UsdGeom.Xform.Define(self.stage, bay_root)
+                        UsdGeom.Xformable(bx_xf).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, rim_z + 0.032))
+                        self._bayonet_ring_rot_op = UsdGeom.Xformable(bx_xf).AddRotateZOp()
+                        self._bayonet_ring_rot_op.Set(0.0)
+                        for l_idx in range(BAYONET_NUM_LUGS):
+                            ang = (2.0 * math.pi * l_idx) / BAYONET_NUM_LUGS
+                            ca, sa = math.cos(ang), math.sin(ang)
+                            lug = UsdGeom.Cube.Define(self.stage, f"{bay_root}/BayonetLug_{l_idx}")
+                            lug.CreateSizeAttr(1.0)
+                            lxf = UsdGeom.Xformable(lug)
+                            lxf.AddTranslateOp().Set(Gf.Vec3d(ca * (OVERPACK_LID_RADIUS_M + 0.012), sa * (OVERPACK_LID_RADIUS_M + 0.012), 0.0))
+                            lxf.AddRotateZOp().Set(math.degrees(ang))
+                            lxf.AddScaleOp().Set(Gf.Vec3f(0.048, 0.082, 0.034))
+                            if m_acc and m_acc.IsValid():
+                                UsdShade.MaterialBindingAPI.Apply(lug.GetPrim()).Bind(UsdShade.Material(m_acc))
+                        # 2x Diametrically Opposite Captive Anti-Rotation Safety Lock-Bolts (SE -45 deg, NW +135 deg)
+                        self._lock_bolt_ops = []
+                        bolt_root = f"{overpack_prim_path}/BayonetSafetyBolts"
+                        UsdGeom.Xform.Define(self.stage, bolt_root)
+                        for b_idx, ang_deg in enumerate(BAYONET_LOCK_BOLT_ANGLES_DEG):
+                            rad = math.radians(ang_deg)
+                            bx_l = BAYONET_LOCK_BOLT_RADIUS_M * math.cos(rad)
+                            by_l = BAYONET_LOCK_BOLT_RADIUS_M * math.sin(rad)
+                            bz_top = rim_z + 0.056
+                            bolt = UsdGeom.Cylinder.Define(self.stage, f"{bolt_root}/SafetyLockBolt_{b_idx + 1}")
+                            bolt.CreateAxisAttr("Z")
+                            bolt.CreateRadiusAttr(0.022)
+                            bolt.CreateHeightAttr(0.042)
+                            bt_op = UsdGeom.Xformable(bolt).AddTranslateOp()
+                            bt_op.Set(Gf.Vec3d(bx_l, by_l, bz_top))
+                            if m_brass and m_brass.IsValid():
+                                UsdShade.MaterialBindingAPI.Apply(bolt.GetPrim()).Bind(UsdShade.Material(m_brass))
+                            self._lock_bolt_ops.append((bx_l, by_l, bz_top, bt_op))
+
         if not grasped and prev_grasped and carried_prim and carried_prim.IsValid():
             UsdGeom.Imageable(carried_prim).MakeInvisible()
 
-        # Animate 8-Jaw Radial Collet Crimping Bell & Seal Status LED Ring (dirty-checked for max FPS)
-        stroke = float(self.executor.collet_jaw_stroke)
-        if self._collet_jaw_ops and abs(stroke - self._last_jaw_stroke) > 1e-3:
+        # Animate Bayonet 6-Lug Twist (0 -> +25 deg), Retractable Nutrunner Spindle, 2x Lock-Bolts (-18mm), & LED Ring
+        anim_key = (
+            round(float(self.executor.bayonet_twist_deg), 1),
+            round(float(self.executor.lock_bolt_1_progress), 2),
+            round(float(self.executor.lock_bolt_2_progress), 2),
+            bool(self.executor.nutrunner_spindle_extended),
+            bool(self.executor.overpack_lid_sealed or self.executor.bayonet_lock_verified),
+        )
+        if anim_key != self._last_anim_key:
             from pxr import Gf
-            r_cur = COLLET_JAW_OPEN_R_M - (COLLET_JAW_OPEN_R_M - COLLET_JAW_CRIMP_R_M) * stroke
-            for ca, sa, t_op in self._collet_jaw_ops:
-                t_op.Set(Gf.Vec3d(ca * r_cur, sa * r_cur, 0.215))
-            if self._collet_collar_op is not None:
-                self._collet_collar_op.Set(Gf.Vec3d(0.0, 0.0, 0.175 + 0.030 * stroke))
-            if self._collet_led_shader is not None:
-                if self.executor.overpack_lid_sealed or self.executor.collet_lock_verified:
-                    rgb, em = Gf.Vec3f(0.12, 0.88, 0.34), Gf.Vec3f(0.06, 0.55, 0.18)
-                elif stroke > 0.05:
-                    rgb, em = Gf.Vec3f(0.98, 0.65, 0.08), Gf.Vec3f(0.65, 0.35, 0.04)
+
+            if self._bayonet_ring_rot_op is not None:
+                self._bayonet_ring_rot_op.Set(float(self.executor.bayonet_twist_deg))
+            if self._nutrunner_spindle_op is not None:
+                z_ext = 0.045 if self.executor.nutrunner_spindle_extended else 0.0
+                self._nutrunner_spindle_op.Set(Gf.Vec3d(0.0, 0.0, z_ext))
+            if len(self._lock_bolt_ops) == 2:
+                for b_prog, (bx_l, by_l, bz_top, bt_op) in zip(
+                    (self.executor.lock_bolt_1_progress, self.executor.lock_bolt_2_progress),
+                    self._lock_bolt_ops,
+                ):
+                    bt_op.Set(Gf.Vec3d(bx_l, by_l, bz_top - BAYONET_LOCK_BOLT_TRAVEL_M * float(b_prog)))
+            if self._bayonet_led_shader is not None:
+                if self.executor.overpack_lid_sealed or self.executor.bayonet_lock_verified:
+                    rgb, em = Gf.Vec3f(0.12, 0.88, 0.34), Gf.Vec3f(0.06, 0.55, 0.18)  # Green: Sealed & Verified
+                elif self.executor.nutrunner_spindle_extended:
+                    rgb, em = Gf.Vec3f(0.15, 0.85, 0.95), Gf.Vec3f(0.06, 0.48, 0.58)  # Cyan: Safety Lock-Bolt Nutrunner
+                elif self.executor.bayonet_twist_deg > 0.5 or self.executor.bayonet_preload_n > 50.0:
+                    rgb, em = Gf.Vec3f(0.98, 0.65, 0.08), Gf.Vec3f(0.65, 0.35, 0.04)  # Amber: Bayonet Preload/Twist
                 else:
-                    rgb, em = Gf.Vec3f(0.25, 0.72, 0.95), Gf.Vec3f(0.10, 0.35, 0.50)
-                self._collet_led_shader.GetInput("diffuseColor").Set(rgb)
-                self._collet_led_shader.GetInput("emissiveColor").Set(em)
-            self._last_jaw_stroke = stroke
+                    rgb, em = Gf.Vec3f(0.25, 0.72, 0.95), Gf.Vec3f(0.10, 0.35, 0.50)  # Blue: Standby/Carry
+                self._bayonet_led_shader.GetInput("diffuseColor").Set(rgb)
+                self._bayonet_led_shader.GetInput("emissiveColor").Set(em)
+            self._last_anim_key = anim_key
 
         if self.art is not None and self._ctrl is not None:
             full = np.zeros(len(self.art.dof_names), dtype=float)

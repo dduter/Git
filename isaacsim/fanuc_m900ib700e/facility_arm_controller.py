@@ -881,6 +881,7 @@ class FacilityDualArmRig:
         facility_cfg: Dict,
         *,
         spawn_workcell_drums: bool = True,
+        spawn_initial_stand_drums: bool = True,
         enable_arm1: bool = True,
         enable_arm2: bool = True,
     ):
@@ -935,6 +936,7 @@ class FacilityDualArmRig:
         self._overpack_unit_seq: int = 1
         self._arm2_prev_completed: int = 0
         self.pending_arm3_lid_seals: int = 0
+        self._spawn_initial_stand_drums: bool = bool(spawn_initial_stand_drums)
 
         if spawn_workcell_drums:
             self._spawn_workcell_drums_and_overpack()
@@ -958,16 +960,17 @@ class FacilityDualArmRig:
                     visible=False,
                 )
             )
-            spawn_team_band_drum(
-                self.stage,
-                "/World/Robots/WorkcellObjects/CleanPickup_Drum200L",
-                (self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z + 0.002),
-                mass_kg=240.0,
-                label="intermediate",
-                dented=False,
-                serial="2026000801",
-                yaw_deg=90.0,  # Faces +Y directly toward Cam2_CleanPickupVerifier (1.25m close-range barcode read!)
-            )
+            if self._spawn_initial_stand_drums:
+                spawn_team_band_drum(
+                    self.stage,
+                    "/World/Robots/WorkcellObjects/CleanPickup_Drum200L",
+                    (self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z + 0.002),
+                    mass_kg=240.0,
+                    label="intermediate",
+                    dented=False,
+                    serial="2026000801",
+                    yaw_deg=90.0,  # Faces +Y directly toward Cam2_CleanPickupVerifier (1.25m close-range barcode read!)
+                )
 
         if self.enable_arm2:
             for sname, sxy in (
@@ -984,16 +987,17 @@ class FacilityDualArmRig:
                         visible=False,
                     )
                 )
-            spawn_team_band_drum(
-                self.stage,
-                "/World/Robots/WorkcellObjects/HotCellBypass_DamagedDrum200L",
-                (self.planner.bypass_handoff_xy[0], self.planner.bypass_handoff_xy[1], conv_z + 0.002),
-                mass_kg=260.0,
-                label="intermediate",
-                dented=True,
-                dent_seed=11,
-                serial="2026000802",
-            )
+            if self._spawn_initial_stand_drums:
+                spawn_team_band_drum(
+                    self.stage,
+                    "/World/Robots/WorkcellObjects/HotCellBypass_DamagedDrum200L",
+                    (self.planner.bypass_handoff_xy[0], self.planner.bypass_handoff_xy[1], conv_z + 0.002),
+                    mass_kg=260.0,
+                    label="intermediate",
+                    dented=True,
+                    dent_seed=11,
+                    serial="2026000802",
+                )
             op_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"])
             ox, oy = self.planner.overpack_load_xy
             self._active_overpack_t_op, self.hotcell_overpack_prim_path = spawn_overpack_on_1x1_pallet_unit(

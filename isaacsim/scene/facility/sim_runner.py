@@ -255,6 +255,11 @@ def main() -> int:
         print(f"[sim_runner] Exported static USD: {export_path}")
 
     # Spawn live articulated FANUC M-900iB/700E + 4-Hook Radial Gripper on ARM #1 & ARM #2
+    use_conveyor_arm_handoff = (
+        (enable_arm1 or enable_arm2)
+        and (not args.no_auto_intake)
+        and only_mode not in ("arm1", "arm2", "arm3", "carter", "forklift")
+    )
     dual_arms: Optional[FacilityDualArmRig] = None
     if enable_arm1 or enable_arm2:
         try:
@@ -263,12 +268,14 @@ def main() -> int:
                 stage,
                 cfg,
                 spawn_workcell_drums=True,
+                spawn_initial_stand_drums=(not use_conveyor_arm_handoff),
                 enable_arm1=enable_arm1,
                 enable_arm2=enable_arm2,
             )
         except Exception as exc:
             print(f"[sim_runner] WARNING: Live FANUC ARM #1/#2 spawn skipped ({exc}); continuing without live arms")
             dual_arms = None
+            use_conveyor_arm_handoff = False
 
     # Spawn live articulated Kawasaki RS080N (`ARM #3`) for 320L Overpack lid pickup, seating & modular fastening
     arm3_rig: Optional[KawasakiLidRig] = None
@@ -321,7 +328,11 @@ def main() -> int:
             print("[sim_runner] WARNING: Omniverse assets_root unavailable; continuing without Nova Carter USD")
 
     door_ctrl = AutoDoorController(cfg, decon_time_scale=args.decon_time_scale)
-    conv_router = FacilityConveyorRouter(cfg, door_ctrl=door_ctrl)
+    conv_router = FacilityConveyorRouter(
+        cfg,
+        door_ctrl=door_ctrl,
+        external_arm_handoff=use_conveyor_arm_handoff,
+    )
     if not args.no_auto_intake and only_mode not in ("carter", "forklift"):
         conv_router.configure_random_intake(
             enabled=True,
@@ -333,8 +344,8 @@ def main() -> int:
     overpack_ops: Dict[str, object] = {}
     conv_router.newly_spawned_overpacks.clear()  # Initial static/rig overpack already placed on stage
     print(
-        f"[sim_runner] 3-Stage Decon Protocol active: {door_ctrl.protocol_real_total_sec:.0f}s spec "
-        f"@ {door_ctrl.decon_time_scale:.1f}x = {door_ctrl.protocol_real_total_sec / door_ctrl.decon_time_scale:.2f}s demo dwell"
+        f"[sim_runner] Conveyor Signal-Driven Mode: signal_driven={conv_router.signal_driven}, "
+        f"decon_enabled={conv_router.decon_enabled} (Decon Belt OFF), arm_handoff={conv_router.external_arm_handoff}"
     )
 
     ros_node = None
@@ -423,6 +434,22 @@ def main() -> int:
             def _on_conv_cmd(msg: String):
                 try:
                     d = json.loads(msg.data)
+                    cmd = str(d.get("cmd", "inject")).lower()
+                    if cmd == "belt_hold":
+                        conv_router.set_belt_hold(bool(d.get("hold", True)))
+                        print(f"[sim_runner] Conveyor belt_hold={conv_router.belt_hold}")
+                        return
+                    if cmd == "scanner_verdict":
+                        res = conv_router.submit_scanner_signal(
+                            drum_id=d.get("drum_id"),
+                            dose_msvh=d.get("dose_msvh"),
+                            surface_bq_cm2=d.get("surface_bq_cm2"),
+                            damaged=d.get("damaged"),
+                            legal_grade=d.get("legal_grade"),
+                            source="ROS2_CONVEYOR_CMD",
+                        )
+                        print(f"[sim_runner] Scanner verdict -> {res}")
+                        return
                     spec = DrumSpecInput(
                         drum_id=str(d["drum_id"]),
                         legal_grade=str(d.get("legal_grade", "A")),
@@ -447,6 +474,21 @@ def main() -> int:
                     )
                 except Exception as exc:
                     print(f"[sim_runner] Conveyor cmd error: {exc}")
+
+            def _on_scanner_verdict(msg: String):
+                try:
+                    d = json.loads(msg.data)
+                    res = conv_router.submit_scanner_signal(
+                        drum_id=d.get("drum_id"),
+                        dose_msvh=d.get("dose_msvh"),
+                        surface_bq_cm2=d.get("surface_bq_cm2"),
+                        damaged=d.get("damaged"),
+                        legal_grade=d.get("legal_grade"),
+                        source="ROS2_SCANNER_VERDICT",
+                    )
+                    print(f"[sim_runner] /facility/scanner/verdict -> {res}")
+                except Exception as exc:
+                    print(f"[sim_runner] Scanner verdict error: {exc}")
 
             def _on_snap_req(msg: String):
                 pending_snapshots.append(msg.data)
@@ -474,6 +516,7 @@ def main() -> int:
 
             ros_node.create_subscription(String, "/facility/gate/cmd", _on_gate_cmd, 10)
             ros_node.create_subscription(String, "/facility/conveyor/cmd", _on_conv_cmd, 10)
+            ros_node.create_subscription(String, "/facility/scanner/verdict", _on_scanner_verdict, 10)
             ros_node.create_subscription(String, "/nova_carter/snapshot_request", _on_snap_req, 10)
             ros_node.create_subscription(String, "/forklift_b/mission_cmd", _on_forklift_mission_cmd, 10)
             ros_node.create_subscription(Bool, "/forklift_b/estop", _on_forklift_estop, 10)
@@ -504,8 +547,48 @@ def main() -> int:
     world.reset()
     if dual_arms is not None:
         dual_arms.initialize_after_reset()
-        if args.demo_arms:
+        if args.demo_arms and not use_conveyor_arm_handoff:
             dual_arms.start_demo_cycles()
+    if args.demo_arms and use_conveyor_arm_handoff:
+        # Inject 2 deterministic starter drums onto the signal-driven conveyor (1 Damaged Bypass + 1 Clean ILW)
+        # so the conveyor -> scanner -> diverter -> ARM #1 & ARM #2 -> ARM #3 Bayonet pipeline runs immediately!
+        for starter in (
+            DrumSpecInput(
+                drum_id="DRUM_SIGNAL_BYPASS_01",
+                legal_grade="A",
+                dose_msvh=3.10,
+                surface_bq_cm2=0.8,
+                damaged=True,
+                mass_kg=260.0,
+                dent_seed=11,
+                serial="2026000901",
+            ),
+            DrumSpecInput(
+                drum_id="DRUM_SIGNAL_CLEAN_02",
+                legal_grade="A",
+                dose_msvh=0.45,
+                surface_bq_cm2=0.3,
+                damaged=False,
+                mass_kg=240.0,
+                serial="2026000902",
+            ),
+        ):
+            ad_st = conv_router.inject_drum(starter)
+            drum_ops[starter.drum_id] = _spawn_conveyor_drum(
+                starter.drum_id,
+                (ad_st.xy[0], ad_st.xy[1], ad_st.z),
+                ad_st.route,
+                starter.legal_grade,
+                starter.damaged,
+                mass_kg=starter.mass_kg,
+                dent_seed=starter.dent_seed,
+                serial=starter.serial,
+            )
+            conv_router.newly_spawned_drums = [
+                nd for nd in conv_router.newly_spawned_drums if nd.spec.drum_id != starter.drum_id
+            ]
+        # Give starter drums a clear 2.0s lead before random intake adds further drums
+        conv_router._random_intake_timer = max(conv_router._random_intake_timer, 8.0)
     if arm3_rig is not None:
         arm3_rig.initialize_after_reset()
         if args.demo_arms and only_mode == "arm3":
@@ -610,6 +693,49 @@ def main() -> int:
                 return (float(tr[0]), float(tr[1]))
         return None
 
+    def _query_gripper_xyz(arm_key: str) -> Optional[tuple[float, float, float]]:
+        if dual_arms is None:
+            return None
+        from fanuc_m900ib700e.motion import kinematics as fanuc_k
+        from fanuc_m900ib700e.facility_arm_controller import ARM_JOINT_NAMES
+
+        ex = dual_arms.exec_arm1 if arm_key == "arm_1" else dual_arms.exec_arm2
+        bxyz = dual_arms.planner.arm1_base_xyz if arm_key == "arm_1" else dual_arms.planner.arm2_base_xyz
+        qd = {n: float(v) for n, v in zip(ARM_JOINT_NAMES, ex.current_q_deg)}
+        p_loc = fanuc_k.fk(dual_arms.planner.chain, q_deg=qd)[:3, 3]
+        return (float(bxyz[0] + p_loc[0]), float(bxyz[1] + p_loc[1]), float(bxyz[2] + p_loc[2]))
+
+    _ARM_CARRY_PHASES = (
+        "TEST_LIFT_ASCENT",
+        "TEST_LIFT_VERIFY",
+        "ASCEND_PICK_CLEAR",
+        "SWING_TRANSFER",
+        "SWING_TRANSFER_ARC_1",
+        "SWING_TRANSFER_ARC_2",
+        "DESCEND_PLACE_ZERO_DROP",
+    )
+
+    active_arm1_drum_id: Optional[str] = None
+    active_arm1_t_op = None
+    active_arm1_dz: Optional[float] = None
+    active_arm1_place_xyz: Optional[tuple[float, float, float]] = None
+
+    active_arm2_drum_id: Optional[str] = None
+    active_arm2_t_op = None
+    active_arm2_dz: Optional[float] = None
+    active_arm2_place_xyz: Optional[tuple[float, float, float]] = None
+    prev_arm1_completed: int = 0
+    prev_arm2_completed: int = 0
+    # Sync open pallet slots with ForkliftRig's pre-loaded dynamic pallets (Load A has 3 drums -> slot 3 open; Load B has 4 drums -> full)
+    if forklift_rig is not None and (not args.no_forklift_pallets):
+        arm1_open_slots: Dict[str, list[int]] = {"A": [3], "B": []}
+        for pre_id in ("PRELOAD_A0", "PRELOAD_A1", "PRELOAD_A2"):
+            conv_router.pallet_load_a.add_drum(pre_id)
+        for pre_id in ("PRELOAD_B0", "PRELOAD_B1", "PRELOAD_B2", "PRELOAD_B3"):
+            conv_router.pallet_load_b.add_drum(pre_id)
+    else:
+        arm1_open_slots = {"A": [0, 1, 2, 3], "B": [0, 1, 2, 3]}
+
     try:
         while sim_app.is_running():
             world.step(render=True)
@@ -643,8 +769,114 @@ def main() -> int:
                     arm3_in_shared_zone=arm3_busy_now,
                     delegate_lid_to_arm3=arm3_active,
                 )
+                # Signal-driven Conveyor -> ARM #1 & ARM #2 Physical Drum Handoff (exact Gripper-TCP carry + seated placement):
+                if use_conveyor_arm_handoff:
+                    if active_arm1_drum_id and active_arm1_t_op is not None:
+                        p1 = str(last_arm1_status.get("phase", "")) if last_arm1_status else ""
+                        if p1 in _ARM_CARRY_PHASES:
+                            g1 = _query_gripper_xyz("arm_1")
+                            if g1 is not None:
+                                if active_arm1_dz is None:
+                                    d1 = conv_router.active_drums.get(active_arm1_drum_id)
+                                    active_arm1_dz = (float(d1.z) if d1 else 0.65) - g1[2]
+                                active_arm1_t_op.Set(Gf.Vec3d(g1[0], g1[1], g1[2] + active_arm1_dz))
+                        elif p1 == "RELEASE_HOOKS" and active_arm1_place_xyz is not None:
+                            active_arm1_t_op.Set(Gf.Vec3d(*active_arm1_place_xyz))
+                            active_arm1_t_op = None
+
+                    if active_arm2_drum_id and active_arm2_t_op is not None:
+                        p2 = str(last_arm2_status.get("phase", "")) if last_arm2_status else ""
+                        if p2 in _ARM_CARRY_PHASES:
+                            g2 = _query_gripper_xyz("arm_2")
+                            if g2 is not None:
+                                if active_arm2_dz is None:
+                                    d2 = conv_router.active_drums.get(active_arm2_drum_id)
+                                    active_arm2_dz = (float(d2.z) if d2 else 0.65) - g2[2]
+                                active_arm2_t_op.Set(Gf.Vec3d(g2[0], g2[1], g2[2] + active_arm2_dz))
+                        elif p2 == "RELEASE_HOOKS" and active_arm2_place_xyz is not None:
+                            active_arm2_t_op.Set(Gf.Vec3d(*active_arm2_place_xyz))
+                            active_arm2_t_op = None
+
+                    if active_arm1_drum_id and dual_arms.exec_arm1.completed_count > prev_arm1_completed:
+                        prev_arm1_completed = dual_arms.exec_arm1.completed_count
+                        conv_router.complete_clean_pickup_drum(active_arm1_drum_id)
+                        print(f"[sim_runner] ARM #1 completed palletizing conveyor drum {active_arm1_drum_id}", flush=True)
+                        _maybe_capture_milestone("arm1_done", hall_cam, "06b_arm1_loadA_full_4of4.png")
+                        active_arm1_drum_id = None
+                        active_arm1_t_op = None
+                        active_arm1_dz = None
+                        active_arm1_place_xyz = None
+                    if active_arm2_drum_id and dual_arms.exec_arm2.completed_count > prev_arm2_completed:
+                        prev_arm2_completed = dual_arms.exec_arm2.completed_count
+                        conv_router.complete_hotcell_bypass_drum(active_arm2_drum_id)
+                        # Drum is now encapsulated inside the 320L Overpack (hide inner prim once overpack exits)
+                        d2_prim = stage.GetPrimAtPath(f"/World/Facility/ActiveDrums/{active_arm2_drum_id}")
+                        if d2_prim and d2_prim.IsValid():
+                            UsdGeom.Imageable(d2_prim).MakeInvisible()
+                        print(f"[sim_runner] ARM #2 encapsulated conveyor drum {active_arm2_drum_id} -> signaling ARM #3", flush=True)
+                        active_arm2_drum_id = None
+                        active_arm2_t_op = None
+                        active_arm2_dz = None
+                        active_arm2_place_xyz = None
+
+                    if dual_arms.enable_arm1 and not dual_arms.exec_arm1.is_busy and active_arm1_drum_id is None:
+                        peek_clean = conv_router.get_ready_clean_drum()
+                        if peek_clean is not None:
+                            g_lbl = "B" if str(peek_clean.spec.legal_grade).upper() == "B" else "A"
+                            pal_cur = conv_router.pallet_load_a if g_lbl == "A" else conv_router.pallet_load_b
+                            if not arm1_open_slots[g_lbl] and len(pal_cur.drum_ids) == 0:
+                                arm1_open_slots[g_lbl] = [0, 1, 2, 3]
+                            if arm1_open_slots[g_lbl]:
+                                ready_clean = conv_router.claim_clean_pickup_drum()
+                                slot_idx = arm1_open_slots[g_lbl].pop(0)
+                                active_arm1_t_op = drum_ops.pop(ready_clean.spec.drum_id, None)
+                                active_arm1_dz = None
+                                sxy = dual_arms.planner.pallet_slot_world_xy(g_lbl, slot_idx)
+                                active_arm1_place_xyz = (float(sxy[0]), float(sxy[1]), 0.165)
+                                dual_arms.exec_arm1.start_plan(
+                                    dual_arms.planner.plan_arm1_palletize(
+                                        grade=g_lbl,
+                                        slot_index=slot_idx,
+                                        drum_mass_kg=ready_clean.spec.mass_kg,
+                                    )
+                                )
+                                active_arm1_drum_id = ready_clean.spec.drum_id
+                                print(
+                                    f"[sim_runner] Conveyor arrival signal -> ARM #1 dispatched for {active_arm1_drum_id} "
+                                    f"(Load {g_lbl} slot {slot_idx})",
+                                    flush=True,
+                                )
+
+                    if (
+                        dual_arms.enable_arm2
+                        and not dual_arms.exec_arm2.is_busy
+                        and active_arm2_drum_id is None
+                        and not arm3_busy_now
+                        and dual_arms.pending_arm3_lid_seals == 0
+                        and dual_arms._supplying_overpack_xy is None
+                        and dual_arms._exiting_overpack_xy is None
+                    ):
+                        ready_hc = conv_router.claim_hotcell_bypass_drum()
+                        if ready_hc is not None:
+                            active_arm2_t_op = drum_ops.pop(ready_hc.spec.drum_id, None)
+                            active_arm2_dz = None
+                            ox, oy = dual_arms.planner.overpack_load_xy
+                            active_arm2_place_xyz = (float(ox), float(oy), 0.43)
+                            dual_arms.exec_arm2.start_plan(
+                                dual_arms.planner.plan_arm2_overpack(
+                                    source="BYPASS",
+                                    drum_mass_kg=ready_hc.spec.mass_kg,
+                                )
+                            )
+                            active_arm2_drum_id = ready_hc.spec.drum_id
+                            print(
+                                f"[sim_runner] Conveyor bypass signal -> ARM #2 dispatched for {active_arm2_drum_id} "
+                                f"(320L Overpack encapsulation)",
+                                flush=True,
+                            )
+
                 # Automatic Hot Cell Handshake: once ARM #2 finishes 200L encapsulation and returns West clear,
-                # dispatch ARM #3 (Kawasaki RS080N) to pick up, seat, and seal the 320L lid!
+                # dispatch ARM #3 (Kawasaki RS080N) to pick up, seat, and Bayonet-lock the 320L lid!
                 if (
                     arm3_active
                     and dual_arms.pending_arm3_lid_seals > 0
@@ -669,9 +901,15 @@ def main() -> int:
                         _maybe_capture_milestone("arm3_pick", hotcell_cam, "01_arm3_pick_lid.png")
                     elif p3 == "SWING_LID_TO_OVERPACK" and arm3_rig.executor.seg_elapsed > 1.2:
                         _maybe_capture_milestone("arm3_carry", hotcell_cam, "02_arm3_carry_lid.png")
+                    elif p3 == "FASTEN_BAYONET_TWIST_LOCK" and arm3_rig.executor.seg_elapsed > 0.65:
+                        _maybe_capture_milestone("arm3_bayonet_twist", hotcell_cam, "03_arm3_bayonet_twist_25deg.png")
+                    elif p3 == "FASTEN_BOLT1_TORQUE" and arm3_rig.executor.seg_elapsed > 0.45:
+                        _maybe_capture_milestone("arm3_bolt1", hotcell_cam, "04a_arm3_lock_bolt1_se.png")
+                    elif p3 == "FASTEN_BOLT2_TORQUE" and arm3_rig.executor.seg_elapsed > 0.45:
+                        _maybe_capture_milestone("arm3_bolt2", hotcell_cam, "04b_arm3_lock_bolt2_nw.png")
                     elif p3 in ("FASTEN_D_COLLET_VERIFY", "FASTEN_D_COLLET_LOCK"):
                         _maybe_capture_milestone("arm3_crimp", hotcell_cam, "03_arm3_collet_crimp_180bar.png")
-                    elif p3 == "RETRACT_ABOVE_SEALED_OVERPACK" and arm3_rig.executor.seg_elapsed > 0.6:
+                    elif p3 == "RETRACT_ABOVE_SEALED_OVERPACK" and arm3_rig.executor.seg_elapsed > 0.4:
                         _maybe_capture_milestone("arm3_retract", hotcell_cam, "04_arm3_sealed_retract.png")
                 if arm3_finished_clear and dual_arms is not None:
                     dual_arms.notify_arm3_lid_sealed_and_clear(door_ctrl=door_ctrl)
@@ -679,6 +917,8 @@ def main() -> int:
                     _maybe_capture_milestone("arm3_done", hotcell_cam, "05_arm3_cycle_complete.png")
 
             if milestone_dir is not None:
+                if conv_router.scanner_active_drum_id:
+                    _maybe_capture_milestone("conveyor_scanner", iso_cam, "00_conveyor_scanner_signal.png")
                 if last_arm1_status and last_arm1_status.get("busy") and "SWING" in str(last_arm1_status.get("phase", "")):
                     _maybe_capture_milestone("arm1_active", hall_cam, "06_arm1_palletizing.png")
                 if last_arm2_status and last_arm2_status.get("busy") and "DESCEND" in str(last_arm2_status.get("phase", "")):

@@ -1339,29 +1339,51 @@ def build_facility_scene(
     _conv_seg("Bypass_East", by_x0 + bw / 2.0, by_y1, hc_west_outer, by_y1, mats["safety_red"], enclosed=True)
     _conv_seg("Bypass_HotCellInfeed", hc_west_outer, by_y1, by_x2 + 0.15, by_y1, mats["safety_red"], enclosed=False)
 
-    # [Branch 2] Decon Conveyor Loop (exterior feed/return links only when Decon is in Black-Box mode)
+    # [Branch 2] Decon Conveyor Loop (powered OFF & locked out when `conveyors.decon_enabled: false`)
     db_north_y = float(db_rect[3])
     db_east_x = float(db_rect[2])
+    decon_conv_enabled = bool(cfg.get("conveyors", {}).get("decon_enabled", False))
+    mat_di = mats["safety_blue"] if decon_conv_enabled else mats["steel_carbon"]
+    mat_dp = mats["safety_green"] if decon_conv_enabled else mats["steel_carbon"]
+    mat_df = mats["safety_red"] if decon_conv_enabled else mats["steel_carbon"]
     if is_decon_blackbox:
-        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, db_north_y, mats["safety_blue"])
-        _conv_seg("Decon_PassReturn", dp_x, db_north_y, dp_x, mainline_south_edge, mats["safety_green"])
-        _conv_seg("Decon_FailDirect", db_east_x, df_y, df_end_x + 0.15, df_y, mats["safety_red"])
+        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, db_north_y, mat_di)
+        _conv_seg("Decon_PassReturn", dp_x, db_north_y, dp_x, mainline_south_edge, mat_dp)
+        _conv_seg("Decon_FailDirect", db_east_x, df_y, df_end_x + 0.15, df_y, mat_df)
     else:
         r_tt = 0.56
-        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, tt_y + r_tt, mats["safety_blue"])
+        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, tt_y + r_tt, mat_di)
         _build_powered_roller_turntable("Decon_RollerTurntable", tt_x, tt_y)
-        _conv_seg("Decon_TurntableToDiverter", tt_x + r_tt, df_y, dp_x - bw / 2.0, df_y, mats["safety_blue"])
+        _conv_seg("Decon_TurntableToDiverter", tt_x + r_tt, df_y, dp_x - bw / 2.0, df_y, mat_di)
         _conv_corner_90(
             "Decon_PopupDiverter",
             dp_x,
             df_y,
             open_dirs=("W", "N", "E"),
-            accent_mat=mats["safety_amber"],
+            accent_mat=mats["safety_amber"] if decon_conv_enabled else mats["steel_carbon"],
             enclosed=False,
             popup_transfer=True,
         )
-        _conv_seg("Decon_PassReturn", dp_x, df_y + bw / 2.0, dp_x, mainline_south_edge, mats["safety_green"])
-        _conv_seg("Decon_FailDirect", dp_x + bw / 2.0, df_y, df_end_x + 0.15, df_y, mats["safety_red"])
+        _conv_seg("Decon_PassReturn", dp_x, df_y + bw / 2.0, dp_x, mainline_south_edge, mat_dp)
+        _conv_seg("Decon_FailDirect", dp_x + bw / 2.0, df_y, df_end_x + 0.15, df_y, mat_df)
+    if not decon_conv_enabled:
+        # Physical lockout safety bar across disabled Decon Intake & PassReturn junctions (visual-only)
+        _add_box(
+            stage,
+            f"{root_path}/Conveyors/Decon_LockoutBar_Intake",
+            (di_x, mainline_south_edge - 0.10, cz + 0.22),
+            (bw + 0.08, 0.08, 0.12),
+            mats["safety_red"],
+            collide=False,
+        )
+        _add_box(
+            stage,
+            f"{root_path}/Conveyors/Decon_LockoutBar_Return",
+            (dp_x, mainline_south_edge - 0.10, cz + 0.22),
+            (bw + 0.08, 0.08, 0.12),
+            mats["steel_carbon"],
+            collide=False,
+        )
 
     # Heavy 320L Overpack Pallet Roller Beds with Seamless 90-deg L-Corner at `(so_load_x, so_load_y)`
     op_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"])

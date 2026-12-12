@@ -136,13 +136,65 @@ def test_sequential_arm2_encapsulation_to_arm3_kawasaki_lid_seal_and_airlock_unl
     assert door_ctrl.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=ex_arm3.overpack_lid_sealed).approved
 
 
-def test_d_collet_crimp_3stage_fastening_and_lock_verification():
-    """Verify Option D (32kg 8-Jaw Radial Collet Crimping Bell) full close -> 180 bar verify -> open cycle."""
+def test_bayonet_twist_lock_and_dual_safety_lock_bolts():
+    """Verify default Hot-Cell Bayonet / Breech-Lock (+25 deg, 95 Nm) + 2x Anti-Rotation Safety Lock-Bolts (45 Nm)."""
     cfg = load_facility_config()
     planner = KawasakiLidPlanner(cfg)
-    assert planner.fastening_mode == "D_COLLET_CRIMP"
+    assert planner.fastening_mode == "BAYONET_LOCK_BOLT"
 
     plan = planner.plan_lid_pick_and_seal(remaining_lids=6)
+    assert plan.fastening_mode == "BAYONET_LOCK_BOLT"
+    assert abs(plan.tool_plus_lid_mass_kg - 40.0) < 1e-3  # 34 kg bayonet+nutrunner head + 6 kg lid = 50.0% of 80 kg
+    seg_names = [s.name for s in plan.segments]
+    for required in (
+        "FASTEN_BAYONET_LUG_ALIGN",
+        "FASTEN_BAYONET_PRELOAD",
+        "FASTEN_BAYONET_TWIST_LOCK",
+        "FASTEN_BOLT1_TORQUE",
+        "FASTEN_BOLT2_TORQUE",
+        "FASTEN_BOLT2_VERIFY_RETRACT",
+    ):
+        assert required in seg_names
+
+    # Verify every single waypoint in every segment stays strictly within Kawasaki RS080N joint limits
+    j_lims = [(float(j["lower_deg"]), float(j["upper_deg"])) for j in planner.chain["joints"]]
+    for seg in plan.segments:
+        for row in seg.joints_deg:
+            for val, (lo, hi) in zip(row, j_lims):
+                assert lo <= float(val) <= hi, f"Joint out of bounds in {seg.name}: {val} not in [{lo}, {hi}]"
+
+    ex = KawasakiLidExecutor(home_q_deg=planner.home_q_arr)
+    ex.start_plan(plan)
+    max_preload = 0.0
+    max_bay_torque = 0.0
+    saw_spindle_ext = False
+    for _ in range(900):
+        if not ex.is_busy:
+            break
+        ex.step(0.05)
+        max_preload = max(max_preload, ex.bayonet_preload_n)
+        max_bay_torque = max(max_bay_torque, ex.bayonet_torque_nm)
+        if ex.nutrunner_spindle_extended:
+            saw_spindle_ext = True
+
+    assert not ex.is_busy and ex.completed_count == 1
+    assert abs(ex.bayonet_twist_deg - 25.0) < 1e-2
+    assert max_preload >= 1150.0
+    assert max_bay_torque >= 90.0
+    assert saw_spindle_ext is True
+    assert abs(ex.lock_bolt_1_nm - 45.0) < 1e-2
+    assert abs(ex.lock_bolt_2_nm - 45.0) < 1e-2
+    assert ex.bayonet_lock_verified is True
+    assert ex.overpack_lid_sealed is True
+    assert np.allclose(ex.current_q_deg, planner.home_q_arr, atol=1e-3)
+
+
+def test_d_collet_crimp_3stage_fastening_and_lock_verification():
+    """Verify optional Option D (32kg 8-Jaw Radial Collet Crimping Bell) full close -> 180 bar verify -> open cycle."""
+    cfg = load_facility_config()
+    planner = KawasakiLidPlanner(cfg)
+
+    plan = planner.plan_lid_pick_and_seal(remaining_lids=6, fastening_mode="D_COLLET_CRIMP")
     assert plan.fastening_mode == "D_COLLET_CRIMP"
     assert abs(plan.tool_plus_lid_mass_kg - 38.0) < 1e-3  # 32 kg collet bell + 6 kg lid = 47.5% of 80 kg rating
     seg_names = [s.name for s in plan.segments]
