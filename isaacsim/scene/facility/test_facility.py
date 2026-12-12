@@ -186,6 +186,9 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
         def RemoveAPI(self, _cls):
             return None
 
+        def GetReferences(self):
+            return types.SimpleNamespace(AddReference=lambda *_a, **_kw: True)
+
     class _Stage:
         def __init__(self):
             self.prims = {}

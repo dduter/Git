@@ -478,3 +478,47 @@
 - **빌드 및 자동화 테스트**: ROS 2 `colcon build --symlink-install` **3/3 패키지 성공(`1.97s`)**, 통합 단위 테스트 **`116 / 116 PASS` (`8.67s`)**, `isaacsim/` 순수 격리 테스트(`PYTHONPATH` 해제) **`21 / 21 PASS` (`3.58s`)**, OpenUSD 방사선 단위 테스트 **`7 / 7 PASS`**.
 - **아키텍처 분리 무결성**: `isaacsim/` ↔ `src/` 간 교차 import **0건** AST 자동 검증 유지 및 `origin/project`(`e64939f`)에 `isaacsim/` 단독 무결성 반영 완료.
 - **공정 완결성 & 경량화**: 연속 랜덤 드럼 반입 → `1.25 m` 근접 바코드 스캔 → 청정 `2×2` 무진동 팔레타이징(`ARM #1` + L자 가이드/안착 센서) & 핫셀 재포장(`ARM #2` 적입 → `ARM #3 Kawasaki RS080N` 뚜껑 안착·밀봉 → 남측 오버팩 자동 공급) → 무센서 지게차·순찰로봇 공존까지 스테이지 프림 예산 **`≤ 840`** 이내로 구현 완료.
+
+
+---
+
+## 세션 추가 기록 — 2026-12-12 (데스크탑 GPU PC · `ARM #3 D_COLLET_CRIMP` 확정 및 36×20m 5대 로봇+ROS 2 풀 E2E 디버깅)
+
+### 1. 타임라인별 작업 이력
+| 단계 (Phase) | 핵심 산출물 및 변경 내용 |
+|---|---|
+| **1. 브랜치 구조 정렬 & 에셋 캐시 이관** | 구형 `isaacpjt/` 1.25GB NVIDIA 캐시를 `isaacsim/scene/assets/`로 이관 후 `isaacpjt/` 제거, `Kawasaki RS080N` 공식 USD 캐싱 완료 (`isaacsim/` · `src/` 완전 분리) |
+| **2. `ARM #3` 뚜껑 체결 방식 확정 (`D_COLLET_CRIMP`)** | `kawasaki_lid_controller.py` 및 3개 `facility_zones.yaml` 기본값을 `D_COLLET_CRIMP`(32kg 8조 방사형 콜릿 크림핑 벨)로 확정, 3단계 체결 시퀀스(`CLOSE → VERIFY/LOCK 180 bar + J6 ±8° → OPEN`) + 3D 애니메이션 8조 조·유압 칼라·녹색 밀봉 LED 링 구현 |
+| **3. GPU PC 실실행 디버깅 & 단계별 캡처** | `sim_runner.py` 중복 FANUC 플레이스홀더 제거·`--capture-milestones` 추가, `facility_arm_controller.py` `ARM #2` 서측 안전 퇴피(`J1=-160°`) 적용, `Cam1` 시야 가림 보정, CPU 목업 테스트 `_Prim.GetReferences()` 보완 |
+| **4. 전체 단위·단독·통합 E2E 검증** | `pytest 121/121 PASS`, `ARM #3` 단독 `39.5 FPS` PASS, 5대 로봇 고속 디버그 PASS, `36×20m` Isaac Sim + Nav2 + `/arm_3/cmd` + Forklift + SCADA 풀 E2E (`ROS_DOMAIN_ID=59`) **`SUCCEEDED`** |
+
+### 2. 주요 시행착오 & 트러블슈팅
+1. **GPU PC 로컬 캐시 환경에서 CPU 목업 `pytest` 2건 실패 (`_Prim has no attribute 'GetReferences'`)**
+   - **근본 원인**: 노트북에서는 `nvidia_fanuc` 캐시가 없어 `_try_reference_asset()`이 조기 반환됐으나, GPU PC에서는 실제 파일이 존재해 `asset_prim.GetReferences().AddReference()` 분기를 타며 목업 `_Prim`에서 예외 발생.
+   - **해결**: `test_facility.py` · `test_forklift_b.py` 목업 `_Prim`에 `GetReferences()` 스텁 추가 → `121 / 121 PASS`.
+2. **라이브 `ARM #1/#2` 위에 정적 FANUC 플레이스홀더 2대 중복 생성 & `ARM #2`/`ARM #3` 물리 겹침**
+   - **근본 원인**: 3D 단계별 캡처 육안 검수에서 `sim_runner.py`가 `enable_arm1/2=True`인데도 `include_teammate_robots=True`로 정적 FANUC을 중복 스폰했고, `plan_arm2_overpack()`이 `standby_q_deg` 미지정으로 `J1=0°`(동쪽 320L 오버팩 방향)로 복귀해 `ARM #3` 체결 구역과 겹침을 발견.
+   - **해결**: `include_teammate_robots=(not args.no_teammate_robots) and (not enable_arm1) and (not enable_arm2)` 적용 + `plan_arm2_overpack()`에 서측 안전 퇴피 자세(`standby_q_deg=[-160, -15, 15, 0, -30, 0]`) 지정 → 육안 캡처로 겹침 `0건` 검증.
+3. **`Cam1` 스캐너 기둥 가림**
+   - **근본 원인**: `Cam1 (2.35, 17.05)`→`(2.05, 15.85)` 광선이 `Scanner_PostN (2.05, 16.49)`을 정면 통과.
+   - **해결**: `Cam1`을 스캐너 출구 포켓 우측 `[2.85, 17.05, 1.26]` → `[2.55, 15.85, 1.09]`로 이동(3개 `facility_zones.yaml` 일괄 동기화).
+4. **단독 `--only arm3` 모드에서 320L 시각 뚜껑 미전환**
+   - **근본 원인**: `dual_arms=None`일 때 `overpack_prim_path=""`로 전달되고 프로시저럴 오버팩에 `lid` 변형 세트가 없음.
+   - **해결**: `sim_runner.py` 기본 경로 `/World/Facility/Pallets/ActiveOverpackInCell` 폴백 + `kawasaki_lid_controller.py`에 `SeatedColletLid` 시각 폴백 추가.
+
+### 3. 기술 전환 및 최적화 사례
+| 영역 | Before | After | 정량 효과 |
+|---|---|---|---|
+| **`ARM #3` 뚜껑 체결 헤드** | `PLACEHOLDER_HOLD` (1.2s 단순 대기, 체결 기구 없음) | **`D_COLLET_CRIMP`** (32kg 8조 방사형 콜릿 크림핑 벨 + 180 bar·J6 ±8° 검증 + 녹색 LED) | 무볼트(낙하 위험 `0`), 동축 대칭 압착(전도 토크 `0`), 하중 47.5%(`38/80 kg`), `--only arm3` **`39.5 FPS`** |
+| **`ARM #2 ↔ ARM #3` 핫셀 공간 분리** | `ARM #2` 종료 후 `J1=0°`(동쪽) 복귀 → `ARM #3` 작업 구역 간섭 | `ARM #2` 서측 퇴피(`J1=-160°`) + `ISO10218` 교대 인터록 | 핫셀 내부 물리 간섭 `0건`, 3D 캡처로 완벽 이격 확인 |
+
+### 4. 시도했으나 미채택한 체결 대안 (Tried & Discarded)
+| 대안 | 미채택 사유 | 확정 대안 |
+|---|---|---|
+| **`C_SPLIT_CLAMP` (볼트 클램프 링)** | 핫셀 내부에서 소모성 볼트 낙하·나사산 손상 시 인력 복구 불가 | `D_COLLET_CRIMP` (무볼트 8조 방사형 동축 압착) |
+| **`E_ORBITAL_WELD` (오비탈 용접)** | 방사성 드럼 내부 가스 팽창·열영향 및 사후 재개방/검사 불가 | `D_COLLET_CRIMP` (기계적 밀봉) |
+| **`F_SERVO_CGUN` (4점 C-건, 45kg)** | 4점 순차 이동으로 사이클 지연 + 편심 하중·툴 중량 최대(`51kg`) | `D_COLLET_CRIMP` (1회 동축 압착, `38kg`) |
+
+### 5. 핵심 성과 지표 요약
+- **자동화 테스트**: `colcon build` 3/3 PASS, CPU `pytest` **`121 / 121 PASS`** (`7.2s`).
+- **GPU PC 실실행 검증**: `ARM #3 D_COLLET_CRIMP` 단독 **`39.5 FPS`** (`completed_count=1`, `collet_lock_verified=True`), 5대 로봇 고속 디버그 완료, `36×20m` ROS 2 + Nav2 + `/arm_3/cmd` + Forklift + SCADA 풀 E2E **`SUCCEEDED` (`alerts=0`, `airlock_invariant_ok=True`)**.

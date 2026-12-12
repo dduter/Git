@@ -60,14 +60,25 @@ BUILTIN_RG2_REL_PRIMS: Tuple[str, ...] = (
     "right_inner_finger",
 )
 
-# Plug-and-play fastening modes (currently `PLACEHOLDER_HOLD` until final fastening gripper is chosen)
+# Plug-and-play fastening modes (Option D 8-Jaw Radial Collet Crimping Bell selected as default hot-cell standard)
 FASTENING_MODES: Tuple[str, ...] = (
-    "PLACEHOLDER_HOLD",   # Default: clean lid seating + 1.2s seal dwell (ready to review & swap C/D/E/F)
+    "PLACEHOLDER_HOLD",   # Lightweight baseline: clean lid seating + 1.2s seal dwell
     "C_SPLIT_CLAMP",      # Option C: 35kg hydraulic split-ring C-clamp + toggle lever lock
-    "D_COLLET_CRIMP",     # Option D: 32kg multi-segment collet crimping bell
+    "D_COLLET_CRIMP",     # Option D (LOCKED DEFAULT): 32kg 8-jaw radial collet crimping bell (zero loose bolts)
     "E_ORBITAL_WELD",     # Option E: 22kg orbital circumferential seam welding torch
     "F_SERVO_CGUN",       # Option F: 45kg 4-point (90-deg) servo C-frame clinching gun
 )
+FASTENING_TOOL_MASS_KG: Dict[str, float] = {
+    "PLACEHOLDER_HOLD": 18.0,
+    "C_SPLIT_CLAMP": 35.0,
+    "D_COLLET_CRIMP": 32.0,
+    "E_ORBITAL_WELD": 22.0,
+    "F_SERVO_CGUN": 45.0,
+}
+COLLET_NUM_JAWS: int = 8
+COLLET_JAW_OPEN_R_M: float = 0.445         # Clears 356.5mm lid rim + 88.5mm radial margin
+COLLET_JAW_CRIMP_R_M: float = 0.365        # Snug coaxial radial crimp onto 356.5mm lid lip
+COLLET_NOMINAL_PRESSURE_BAR: float = 180.0
 
 ARM3_PLINTH_Z_M: float = 0.35
 MODULAR_TOOL_TCP_Z_M: float = 0.180        # Distance from `link6` wrist flange to vacuum/adapter pad face
@@ -400,9 +411,9 @@ class KawasakiLidPlanner:
         )
         self.base_yaw_deg: float = float(c3.get("yaw_deg", 180.0))
         self.reach_m: float = float(c3.get("reach_m", 2.10))
-        self.fastening_mode: str = str(c3.get("fastening_mode", "PLACEHOLDER_HOLD")).upper()
+        self.fastening_mode: str = str(c3.get("fastening_mode", "D_COLLET_CRIMP")).upper()
         if self.fastening_mode not in FASTENING_MODES:
-            self.fastening_mode = "PLACEHOLDER_HOLD"
+            self.fastening_mode = "D_COLLET_CRIMP"
 
         self.lid_magazine_xy: Tuple[float, float] = tuple(map(float, hc["lid_magazine_xy"]))
         self.overpack_load_xy: Tuple[float, float] = tuple(map(float, hc["overpack_load_xy"]))
@@ -460,7 +471,7 @@ class KawasakiLidPlanner:
         overpack_pallet_height_m: float = 0.15,
         overpack_closed_height_m: float = 0.955,
         fastening_mode: Optional[str] = None,
-        tool_mass_kg: float = MODULAR_ADAPTER_MASS_KG,
+        tool_mass_kg: Optional[float] = None,
         transfer_sec: float = 3.2,
     ) -> KawasakiLidTrajectoryPlan:
         """Plan full `ARM #3` cycle: Lid Pickup -> High Swing -> Vertical Lid Seat -> Modular Fastening -> NE Home."""
@@ -468,7 +479,8 @@ class KawasakiLidPlanner:
         if mode not in FASTENING_MODES:
             raise ValueError(f"Unsupported fastening_mode {mode!r}; expected one of {FASTENING_MODES}")
 
-        ok, reason, rep = self.validate_lid_tool_payload(tool_mass_kg=tool_mass_kg)
+        eff_tool_mass = float(tool_mass_kg) if tool_mass_kg is not None else float(FASTENING_TOOL_MASS_KG.get(mode, MODULAR_ADAPTER_MASS_KG))
+        ok, reason, rep = self.validate_lid_tool_payload(tool_mass_kg=eff_tool_mass)
         if not ok:
             raise ValueError(f"Kawasaki RS080N payload check rejected cycle: {reason}")
 
@@ -514,10 +526,27 @@ class KawasakiLidPlanner:
 
         slow_zone_z = z_seat + 0.055  # Final 55 mm gasket seating at 0.045 m/s (zero drop / bounce)
 
-        fasten_seg_name = (
-            "FASTEN_PLACEHOLDER_HOLD" if mode == "PLACEHOLDER_HOLD" else f"FASTEN_{mode}"
-        )
-        fasten_dwell_sec = 1.20 if mode == "PLACEHOLDER_HOLD" else 2.20
+        if mode == "D_COLLET_CRIMP":
+            # 3-Stage Radial Collet Crimping Bell sequence (zero loose fasteners, coaxial 8-jaw crimp):
+            #   1) Close all 8 radial collet jaws smoothly onto 356.5mm lid lip (0.80s)
+            #   2) Hold 180 bar crimp pressure + J6 +/-8 deg wrist torque-lock verification (0.95s -> seals overpack!)
+            #   3) Retract all 8 radial collet jaws outward before vertical lift (0.65s)
+            q_j6_cw = q_op_seat.copy()
+            q_j6_cw[5] = max(-355.0, min(355.0, float(q_op_seat[5]) + 8.0))
+            fasten_segments: List[LidPhaseSegment] = [
+                _hold_seg("FASTEN_D_COLLET_CLOSE", q_op_seat, 0.80, lid_grasped=True),
+                _smoothstep_seg("FASTEN_D_COLLET_VERIFY", q_op_seat, q_j6_cw, 0.48, lid_grasped=True),
+                _smoothstep_seg("FASTEN_D_COLLET_LOCK", q_j6_cw, q_op_seat, 0.47, lid_grasped=True),
+                _hold_seg("FASTEN_D_COLLET_OPEN", q_op_seat, 0.65, lid_grasped=True, seals_overpack_on_end=True),
+            ]
+        else:
+            fasten_seg_name = (
+                "FASTEN_PLACEHOLDER_HOLD" if mode == "PLACEHOLDER_HOLD" else f"FASTEN_{mode}"
+            )
+            fasten_dwell_sec = 1.20 if mode == "PLACEHOLDER_HOLD" else 2.20
+            fasten_segments = [
+                _hold_seg(fasten_seg_name, q_op_seat, fasten_dwell_sec, lid_grasped=True, seals_overpack_on_end=True),
+            ]
 
         segments: List[LidPhaseSegment] = [
             _smoothstep_seg("ALIGN_LID_MAGAZINE_HIGH", self.home_q_arr, q_pick_top, 0.45, lid_grasped=False),
@@ -550,7 +579,7 @@ class KawasakiLidPlanner:
                 lambda z: 0.045 if z <= slow_zone_z else 0.18,
                 lid_grasped=True,
             ),
-            _hold_seg(fasten_seg_name, q_op_seat, fasten_dwell_sec, lid_grasped=True, seals_overpack_on_end=True),
+            *fasten_segments,
             _hold_seg("RELEASE_LID_PICKUP_PAD", q_op_seat, 0.35, lid_grasped=False),
             _vertical_line_seg(
                 self.chain,
@@ -588,6 +617,9 @@ class KawasakiLidExecutor:
         self.lid_grasped: bool = False
         self.overpack_lid_seated: bool = False
         self.overpack_lid_sealed: bool = False
+        self.collet_jaw_stroke: float = 0.0       # 0.0 = open (R=0.445m), 1.0 = crimped (R=0.365m)
+        self.collet_pressure_bar: float = 0.0     # Hydraulic radial crimp pressure (nominal 180 bar)
+        self.collet_lock_verified: bool = False
         self.paused_reason: str = ""
         self.completed_count: int = 0
 
@@ -610,6 +642,9 @@ class KawasakiLidExecutor:
         self.lid_grasped = False
         self.overpack_lid_seated = False
         self.overpack_lid_sealed = False
+        self.collet_jaw_stroke = 0.0
+        self.collet_pressure_bar = 0.0
+        self.collet_lock_verified = False
         self.paused_reason = ""
 
     def step(
@@ -665,6 +700,25 @@ class KawasakiLidExecutor:
         span = float(ts[i + 1] - ts[i])
         f = (t - float(ts[i])) / span if span > 1e-9 else 1.0
         self.current_q_deg = qs[i] + (qs[i + 1] - qs[i]) * f
+        # Update 8-Jaw Radial Collet Crimping Bell stroke, pressure & torque-lock state
+        seg_frac = min(1.0, max(0.0, self.seg_elapsed / max(1e-6, seg.duration_sec)))
+        if seg.name == "FASTEN_D_COLLET_CLOSE":
+            self.overpack_lid_seated = True
+            self.collet_jaw_stroke = seg_frac
+            self.collet_pressure_bar = COLLET_NOMINAL_PRESSURE_BAR * seg_frac
+        elif seg.name in ("FASTEN_D_COLLET_VERIFY", "FASTEN_D_COLLET_LOCK"):
+            self.overpack_lid_seated = True
+            self.collet_jaw_stroke = 1.0
+            self.collet_pressure_bar = COLLET_NOMINAL_PRESSURE_BAR
+            if seg.name == "FASTEN_D_COLLET_LOCK":
+                self.collet_lock_verified = True
+        elif seg.name == "FASTEN_D_COLLET_OPEN":
+            self.collet_jaw_stroke = 1.0 - seg_frac
+            self.collet_pressure_bar = COLLET_NOMINAL_PRESSURE_BAR * (1.0 - seg_frac)
+        else:
+            self.collet_jaw_stroke = 0.0
+            self.collet_pressure_bar = 0.0
+
         is_moving = len(qs) > 2 or not np.allclose(qs[0], qs[-1])
         return (self.current_q_deg.copy(), self.lid_grasped, is_moving)
 
@@ -674,10 +728,13 @@ class KawasakiLidExecutor:
             "model": "Kawasaki_RS080N",
             "phase": self.current_phase,
             "busy": self.is_busy,
-            "fastening_mode": self.active_plan.fastening_mode if self.active_plan else "PLACEHOLDER_HOLD",
+            "fastening_mode": self.active_plan.fastening_mode if self.active_plan else "D_COLLET_CRIMP",
             "lid_grasped": self.lid_grasped,
             "overpack_lid_seated": self.overpack_lid_seated,
             "overpack_lid_sealed": self.overpack_lid_sealed,
+            "collet_jaw_stroke": round(float(self.collet_jaw_stroke), 3),
+            "collet_pressure_bar": round(float(self.collet_pressure_bar), 1),
+            "collet_lock_verified": self.collet_lock_verified,
             "joints_deg": {n: round(float(v), 2) for n, v in zip(KAWASAKI_JOINT_NAMES, self.current_q_deg)},
             "paused_reason": self.paused_reason,
             "completed_count": self.completed_count,
@@ -709,6 +766,10 @@ class KawasakiLidRig:
         self._dof_indices: List[int] = []
         self._prev_full: Optional[np.ndarray] = None
         self._carried_lid_prim_path = f"{prim_path}/link6/ModularLidToolAdapter/CarriedOverpackLid"
+        self._collet_jaw_ops: List[Tuple[float, float, object]] = []
+        self._collet_collar_op = None
+        self._collet_led_shader = None
+        self._last_jaw_stroke: float = -1.0
         self._remaining_magazine_lids: int = 6
         self._seal_latched_this_cycle: bool = False
 
@@ -823,6 +884,37 @@ class KawasakiLidRig:
             _cyl("IsoFlangePlate", 0.020, 0.095, 0.040, m_dark)
             _cyl("ModularToolInterfaceBell", 0.090, 0.145, 0.100, m_accent)
             _cyl("VacuumSuctionPlate", 0.160, 0.220, 0.040, m_dark)
+            # Option D: 8-Jaw Radial Collet Crimping Bell (visual-only collide=False -> 0% extra physics cost)
+            _cyl("ColletUpperRing", 0.145, 0.430, 0.036, m_dark)
+            collar = _cyl("HydraulicActuatorCollar", 0.175, 0.445, 0.030, m_accent)
+            self._collet_collar_op = UsdGeom.Xformable(collar).GetOrderedXformOps()[0]
+
+            # 360-degree Seal Status LED Ring (Idle Grey -> Crimping Amber -> Verified Green)
+            led_mpath = "/World/Robots/Looks/KawasakiColletLed"
+            led_mat = UsdShade.Material.Define(self.stage, led_mpath)
+            led_sh = UsdShade.Shader.Define(self.stage, f"{led_mpath}/Shader")
+            led_sh.CreateIdAttr("UsdPreviewSurface")
+            led_sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.25, 0.72, 0.95))
+            led_sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.10, 0.35, 0.50))
+            led_sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.30)
+            led_mat.CreateSurfaceOutput().ConnectToSource(led_sh.ConnectableAPI(), "surface")
+            self._collet_led_shader = led_sh
+            _cyl("SealStatusLedRing", 0.120, 0.165, 0.018, led_mat)
+
+            self._collet_jaw_ops = []
+            for j_idx in range(COLLET_NUM_JAWS):
+                ang = (2.0 * math.pi * j_idx) / COLLET_NUM_JAWS
+                ca, sa = math.cos(ang), math.sin(ang)
+                jaw = UsdGeom.Cube.Define(self.stage, f"{ad_root}/ColletJaw_{j_idx}")
+                jaw.CreateSizeAttr(1.0)
+                jxf = UsdGeom.Xformable(jaw)
+                t_op = jxf.AddTranslateOp()
+                t_op.Set(Gf.Vec3d(ca * COLLET_JAW_OPEN_R_M, sa * COLLET_JAW_OPEN_R_M, 0.215))
+                jxf.AddRotateZOp().Set(math.degrees(ang))
+                jxf.AddScaleOp().Set(Gf.Vec3f(0.055, 0.095, 0.115))
+                UsdShade.MaterialBindingAPI.Apply(jaw.GetPrim()).Bind(m_accent if j_idx % 2 == 0 else m_dark)
+                self._collet_jaw_ops.append((ca, sa, t_op))
+
             carried_lid = _cyl(
                 "CarriedOverpackLid",
                 MODULAR_TOOL_TCP_Z_M + OVERPACK_LID_THICKNESS_M * 0.5,
@@ -936,15 +1028,54 @@ class KawasakiLidRig:
             if overpack_prim_path:
                 op_prim = self.stage.GetPrimAtPath(overpack_prim_path)
                 if op_prim and op_prim.IsValid():
+                    switched = False
                     try:
                         vsets = op_prim.GetVariantSets()
                         if vsets.HasVariantSet("lid"):
                             vsets.GetVariantSet("lid").SetVariantSelection("on")
+                            switched = True
                     except Exception:
                         pass
+                    if not switched:
+                        # Fallback visual lid for procedural ActiveOverpackInCell (e.g. --only arm3 mode)
+                        from pxr import Gf, UsdShade
+                        lid_p = f"{overpack_prim_path}/SeatedColletLid"
+                        if not self.stage.GetPrimAtPath(lid_p).IsValid():
+                            lc = UsdGeom.Cylinder.Define(self.stage, lid_p)
+                            lc.CreateAxisAttr("Z")
+                            lc.CreateRadiusAttr(float(OVERPACK_LID_RADIUS_M + 0.014))
+                            lc.CreateHeightAttr(float(OVERPACK_LID_THICKNESS_M))
+                            UsdGeom.Xformable(lc).AddTranslateOp().Set(
+                                Gf.Vec3d(0.0, 0.0, 0.15 + 0.955 + OVERPACK_LID_THICKNESS_M * 0.5)
+                            )
+                            m_lid = self.stage.GetPrimAtPath("/World/Robots/Looks/CarriedOverpackLidSilver")
+                            if m_lid and m_lid.IsValid():
+                                UsdShade.MaterialBindingAPI.Apply(lc.GetPrim()).Bind(UsdShade.Material(m_lid))
+                        else:
+                            UsdGeom.Imageable(self.stage.GetPrimAtPath(lid_p)).MakeVisible()
 
         if not grasped and prev_grasped and carried_prim and carried_prim.IsValid():
             UsdGeom.Imageable(carried_prim).MakeInvisible()
+
+        # Animate 8-Jaw Radial Collet Crimping Bell & Seal Status LED Ring (dirty-checked for max FPS)
+        stroke = float(self.executor.collet_jaw_stroke)
+        if self._collet_jaw_ops and abs(stroke - self._last_jaw_stroke) > 1e-3:
+            from pxr import Gf
+            r_cur = COLLET_JAW_OPEN_R_M - (COLLET_JAW_OPEN_R_M - COLLET_JAW_CRIMP_R_M) * stroke
+            for ca, sa, t_op in self._collet_jaw_ops:
+                t_op.Set(Gf.Vec3d(ca * r_cur, sa * r_cur, 0.215))
+            if self._collet_collar_op is not None:
+                self._collet_collar_op.Set(Gf.Vec3d(0.0, 0.0, 0.175 + 0.030 * stroke))
+            if self._collet_led_shader is not None:
+                if self.executor.overpack_lid_sealed or self.executor.collet_lock_verified:
+                    rgb, em = Gf.Vec3f(0.12, 0.88, 0.34), Gf.Vec3f(0.06, 0.55, 0.18)
+                elif stroke > 0.05:
+                    rgb, em = Gf.Vec3f(0.98, 0.65, 0.08), Gf.Vec3f(0.65, 0.35, 0.04)
+                else:
+                    rgb, em = Gf.Vec3f(0.25, 0.72, 0.95), Gf.Vec3f(0.10, 0.35, 0.50)
+                self._collet_led_shader.GetInput("diffuseColor").Set(rgb)
+                self._collet_led_shader.GetInput("emissiveColor").Set(em)
+            self._last_jaw_stroke = stroke
 
         if self.art is not None and self._ctrl is not None:
             full = np.zeros(len(self.art.dof_names), dtype=float)

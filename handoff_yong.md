@@ -1,34 +1,28 @@
 # 3-PC 작업 인수인계 (`개인 PC ↔ 공동 GPU PC ↔ 데스크탑 PC`)
 
-- **마지막 작업 PC**: 개인 PC (Ubuntu 24.04 / ROS 2 Jazzy, 로컬 GPU/Isaac Sim 미설치)
-- **마지막 갱신**: 2026-12-11 18:20 · **현재 브랜치**: `yongsoo` (`ARM #3 Kawasaki RS080N` 통합 + 전체 문서화 완료 · `pytest` 116/116 PASS)
-- **주의**: `project` 브랜치는 사용자 명시 지시 시에만 반영 (`origin/project`는 `e64939f`에 `isaacsim/` 반영 완료 상태)
+- **마지막 작업 PC**: 데스크탑 GPU PC (Ubuntu 24.04.5 / RTX 4070 SUPER 12GB / Isaac Sim 5.1.0 / ROS 2 Jazzy)
+- **마지막 갱신**: 2026-12-12 10:50 · **현재 브랜치**: `yongsoo` (`ARM #3 D_COLLET_CRIMP` 체결 확정 + GPU PC 풀 E2E 검증 완료)
+- **주의**: `isaacsim/`(시뮬레이션) · `src/`(ROS 2) 분리 유지 (`isaacpjt/` 제거 완료, NVIDIA 캐시는 `isaacsim/scene/assets/*/nvidia_*/` 로컬 보관 + `.gitignore`)
 
-## 1. 완료 및 검증 요약
-- **v3 드럼 에셋 단일화 및 정리**: 표준 경로 `isaacsim/scene/assets/drum_overpack_band/`(200L 중·저준위 Code128 바코드·10자리 일련번호 `label_tex.py` + `drum_dent.py` 파손 + 320L `"재검출 필요"` 스티커)로 통합하고, 미사용 구형 용기(`drum_200l*`, `overpack_320l`, `hic`, `concrete_container_16`, `radwaste_lineup.usda`) 및 오프라인 YOLO 학습 스크립트를 모두 제거(`Quatd` `90°` 회전 스택 보존 적용).
-- **오버팩 뚜껑 로봇 `ARM #3` (`Kawasaki RS080N`, `isaacsim/kawasaki_rs080n`) 구축**:
-  - 핫셀 북동 대각(`[13.15, 6.45, 0.35]`, `yaw=180°`) + 옆 뚜껑 매거진(`[13.15, 7.95]`, 거리 `1.50m`) 배치, 공식 USD 기본 소형 `OnRobot RG2` 비활성화 및 모듈형 뚜껑 핸들링 어댑터 장착.
-  - `ARM #2`(200L 적입·서측 퇴피) ↔ `ARM #3` 교대 안전 인터록(`ISO10218_ARM2/ARM3_HOTCELL_ZONE_INTERLOCK`) → 뚜껑 픽업·정밀 수직 안착(`lid: none→on`) → 모듈형 체결 단계(`fastening_mode="PLACEHOLDER_HOLD"`, 추후 C/D/E/F 체결 헤드 교체 가능) → 북동 홈 복귀 → 핫셀 반출 에어락 개방 및 남측 `[1×1 팔레트 + 빈 320L 오버팩]` 자동 보충 전 구간 연결 완료.
-- **시설·비전·로봇 고도화 유지**: 중앙벽 `X=23.00m`(동측 16슬롯, 핫셀 `7.60×7.80m` 코너 마감, 블랙박스 제염), `2안 보완` 저고도 카메라 2대(`1.25m`, `24mm/20.955mm`) + `Load A/B` L자 가이드·안착 센서, `1.36m` 무진동 팔레트, `Forklift B` 무센서 자율 전용, `Nova Carter` MCR 비상 원격점검 단독 유지.
-- **검증 수치**: `colcon build` **3/3 성공**, 통합 `pytest` **116/116 PASS**, `isaacsim/` 순수 격리 `pytest` **21/21 PASS**, OpenUSD 방사선 테스트 **7/7 PASS**.
+## 1. 완료 및 검증 요약 (100% PASS)
+- **단위·빌드 검증**: `colcon build --symlink-install` **3/3 PASS**, 통합 CPU `pytest` **121 / 121 PASS** (`test_facility.py`·`test_forklift_b.py` 로컬 캐시 목업 `_Prim.GetReferences()` 보완 + `test_d_collet_crimp_3stage_fastening_and_lock_verification` 추가).
+- **`ARM #3 (Kawasaki RS080N)` 체결 방식 확정 (`D_COLLET_CRIMP`)**:
+  - **32 kg 8조 방사형 콜릿 크림핑 벨** (툴 32kg + 뚜껑 6kg = 38kg, 정격 80kg의 47.5%, 무볼트 동축 압착).
+  - 3단계 시퀀스(`FASTEN_D_COLLET_CLOSE` → `VERIFY/LOCK 180 bar + J6 ±8° 토크 검증` → `OPEN`) + 3D 애니메이션 8조 조·유압 칼라·녹색 밀봉 LED 링 구현 (`--only arm3` 실실행 **`39.5 FPS`**, `collet_lock_verified=True`).
+- **GPU PC 실실행 디버깅 3건 해결**:
+  1. 라이브 `ARM #1/#2` 구동 시 정적 `TeammateRobots` FANUC 2대가 중복 생성되던 버그 제거 (`sim_runner.py`).
+  2. `ARM #2` 적입 후 `J1=0°`(동쪽) 복귀로 `ARM #3` 작업구역과 겹치던 현상 → `J1=-160°` 서측 안전 퇴피 자세로 수정 (`facility_arm_controller.py`).
+  3. `Cam1` 스캐너 북측 기둥 가림 보정 (`position_xyz: [2.85, 17.05, 1.26]`, 3개 `facility_zones.yaml` 동기화) 및 `--capture-milestones` 단계별 3D 캡처 추가.
+- **전체 `36×20m` ROS 2 + Nav2 + SCADA 통합 E2E (`ROS_DOMAIN_ID=59`)**:
+  - `SCADA(/api/facility/*)` + `/arm_3/state` + `/forklift_b/odom` 연결, 자동문·에어락 동시 개방 차단(`airlock_invariant_ok=True`), `/arm_3/cmd` 원격 `D_COLLET_CRIMP` 완료, On-Demand 스냅샷(`297 KB` PNG) 서빙, **`HOME_SAFE → Bay B → Patrol Airlock → Q2` `SUCCEEDED` (`alerts=0`)**.
 
-## 2. 다음 PC별 할 일 (GPU PC 실주행 확인 및 후속 결정)
-1. **고속 디버그 전체 흐름 실행 (`ARM #1` + `ARM #2 → ARM #3` + `Forklift B`)**:
-   ```bash
-   env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
-     ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py --no-ros2 --fast-dev --demo-arms --demo-forklift
-   ```
-2. **`ARM #3` (`Kawasaki RS080N`) 단독 동작 확인**:
-   ```bash
-   env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
-     ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py --no-ros2 --fast-dev --only arm3 --demo-arms
-   ```
-3. **전체 씬 + ROS 2 통합 실행 (`ROS_DOMAIN_ID=129`)**:
-   - 터미널 1: `sim_runner.py --enable-ros2 --demo-arms --demo-forklift`
-   - 터미널 2: `ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_sim_time:=true use_mock_nav:=false`
-   - 터미널 3: `ros2 launch nuclear_manager manager.launch.py use_sim_time:=true dashboard_port:=8090`
-4. **후속 검토**: GPU PC에서 앞단~뚜껑 안착~반출 흐름 확인 후 `ARM #3` 체결 그리퍼 방안(C/D/E/F) 확정 및 필요 시 `nuclear_manager` 대시보드에 `/arm_1~3/state`·원격제어 UI 연동.
+## 2. 다음 PC별 할 일 (Next Steps)
+1. **작업 시작 전**: `git pull origin yongsoo` (신규 GPU PC는 `isaacsim/scene/facility/cache_facility_assets.py` 1회 실행).
+2. **후속 작업 후보**:
+   - `nuclear_manager` SCADA 웹 대시보드 UI에 `/arm_1~3/state`(특히 `ARM #3 D_COLLET_CRIMP` 압력·잠금 상태) 및 `36×20m` 중앙 평면도 캔버스 연동.
+   - 2-PC 폐쇄망 분산(`ROS_DOMAIN_ID=129`)으로 5대 로봇 + Nav2 + SCADA 동시 구동 시 `30 FPS+` 튜닝.
+   - 필요 시 `project` 브랜치 머지(사용자 명시 지시 시에만 진행).
 
 ## 3. 환경 주의사항
-- Isaac Sim 실행 시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH` 필수 (`isaacsim/__init__.py` 생성 금지).
-- 테스트 격리: `ROS_DOMAIN_ID=59` 사용 및 명시적 경로 지정 `pytest` 실행.
+- Isaac Sim 실행 시 반드시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH` + `LD_LIBRARY_PATH="$HOME/isaacsim/exts/isaacsim.ros2.bridge/jazzy/lib"` 격리 (`isaacsim/__init__.py` 생성 금지).
+- 테스트 격리: `ROS_DOMAIN_ID=59` + 명시적 PID 종료 (`pkill -f` 금지).

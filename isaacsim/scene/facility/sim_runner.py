@@ -64,6 +64,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--no-teammate-robots", action="store_true", help="Skip FANUC/ForkliftB visual placeholders")
     ap.add_argument("--export-usd", type=str, default="", help="Export built static facility USD to this path")
     ap.add_argument("--capture-views", type=str, default="", help="Directory to save 3D top/iso & Cam2/Carter PNGs")
+    ap.add_argument("--capture-milestones", type=str, default="", help="Directory to save live step-by-step robot action PNGs")
     ap.add_argument("--demo-conveyor-4cases", action="store_true", help="Run 4-case conveyor + 3-step Forklift exchange demo")
     ap.add_argument(
         "--no-auto-intake",
@@ -234,7 +235,7 @@ def main() -> int:
     built = build_facility_scene(
         stage,
         cfg=cfg,
-        include_teammate_robots=not args.no_teammate_robots,
+        include_teammate_robots=(not args.no_teammate_robots) and (not enable_arm1) and (not enable_arm2),
         include_storage_mockups=include_storage,
         add_lighting=True,
         spawn_forklift_placeholder=not want_live_forklift,
@@ -493,6 +494,12 @@ def main() -> int:
     iso_cam = _create_camera_prim(
         stage, "/World/Facility/Cameras/IsoPerspective", (3.0, -16.5, 23.5), (18.5, 10.0, 1.0), focal_length=20.0
     )
+    hotcell_cam = _create_camera_prim(
+        stage, "/World/Facility/Cameras/HotCellCloseUp", (9.2, 8.8, 3.6), (12.3, 5.7, 1.35), focal_length=24.0
+    )
+    hall_cam = _create_camera_prim(
+        stage, "/World/Facility/Cameras/HallActionCam", (16.5, 8.5, 6.2), (14.2, 14.5, 1.2), focal_length=22.0
+    )
 
     world.reset()
     if dual_arms is not None:
@@ -581,6 +588,17 @@ def main() -> int:
     from pxr import Usd
 
     xform_cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+    milestone_dir = Path(args.capture_milestones) if args.capture_milestones else None
+    if milestone_dir is not None:
+        milestone_dir.mkdir(parents=True, exist_ok=True)
+    captured_milestones: set[str] = set()
+
+    def _maybe_capture_milestone(tag: str, cam_path: str, fname: str) -> None:
+        if milestone_dir is None or tag in captured_milestones:
+            return
+        captured_milestones.add(tag)
+        ok_m = _capture_camera_png(sim_app, cam_path, milestone_dir / fname, (1280, 720))
+        print(f"[sim_runner] Milestone captured ({tag}): ok={ok_m} -> {milestone_dir / fname}", flush=True)
 
     def _query_carter_xy() -> Optional[tuple[float, float]]:
         if not enable_carter:
@@ -638,15 +656,35 @@ def main() -> int:
 
             if arm3_rig is not None and world.is_playing():
                 arm2_busy_now = bool(dual_arms is not None and dual_arms.exec_arm2.is_busy)
-                op_path = dual_arms.hotcell_overpack_prim_path if dual_arms is not None else ""
+                op_path = dual_arms.hotcell_overpack_prim_path if dual_arms is not None else "/World/Facility/Pallets/ActiveOverpackInCell"
                 last_arm3_status, arm3_finished_clear = arm3_rig.step(
                     dt_step,
                     door_ctrl=door_ctrl,
                     arm2_busy=arm2_busy_now,
                     overpack_prim_path=op_path,
                 )
+                if milestone_dir is not None and last_arm3_status:
+                    p3 = str(last_arm3_status.get("phase", ""))
+                    if p3 == "ENGAGE_LID_PICKUP_PAD":
+                        _maybe_capture_milestone("arm3_pick", hotcell_cam, "01_arm3_pick_lid.png")
+                    elif p3 == "SWING_LID_TO_OVERPACK" and arm3_rig.executor.seg_elapsed > 1.2:
+                        _maybe_capture_milestone("arm3_carry", hotcell_cam, "02_arm3_carry_lid.png")
+                    elif p3 in ("FASTEN_D_COLLET_VERIFY", "FASTEN_D_COLLET_LOCK"):
+                        _maybe_capture_milestone("arm3_crimp", hotcell_cam, "03_arm3_collet_crimp_180bar.png")
+                    elif p3 == "RETRACT_ABOVE_SEALED_OVERPACK" and arm3_rig.executor.seg_elapsed > 0.6:
+                        _maybe_capture_milestone("arm3_retract", hotcell_cam, "04_arm3_sealed_retract.png")
                 if arm3_finished_clear and dual_arms is not None:
                     dual_arms.notify_arm3_lid_sealed_and_clear(door_ctrl=door_ctrl)
+                if arm3_finished_clear:
+                    _maybe_capture_milestone("arm3_done", hotcell_cam, "05_arm3_cycle_complete.png")
+
+            if milestone_dir is not None:
+                if last_arm1_status and last_arm1_status.get("busy") and "SWING" in str(last_arm1_status.get("phase", "")):
+                    _maybe_capture_milestone("arm1_active", hall_cam, "06_arm1_palletizing.png")
+                if last_arm2_status and last_arm2_status.get("busy") and "DESCEND" in str(last_arm2_status.get("phase", "")):
+                    _maybe_capture_milestone("arm2_active", hotcell_cam, "07_arm2_overpack_insert.png")
+                if last_forklift_status and forklift_rig is not None and (frame_count >= 120):
+                    _maybe_capture_milestone("forklift_active", iso_cam, "08_forklift_transport.png")
 
             conv_router.step(dt_step)
             while conv_router.newly_spawned_drums:
@@ -763,6 +801,12 @@ def main() -> int:
         elapsed = max(1e-3, time.monotonic() - fps_t0)
         avg_fps = frame_count / elapsed
         print(f"[sim_runner] Measured steady-state FPS: {avg_fps:.1f} ({frame_count} frames in {elapsed:.1f}s)")
+        print(
+            f"[sim_runner] Final cycle summary: "
+            f"arm1={last_arm1_status} | arm2={last_arm2_status} | arm3={last_arm3_status} | "
+            f"forklift={last_forklift_status and {'zone': last_forklift_status.get('zone_id'), 'xy': last_forklift_status.get('position_xy')}} | "
+            f"airlock_ok={door_ctrl.check_airlock_invariant()}"
+        )
         if ros_node is not None:
             import rclpy
 

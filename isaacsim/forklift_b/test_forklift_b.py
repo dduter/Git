@@ -440,6 +440,9 @@ def test_4way_dynamic_pallet_usd_and_no_forklift_placeholder_overlap(monkeypatch
         def RemoveAPI(self, _cls):
             return None
 
+        def GetReferences(self):
+            return types.SimpleNamespace(AddReference=lambda *_a, **_kw: True)
+
     class _Stage:
         def __init__(self):
             self.prims = {}

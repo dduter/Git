@@ -549,6 +549,8 @@ class DualFanucSafetyPlanner:
             release_mode="release_in_overpack",  # CRITICAL: 14.0 mm stroke protects 3.9 mm inner-wall clearance!
             transfer_sec=transfer_sec,
             lid_seal_on_complete=bool(lid_seal_on_complete),
+            # Fold ARM #2 cleanly WEST (-160 deg) away from OverpackLoad so ARM #3 Kawasaki has 100% clear Hot Cell!
+            standby_q_deg=np.array([-160.0, -15.0, 15.0, 0.0, -30.0, 0.0], dtype=float),
         )
 
 

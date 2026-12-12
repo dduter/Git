@@ -42,8 +42,8 @@ decon_protocol:
 vision_cameras:
   cam_1_intake_scanner:
     prim_path: "/World/Facility/Cameras/Cam1_IntakeScanner"
-    position_xyz: [2.35, 17.05, 1.26]
-    look_at_xyz: [2.05, 15.85, 1.09]
+    position_xyz: [2.85, 17.05, 1.26]
+    look_at_xyz: [2.55, 15.85, 1.09]
     focal_length_mm: 24.0
     horizontal_aperture_mm: 20.955          # Matches v3 Replicator/YOLOv8n training camera (`rep_scene.py`)
     resolution: [1920, 1080]
@@ -332,7 +332,7 @@ cells:
     reach_m: 2.10
     payload_rated_kg: 80.0
     role: "overpack_lid_pickup_seat_and_modular_fasten"
-    fastening_mode: "PLACEHOLDER_HOLD"      # Deferred tool choice (C/D/E/F plug-in ready)
+    fastening_mode: "D_COLLET_CRIMP"        # Option D: 32kg 8-jaw radial collet crimping bell (zero loose bolts, coaxial seal)
     overpack_pallet_dock_xy: [11.95, 5.20]
     overpack_lid_stand_xy: [13.15, 7.95]
   decon_booth:

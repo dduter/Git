@@ -134,3 +134,36 @@ def test_sequential_arm2_encapsulation_to_arm3_kawasaki_lid_seal_and_airlock_unl
     assert ex_arm3.overpack_lid_seated is True and ex_arm3.overpack_lid_sealed is True
     assert np.allclose(ex_arm3.current_q_deg, kawa_planner.home_q_arr, atol=1e-3)
     assert door_ctrl.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=ex_arm3.overpack_lid_sealed).approved
+
+
+def test_d_collet_crimp_3stage_fastening_and_lock_verification():
+    """Verify Option D (32kg 8-Jaw Radial Collet Crimping Bell) full close -> 180 bar verify -> open cycle."""
+    cfg = load_facility_config()
+    planner = KawasakiLidPlanner(cfg)
+    assert planner.fastening_mode == "D_COLLET_CRIMP"
+
+    plan = planner.plan_lid_pick_and_seal(remaining_lids=6)
+    assert plan.fastening_mode == "D_COLLET_CRIMP"
+    assert abs(plan.tool_plus_lid_mass_kg - 38.0) < 1e-3  # 32 kg collet bell + 6 kg lid = 47.5% of 80 kg rating
+    seg_names = [s.name for s in plan.segments]
+    assert "FASTEN_D_COLLET_CLOSE" in seg_names
+    assert "FASTEN_D_COLLET_VERIFY" in seg_names
+    assert "FASTEN_D_COLLET_LOCK" in seg_names
+    assert "FASTEN_D_COLLET_OPEN" in seg_names
+
+    ex = KawasakiLidExecutor(home_q_deg=planner.home_q_arr)
+    ex.start_plan(plan)
+    max_stroke = 0.0
+    max_bar = 0.0
+    for _ in range(600):
+        if not ex.is_busy:
+            break
+        ex.step(0.05)
+        max_stroke = max(max_stroke, ex.collet_jaw_stroke)
+        max_bar = max(max_bar, ex.collet_pressure_bar)
+    assert not ex.is_busy and ex.completed_count == 1
+    assert max_stroke >= 0.99
+    assert max_bar >= 179.0
+    assert ex.collet_lock_verified is True
+    assert ex.overpack_lid_sealed is True
+    assert ex.collet_jaw_stroke == 0.0  # Cleanly retracted outward before lift!
