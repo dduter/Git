@@ -34,10 +34,10 @@ from facility.layout_spec import (  # noqa: E402
     validate_facility_layout,
 )
 from facility.mockup_pallet_factory import (  # noqa: E402
-    spawn_lid_magazine,
     spawn_mockup_2x2_pallet,
     spawn_overpack_320l_on_pallet,
 )
+from facility.overpack_lid_asset import spawn_lid_stand  # noqa: E402
 
 
 DECON_BEACON_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = {
@@ -871,7 +871,15 @@ def build_facility_scene(
     _add_floor_marking_square(stage, root_path, "LoadB_5oclock", tuple(pz["load_b"]["center_xy"]), psize, mats["stencil_load"], mats["scanner_yellow"])
     _add_floor_marking_square(stage, root_path, "BufferA_South", tuple(pz["buffer_a"]["center_xy"]), psize, mats["stencil_buffer"], mats["scanner_yellow"])
     _add_floor_marking_square(stage, root_path, "BufferB_South", tuple(pz["buffer_b"]["center_xy"]), psize, mats["stencil_buffer"], mats["scanner_yellow"])
-    _add_floor_marking_square(stage, root_path, "EmptyPalletStack", tuple(pz["empty_pallet_stack"]["center_xy"]), psize, mats["stencil_empty"], mats["scanner_yellow"])
+    _add_floor_marking_square(
+        stage,
+        root_path,
+        "EmptyPalletStack",
+        tuple(pz["empty_pallet_stack"].get("dispense_xy", pz["empty_pallet_stack"]["center_xy"])),
+        psize,
+        mats["stencil_empty"],
+        mats["scanner_yellow"],
+    )
 
     cl_lane = cfg["lanes"]["clean_lane"]
     ql_lane = cfg["lanes"]["quarantine_lane"]
@@ -1434,8 +1442,16 @@ def build_facility_scene(
     if not is_decon_blackbox:
         _build_decon_tanks_and_nozzle_piping(stage, root_path, cfg, mats)
 
-    lid_xy = cfg["enclosures"]["overpack_hot_cell"]["lid_magazine_xy"]
-    spawn_lid_magazine(stage, f"{root_path}/Equipment/LidMagazine320L", (lid_xy[0], lid_xy[1]), count=6)
+    # 320L lid stand inside ARM #2 reach: stack of team `overpack_320L.usd` lids (+ grapple collar) -> ARM #2 places lids
+    hc_cfg = cfg["enclosures"]["overpack_hot_cell"]
+    lid_xy = hc_cfg["lid_magazine_xy"]
+    spawn_lid_stand(
+        stage,
+        f"{root_path}/Equipment/LidStand320L",
+        (float(lid_xy[0]), float(lid_xy[1])),
+        count=int(hc_cfg.get("lid_stand_count", 6)),
+        stand_top_z=float(hc_cfg.get("lid_stand_top_z_m", 0.90)),
+    )
 
     la_xy = pz["load_a"]["center_xy"]
     lb_xy = pz["load_b"]["center_xy"]

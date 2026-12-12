@@ -228,7 +228,7 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
     for (dx, dy), w, h, lbl, fc, ec in [
         (enc["overpack_hot_cell"]["overpack_load_xy"], 1.12, 1.12, "320L\nLoad", "#FECACA", "#991B1B"),
         (enc["overpack_hot_cell"]["sealed_exit_dock_xy"], 1.12, 1.12, "320L\nExit Dock", "#FCA5A5", "#991B1B"),
-        (enc["overpack_hot_cell"]["lid_magazine_xy"], 0.90, 0.90, "Lid\nMag", "#FDE68A", "#92400E"),
+        (enc["overpack_hot_cell"]["lid_magazine_xy"], 0.80, 0.80, "Lid\nStand", "#FDE68A", "#92400E"),
     ]:
         ax.add_patch(patches.Rectangle((dx - w / 2, dy - h / 2), w, h, facecolor=fc, edgecolor=ec, lw=1.15, alpha=0.85 if muted else 0.95, zorder=4))
         ax.text(dx, dy, lbl, ha="center", va="center", fontsize=6.5, fontweight="bold", color=ec, zorder=6)
@@ -347,7 +347,8 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
         op_xy = enc["overpack_hot_cell"]["overpack_load_xy"]
         if not muted:
             ax.add_patch(patches.Circle((a3[0], a3[1]), r3, facecolor="none", edgecolor="#D97706", lw=1.05, ls=":", alpha=0.72, zorder=4))
-            ax.plot([a3[0], lid_xy[0]], [a3[1], lid_xy[1]], color="#D97706", lw=0.9, ls="--", alpha=0.65, zorder=5)
+            a2_xy = enc["overpack_hot_cell"]["arm2_base_xyz"]
+            ax.plot([a2_xy[0], lid_xy[0]], [a2_xy[1], lid_xy[1]], color="#DC2626", lw=0.9, ls="--", alpha=0.65, zorder=5)
             ax.plot([a3[0], op_xy[0]], [a3[1], op_xy[1]], color="#D97706", lw=0.9, ls="--", alpha=0.65, zorder=5)
         ax.add_patch(patches.Circle((a3[0], a3[1]), 0.42, facecolor="#D97706", edgecolor="#78350F", lw=1.5, zorder=7))
         ax.text(a3[0], a3[1], "ARM#3\nRS080N", ha="center", va="center", fontsize=5.8, fontweight="bold", color="white", zorder=8)

@@ -207,7 +207,9 @@ enclosures:
     pressure_pa: -40.0
     arm2_base_xyz: [10.30, 5.20, 0.35]
     arm3_base_xyz: [13.15, 6.45, 0.35]      # ARM #3 (Kawasaki RS080N) NE diagonal collision-free plinth
-    lid_magazine_xy: [13.15, 7.95]          # Placed adjacent to Kawasaki RS080N (r=1.50m)
+    lid_magazine_xy: [10.30, 7.20]          # 320L lid stand inside ARM #2 reach (r=2.00m, J1=+90deg); ARM #2 places lids
+    lid_stand_top_z_m: 0.90                 # Pedestal top; lids stack at 45 mm pitch (7 mm cover + 28 mm grapple collar + 10 mm spacer)
+    lid_stand_count: 6
     overpack_load_xy: [11.95, 5.20]
     decon_fail_handoff_xy: [8.85, 6.40]
     bypass_handoff_xy: [8.85, 4.00]
@@ -308,6 +310,7 @@ pallet_zones:
     display_name: "빈 팔레트 보충 스택 (Clean NE Corner)"
     center_xy: [21.00, 17.60]
     initial_count: 12
+    dispense_xy: [21.00, 16.05]             # Pallet de-stacker outfeed: presents ONE empty pallet at floor level (square 4-way pick from South)
 
 pallet_lanes:
   pallet_surface_z_m: 0.25
@@ -336,20 +339,19 @@ cells:
     base_xyz: [10.30, 5.20, 0.35]
     yaw_deg: 0.0
     reach_m: 2.45
-    role: "overpack_200l_drum_encapsulation"
+    role: "overpack_200l_drum_encapsulation_and_lid_placement"   # 200L drum -> 320L overpack, then lid from stand (same 4-hook gripper via grapple collar)
     overpack_pallet_dock_xy: [11.95, 5.20]
-    overpack_lid_stand_xy: [13.15, 7.95]
+    overpack_lid_stand_xy: [10.30, 7.20]
   kawasaki_3_lid_sealer:
-    display_name: "ARM #3 (Kawasaki RS080N Overpack Lid Placement & Fastening)"
+    display_name: "ARM #3 (Kawasaki RS080N V-Band Lever Fastening + Wrist Vision Verify)"
     model: "Kawasaki_RS080N"
     base_xyz: [13.15, 6.45, 0.35]
     yaw_deg: 180.0
     reach_m: 2.10
     payload_rated_kg: 80.0
-    role: "overpack_lid_pickup_seat_and_modular_fasten"
-    fastening_mode: "LEVER_LOCK_BAND"       # Boltless 3-Jaw Rim Clamp + Over-Center Toggle Lever-Lock V-Band Ring (matches overpack_320L.usd)
+    role: "overpack_vband_lever_fastening_only"   # ARM #2 places the lid; ARM #3 only verifies (wrist cam) & locks the V-band
+    fastening_mode: "LEVER_LOCK_BAND"       # Compact cam-roller closer folds the V-band over-center toggle lever (matches overpack_320L.usd band)
     overpack_pallet_dock_xy: [11.95, 5.20]
-    overpack_lid_stand_xy: [13.15, 7.95]
   decon_booth:
     mode: "black_box"
     booth_prim_path: "/World/Facility/Enclosures/DeconBooth"

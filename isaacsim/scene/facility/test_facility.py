@@ -707,6 +707,7 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         "forklift_b",
         "fanuc_m900ib700e",
         "kawasaki_rs080n",
+        "vision",
         "assets",
         "config",
     }
@@ -723,7 +724,9 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         "forklift_rig.py",
         "forklift_safety.py",
         "facility_arm_controller.py",
-        "kawasaki_lid_controller.py",
+        "kawasaki_fastener_controller.py",
+        "overpack_lid_asset.py",
+        "conveyor_vision.py",
     }
 
     target_dirs = (
@@ -733,6 +736,7 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         ISAACSIM_ROOT / "forklift_b",
         ISAACSIM_ROOT / "fanuc_m900ib700e",
         ISAACSIM_ROOT / "kawasaki_rs080n",
+        ISAACSIM_ROOT / "vision",
     )
     py_files = sorted(
         p for d in target_dirs if d.is_dir() for p in d.rglob("*.py") if "__pycache__" not in p.parts

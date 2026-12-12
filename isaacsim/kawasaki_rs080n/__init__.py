@@ -1,17 +1,20 @@
-"""Kawasaki RS080N (`ARM #3`) 320L Overpack Lid Placement & Modular Fastening Package.
+"""Kawasaki RS080N (`ARM #3`) Hot Cell V-band lever fastener + wrist-camera lid seating verification.
 
-CPU import-safe package (zero top-level `SimulationApp`, `omni`, `pxr`, or `rclpy` imports;
-100% decoupled from `src/` ROS 2 packages).
+CPU import-safe package (no top-level `SimulationApp`, `omni`, `pxr`, or `rclpy` imports; decoupled from `src/`).
+`ARM #2` (FANUC) places the 320L lid; `ARM #3` only verifies the seat with its wrist camera and locks the V-band.
 """
 
-from .kawasaki_lid_controller import (
+from .kawasaki_fastener_controller import (
     DEFAULT_ARM3_PRIM_PATH,
-    FASTENING_MODES,
+    FASTENER_TOOL_MASS_KG,
+    FASTENING_MODE,
     KAWASAKI_JOINT_NAMES,
     KAWASAKI_USD_REL_PATH,
-    KawasakiLidExecutor,
-    KawasakiLidPlanner,
-    KawasakiLidTrajectoryPlan,
+    KawasakiFastenerExecutor,
+    KawasakiFastenerPlanner,
+    KawasakiFastenTrajectoryPlan,
+    LidSeatingObservation,
+    LidSeatingVerifier,
     fk_rs080n,
     ik_down_rs080n,
     load_rs080n_chain,
@@ -19,12 +22,15 @@ from .kawasaki_lid_controller import (
 
 __all__ = [
     "DEFAULT_ARM3_PRIM_PATH",
-    "FASTENING_MODES",
+    "FASTENER_TOOL_MASS_KG",
+    "FASTENING_MODE",
     "KAWASAKI_JOINT_NAMES",
     "KAWASAKI_USD_REL_PATH",
-    "KawasakiLidExecutor",
-    "KawasakiLidPlanner",
-    "KawasakiLidTrajectoryPlan",
+    "KawasakiFastenerExecutor",
+    "KawasakiFastenerPlanner",
+    "KawasakiFastenTrajectoryPlan",
+    "LidSeatingObservation",
+    "LidSeatingVerifier",
     "fk_rs080n",
     "ik_down_rs080n",
     "load_rs080n_chain",

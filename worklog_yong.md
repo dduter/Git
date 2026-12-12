@@ -594,3 +594,33 @@
 ### 4. 검증 결과
 - **자동화 단위 테스트**: CPU `pytest` **`127 / 127 PASS`** (`88 IsaacSim + 39 ROS 2`).
 - **GPU 실구동 & 렌더링 검수**: 5대 로봇 + `4.0 Hz` 3D 방사능 필드 동시 구동 **`42.8 FPS`**, `ARM #3` 토글 레버 폴딩·86% 차폐 감쇠, `ARM #1` 먼 슬롯(`Slot 0`) 직립 적재, `Forklift B` 버퍼 하역(`08a`)·빈 팔레트 보충(`08b`), `Nova Carter` 자율 순찰(`09`) 전 항목 3D 캡처 육안 검수 통과.
+
+---
+
+## [2026-12-12 v40] 6대 실구동 피드백 전면 재설계 + 플러그인 컨베이어 비전 파이프라인 (`yongsoo`)
+
+### 1. 사용자 실구동 검수 기반 6대 개선 과제
+1. **`ARM #1` 시작 시 정지 버그 해소**: 지게차 단일 `handoff_interlock_arm1`을 도크별(`load_a` / `load_b` / `arm1_swing`) ISO 10218-2 구역 인터록으로 분리해 타 도크 지게차 진입 시에도 `ARM #1`이 멈추지 않도록 수정.
+2. **초기 빈 팔레트(`0/4`) 실물 적재 전환**: 실파이프라인(`use_conveyor_arm_handoff=True`) 시작 시 `Load A`/`Load B`를 모두 빈 4-way 팔레트(`0/4`)로, `ExitDock`을 비운 상태로 시작해 배경 더미 드럼 없이 `ARM #1`의 원거리→근거리 실제 적재와 핫셀 반출 오버팩만 지게차가 운반하도록 개선.
+3. **320L 오버팩 뚜껑 단일 에셋 통일 (`overpack_lid_asset.py`)**: 기존 임의 실린더(`CarriedOverpackLid`) 삭제 후 스탠드·이송·안착 뚜껑 전체를 팀 공식 `overpack_320L.usd` `Lid` 지오메트리 + `200L` 차임 호환 원격 파지 칼라(`r=0.3075 m`)로 통일해 안착 시 형상 점프 0건 달성.
+4. **핫셀 `ARM #2` / `ARM #3` 물리 타당 역할 재분담 (`facility_arm_controller.py`, `kawasaki_fastener_controller.py`)**:
+   - `ARM #2`가 `200L` 드럼 적입 직후 동일 4-훅 그리퍼로 `LidStand320L (10.30, 7.20)`(`r=2.00 m`)에서 `320L` 뚜껑까지 올려놓도록 통합.
+   - `ARM #3 (Kawasaki RS080N)`를 기존 대형 3-죠 스파이더(`37 kg`) 대신 체결 전담 **소형 캠-롤러 클로저 헤드(`14 kg` = 정격 `17.5%`, J5 모멘트 `8.41%`) + 손목 카메라(`WristCamera/Camera`) + `LidSeatingVerifier`**로 전면 재설계(구 `kawasaki_lid_controller.py` 삭제).
+5. **Forklift B 정면 직진 포켓 도킹 (`forklift_safety.py`, `sim_runner.py`)**:
+   - 대각선(`132°`) 팔레트 픽업을 근본 제거하기 위해 사전 정렬 스테이징(`pre_align_m=1.20 m`) → 전륜 Stanley 횡방향 추종 → 도착 정렬 게이트(`±3.0°`, `±0.05 m`, 미달 시 후진 재정렬) → 정지 승강 → 직진 후진 이탈 시퀀스와 강체 적재 각도 오프셋(`carry_yaw_offset_deg`), 그리고 빈 팔레트 분리 픽업지점(`dispense_xy=[21.00, 16.05]`) 도입.
+6. **플러그인 컨베이어 비전 파이프라인 (`isaacsim/vision/conveyor_vision.py`, `models/best.pt`)**:
+   - 팀원 공유 YOLOv8n 가중치(`best.pt`, `6.5 MB`, `{0: 'drum_intermediate', 1: 'drum_low'}`) 다운로드·메타데이터 검증 완료.
+   - `--vision-backend {fake,yolo,ros2}` 3모드 구현(기본 `fake` 구조화 신호로 60 FPS 유지, `yolo` 모드 시 `Cam1_IntakeScanner` 온디맨드 RGB 추론, `ros2` 모드 시 `/facility/scanner/verdict` 및 `DrumInspection.msg` 규격 파싱 즉시 연동).
+
+### 2. 구현·검증 중 해결한 시행착오
+- **지게차 도킹 초기 5회 재시도 발생**: Pure-pursuit 기준점을 목표점 `2.4 m` 근접부터 전환했을 때 정렬 오차가 커져 5회 후진 재시도 발생 → `pre_align_m=1.20 m` 사전 정렬 + 전륜 기준점 Stanley 횡오차 제어 적용으로 6개 전체 미션 **재시도 0회, 최대 각도 오차 `0.46°~1.87°`, GPU 실측 픽업 `179.6°` (`0.4°` 오차)** 달성.
+- **`LidSeatingObservation` 인자 불일치 GPU 포착**: 첫 `--only arm3` GPU 실행에서 `sim_runner.py`가 `LidSeatingObservation`에 구 인자명(`concentric_err_mm`)을 전달해 `VISION_VERIFY_LID_SEATED` 진입 시 조기 종료된 것을 즉시 포착, 실좌표 필드(`lid_center_xy`, `overpack_center_xy`, `lid_bottom_z_m`, `overpack_rim_z_m`, `lid_tilt_deg`)로 교정 후 정상 통과.
+- **팔레트 픽업 순간 180° 회전 플립 방지**: 지게차가 서향(`180°`)으로 `0°` 팔레트를 집을 때 단순 `yaw=fk_heading` 대입 시 드럼 앞뒤가 뒤집히는 문제를 픽업 순간 `carry_yaw_offset_deg = bundle_yaw - fk_heading` 강체 오프셋 고정으로 해결.
+- **씬 프림 예산(`≤840`) 준수**: `EmptyPalletDispense` 바닥 마킹 추가 시 842프림으로 예산 초과 → `EmptyPalletStack` 바닥 마킹을 실제 픽업 위치(`dispense_xy`)에 단일 배치해 840프림 예산 내 유지.
+
+### 3. 검증 수치
+- **CPU 단위 테스트**: `67 / 67 PASS` (`29 IsaacSim/Vision + 38 ROS 2`, 1 skipped) + 실제 `best.pt` CPU 추론 스모크 테스트 통과.
+- **GPU Isaac Sim 5.1.0 시각 검증**:
+  - 5대 로봇 통합 파이프라인(`v40_redesign_full` / `v40_full_210s`): `44.7~46.3 FPS`, `ARM #1` 빈 `Load A/B` 원거리→근거리 적재, `VISION_FAKE_SIGNAL` 분기, `ARM #2` 동일 팀 320L 뚜껑 픽업·안착(`01`, `01b`), `Nova Carter` 순찰 + 3D 방사능 필드 동시 확인.
+  - `ARM #3` 체결 전담(`v40_arm3_fasten`): 손목 카메라 검증 PASS(`center_offset=1.12 mm`, `gap=1.0 mm`, `tilt=0.15°`) → 캠-롤러 레버 `105°→0°` 폴딩(`4,200 N`) → 86% 방사선 차폐 감쇠(`02`, `03`, `04`).
+  - `Forklift B` 정면 포켓 도킹(`v40_forklift_square`): `Load B` 픽업 각도 **`179.6°` (`0.4°` 오차)** 정면 포켓 삽입(`08_forklift_square_pickup.png`) 확인.

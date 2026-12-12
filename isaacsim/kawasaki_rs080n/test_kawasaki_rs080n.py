@@ -1,4 +1,4 @@
-"""Standalone CPU unit tests for `isaacsim/kawasaki_rs080n` (`ARM #3` Overpack Lid Placement & Fastening)."""
+"""Standalone CPU unit tests for `isaacsim/kawasaki_rs080n` (`ARM #3` V-band lever fastener + wrist vision)."""
 
 from __future__ import annotations
 
@@ -18,251 +18,179 @@ for _p in (ISAACSIM_ROOT, SCENE_DIR):
 
 from facility.auto_door_controller import AutoDoorController  # noqa: E402
 from facility.layout_spec import load_facility_config  # noqa: E402
+from facility.overpack_lid_asset import (  # noqa: E402
+    VBAND_LEVER_ANGLE_DEG,
+    collar_top_z_from_lid_bottom,
+    lid_bottom_z_on_overpack,
+    vband_lever_pivot_xy,
+)
 from fanuc_m900ib700e.facility_arm_controller import ArmTaskExecutor, DualFanucSafetyPlanner  # noqa: E402
-from kawasaki_rs080n.kawasaki_lid_controller import (  # noqa: E402
-    FASTENING_MODES,
+from kawasaki_rs080n.kawasaki_fastener_controller import (  # noqa: E402
+    FASTENER_TOOL_MASS_KG,
     KAWASAKI_JOINT_NAMES,
-    KawasakiLidExecutor,
-    KawasakiLidPlanner,
+    LEVER_PIVOT_ANGLE_WORLD_DEG,
+    ROLLER_ARC_END_DEG,
+    ROLLER_ARC_START_DEG,
+    KawasakiFastenerExecutor,
+    KawasakiFastenerPlanner,
+    LidSeatingObservation,
+    LidSeatingVerifier,
     fk_rs080n,
     ik_down_rs080n,
     load_rs080n_chain,
 )
 
 
-def test_kawasaki_rs080n_chain_fk_and_hotcell_station_ik():
+def _good_obs() -> LidSeatingObservation:
+    return LidSeatingObservation((11.95, 5.20), (11.95, 5.20), 1.349, 1.348, 0.1)
+
+
+def test_rs080n_fk_reference_and_vband_station_ik():
     cfg = load_facility_config()
-    planner = KawasakiLidPlanner(cfg)
-    chain = load_rs080n_chain(tcp_offset_z_m=0.0)
+    planner = KawasakiFastenerPlanner(cfg)
+    chain0 = load_rs080n_chain(tcp_offset_z_m=0.0)
+    T_zero = fk_rs080n(chain0, {})
+    assert np.allclose(T_zero[:3, 3], [0.15, 0.0, 2.795], atol=1e-4)  # official NVIDIA link6 flange pose
 
-    # 1. Verify q=0 FK matches official NVIDIA `rs080n_onrobot_rg2.usd` link6 flange pose (0.15, 0.0, 2.795)
-    T_zero = fk_rs080n(chain, {})
-    assert np.allclose(T_zero[:3, 3], [0.15, 0.0, 2.795], atol=1e-4)
-    assert np.allclose(T_zero[:3, 2], [0.0, 0.0, 1.0], atol=1e-4)
-
-    # 2. Verify Hot Cell geometry: diagonal separation from ARM #2 and sub-millimeter IK at LidMagazine & OverpackLoad
-    arm2_xy = cfg["enclosures"]["overpack_hot_cell"]["arm2_base_xyz"][:2]
-    d_arm2_arm3 = math.hypot(planner.base_xyz[0] - arm2_xy[0], planner.base_xyz[1] - arm2_xy[1])
-    d_lid = math.hypot(planner.lid_magazine_xy[0] - planner.base_xyz[0], planner.lid_magazine_xy[1] - planner.base_xyz[1])
-    d_op = math.hypot(planner.overpack_load_xy[0] - planner.base_xyz[0], planner.overpack_load_xy[1] - planner.base_xyz[1])
-    assert d_arm2_arm3 >= 3.00, f"ARM #2 and ARM #3 bases must be well separated (got {d_arm2_arm3:.2f}m)"
-    assert 1.10 <= d_lid <= 1.85 and 1.20 <= d_op <= 1.90
-
-    for target_xyz in (
-        (planner.lid_magazine_xy[0], planner.lid_magazine_xy[1], 1.720),
-        (planner.lid_magazine_xy[0], planner.lid_magazine_xy[1], 0.842),
-        (planner.lid_magazine_xy[0], planner.lid_magazine_xy[1], 0.507),
-        (planner.overpack_load_xy[0], planner.overpack_load_xy[1], 1.720),
-        (planner.overpack_load_xy[0], planner.overpack_load_xy[1], 1.355),
-    ):
-        q_sol = ik_down_rs080n(planner.chain, target_xyz, base_xyz=planner.base_xyz, base_yaw_deg=planner.base_yaw_deg)
-        T_fk = fk_rs080n(planner.chain, q_sol, base_xyz=planner.base_xyz, base_yaw_deg=planner.base_yaw_deg)
-        assert np.linalg.norm(T_fk[:3, 3] - np.asarray(target_xyz)) < 1e-4
-        assert np.allclose(T_fk[:3, 2], [0.0, 0.0, -1.0], atol=1e-3)
+    # Closure geometry must match the lid asset (+120 deg NW) and stay inside the 2.10 m reach
+    assert LEVER_PIVOT_ANGLE_WORLD_DEG == VBAND_LEVER_ANGLE_DEG
+    lev = vband_lever_pivot_xy(planner.overpack_load_xy)
+    assert math.hypot(lev[0] - planner.lever_frame()[0][0], lev[1] - planner.lever_frame()[0][1]) < 1e-6
+    z_eng = planner.band_z_m()
+    for th in (ROLLER_ARC_START_DEG, -60.0, ROLLER_ARC_END_DEG):
+        xy = planner.roller_arc_xy(th)
+        r_from_op = math.hypot(xy[0] - planner.overpack_load_xy[0], xy[1] - planner.overpack_load_xy[1])
+        assert r_from_op > 0.37, "cam roller must stay outside the 356.5 mm V-band (never touches the lid top)"
+        q = ik_down_rs080n(planner.chain, (xy[0], xy[1], z_eng), base_xyz=planner.base_xyz, base_yaw_deg=planner.base_yaw_deg)
+        T = fk_rs080n(planner.chain, q, base_xyz=planner.base_xyz, base_yaw_deg=planner.base_yaw_deg)
+        assert np.linalg.norm(T[:3, 3] - np.array([xy[0], xy[1], z_eng])) < 1e-4
         for j in planner.chain["joints"]:
-            val = q_sol[j["name"]]
-            assert j["lower_deg"] + 0.5 <= val <= j["upper_deg"] - 0.5
+            assert j["lower_deg"] + 0.5 <= q[j["name"]] <= j["upper_deg"] - 0.5
 
 
-def test_modular_fastening_modes_and_payload_validator():
+def test_compact_fastener_payload_and_plan_phases():
     cfg = load_facility_config()
-    planner = KawasakiLidPlanner(cfg)
+    planner = KawasakiFastenerPlanner(cfg)
+    ok, reason, rep = planner.validate_tool_payload()
+    assert ok and reason == "OK" and rep["tool_mass_kg"] == FASTENER_TOOL_MASS_KG and rep["worst_pct"] < 25.0
+    bad_ok, bad_reason, _ = planner.validate_tool_payload(tool_mass_kg=70.0)
+    assert bad_ok is False and "OVER_80PCT" in bad_reason
 
-    # All candidate fastening tool masses (18 kg placeholder up to 45 kg servo C-gun + 6 kg lid = 51 kg <= 64 kg 80% budget)
-    for tool_kg in (18.0, 22.0, 32.0, 35.0, 45.0):
-        ok, reason, rep = planner.validate_lid_tool_payload(tool_mass_kg=tool_kg)
-        assert ok is True and reason == "OK" and rep["worst_pct"] <= 80.0
-
-    ok_over, reason_over, _ = planner.validate_lid_tool_payload(tool_mass_kg=70.0)
-    assert ok_over is False and "OVER_80PCT_LIMIT" in reason_over
-    with pytest.raises(ValueError):
-        planner.plan_lid_pick_and_seal(tool_mass_kg=70.0)
-
-    for mode in FASTENING_MODES:
-        plan = planner.plan_lid_pick_and_seal(fastening_mode=mode)
-        assert plan.fastening_mode == mode
-        assert plan.total_duration_sec > 6.0
-        for seg in plan.segments:
-            assert seg.joints_deg.shape[1] == len(KAWASAKI_JOINT_NAMES)
-
-
-def test_sequential_arm2_encapsulation_to_arm3_kawasaki_lid_seal_and_airlock_unlock():
-    """Verify full upstream-to-downstream Hot Cell pipeline:
-    1) ARM #2 inserts 200L drum into 320L Overpack & returns to West Home (lid NOT sealed yet -> Airlock stays LOCKED).
-    2) While ARM #2 is busy, ARM #3 pauses on `ISO10218_ARM2_HOTCELL_ZONE_INTERLOCK`.
-    3) Once ARM #2 clears, ARM #3 picks lid from NE LidMagazine -> seats on Overpack -> executes placeholder seal -> returns NE Home.
-    4) Only after ARM #3 finishes does `hotcell_exit_airlock` approve outfeed!
-    """
-    cfg = load_facility_config()
-    fanuc_planner = DualFanucSafetyPlanner(cfg)
-    kawa_planner = KawasakiLidPlanner(cfg)
-    door_ctrl = AutoDoorController(cfg)
-
-    ex_arm2 = ArmTaskExecutor("arm_2")
-    ex_arm3 = KawasakiLidExecutor(home_q_deg=kawa_planner.home_q_arr)
-
-    ex_arm2.start_plan(fanuc_planner.plan_arm2_overpack("BYPASS", drum_mass_kg=260.0))
-    ex_arm3.start_plan(kawa_planner.plan_lid_pick_and_seal(remaining_lids=6, fastening_mode="PLACEHOLDER_HOLD"))
-
-    # While ARM #2 is encapsulating 200L drum, ARM #3 MUST hold at NE safe home!
-    ex_arm2.step(0.5)
-    q3_hold, grasped_hold, mv3_hold = ex_arm3.step(0.5, arm2_in_shared_zone=ex_arm2.is_busy)
-    assert mv3_hold is False and grasped_hold is False
-    assert ex_arm3.paused_reason == "ISO10218_ARM2_HOTCELL_ZONE_INTERLOCK"
-    assert np.allclose(q3_hold, kawa_planner.home_q_arr)
-
-    # Complete ARM #2 encapsulation cycle -> drum is inside overpack, ARM #2 is back at West Home, lid NOT yet sealed!
-    for _ in range(400):
-        if not ex_arm2.is_busy:
-            break
-        ex_arm2.step(0.1)
-    assert not ex_arm2.is_busy and ex_arm2.completed_count == 1
-    assert ex_arm2.overpack_lid_sealed is False
-    assert not door_ctrl.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=ex_arm3.overpack_lid_sealed).approved
-
-    # Now ARM #2 is clear (`arm2_in_shared_zone=False`): ARM #3 runs Lid Pick -> Seat -> Placeholder Seal -> NE Home!
-    saw_lid_grasped = False
-    for _ in range(400):
-        if not ex_arm3.is_busy:
-            break
-        _, g3, _ = ex_arm3.step(0.1, arm2_in_shared_zone=ex_arm2.is_busy)
-        if g3:
-            saw_lid_grasped = True
-
-    assert saw_lid_grasped is True
-    assert not ex_arm3.is_busy and ex_arm3.completed_count == 1
-    assert ex_arm3.overpack_lid_seated is True and ex_arm3.overpack_lid_sealed is True
-    assert np.allclose(ex_arm3.current_q_deg, kawa_planner.home_q_arr, atol=1e-3)
-    assert door_ctrl.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=ex_arm3.overpack_lid_sealed).approved
-
-
-def test_lever_lock_vband_3jaw_spider_and_toggle_lever_closure():
-    """Verify default Boltless 3-Jaw Rim-Clamping Spider + Over-Center Toggle Lever-Lock V-Band (`LEVER_LOCK_BAND`)."""
-    cfg = load_facility_config()
-    planner = KawasakiLidPlanner(cfg)
-    assert planner.fastening_mode == "LEVER_LOCK_BAND"
-
-    plan = planner.plan_lid_pick_and_seal(remaining_lids=6)
-    assert plan.fastening_mode == "LEVER_LOCK_BAND"
-    assert abs(plan.tool_plus_lid_mass_kg - 37.0) < 1e-3  # 31 kg 3-jaw spider+lever head + 6 kg lid = 46.25% of 80 kg
-    seg_names = [s.name for s in plan.segments]
-    for required in (
-        "FASTEN_LEVER_HOLD_DOWN_PRESS",
+    plan = planner.plan_vband_fasten()
+    names = [s.name for s in plan.segments]
+    assert names == [
+        "APPROACH_VBAND_HOVER",
+        "DESCEND_TO_LEVER",
+        "VISION_VERIFY_LID_SEATED",
         "FASTEN_LEVER_OVER_CENTER_CLOSE",
-        "FASTEN_LEVER_LATCH_VERIFY_OPEN_JAWS",
-    ):
-        assert required in seg_names
-
-    j_lims = [(float(j["lower_deg"]), float(j["upper_deg"])) for j in planner.chain["joints"]]
+        "FASTEN_LEVER_LATCH_VERIFY",
+        "RETRACT_ABOVE_SEALED_OVERPACK",
+        "RETURN_NE_SAFE_HOME",
+    ]
+    assert "PICK" not in " ".join(names), "ARM #3 must no longer pick or carry the lid"
+    assert 6.0 < plan.total_duration_sec < 20.0
     for seg in plan.segments:
-        for row in seg.joints_deg:
-            for val, (lo, hi) in zip(row, j_lims):
-                assert lo <= float(val) <= hi
-
-    ex = KawasakiLidExecutor(home_q_deg=planner.home_q_arr)
-    ex.start_plan(plan)
-    max_jaw = 0.0
-    max_hold = 0.0
-    max_tension = 0.0
-    min_lever_deg = 999.0
-    for _ in range(700):
-        if not ex.is_busy:
-            break
-        ex.step(0.05)
-        max_jaw = max(max_jaw, ex.rim_jaw_stroke)
-        max_hold = max(max_hold, ex.hold_down_force_n)
-        max_tension = max(max_tension, ex.band_hoop_tension_n)
-        min_lever_deg = min(min_lever_deg, ex.toggle_lever_angle_deg)
-
-    assert not ex.is_busy and ex.completed_count == 1
-    assert max_jaw >= 0.99
-    assert max_hold >= 1050.0
-    assert max_tension >= 4150.0
-    assert min_lever_deg <= 0.1
-    assert ex.lever_latch_verified is True
-    assert ex.overpack_lid_sealed is True
-    assert ex.rim_jaw_stroke == 0.0  # All 3 rim jaws opened cleanly before vertical retract!
+        assert seg.joints_deg.shape[1] == len(KAWASAKI_JOINT_NAMES)
 
 
-def test_bayonet_twist_lock_and_dual_safety_lock_bolts():
-    """Verify optional Hot-Cell Bayonet / Breech-Lock (+25 deg, 95 Nm) + 2x Anti-Rotation Safety Lock-Bolts (45 Nm)."""
+def test_lid_seating_verifier_fake_and_callable_backends():
+    v = LidSeatingVerifier("fake")
+    assert v.verify(_good_obs())["pass"] is True
+    assert v.verify(None)["pass"] is False
+    off = v.verify(LidSeatingObservation((11.958, 5.20), (11.95, 5.20), 1.349, 1.348, 0.1))
+    assert off["pass"] is False and "CENTER_OFFSET" in off["reason"]
+    gap = v.verify(LidSeatingObservation((11.95, 5.20), (11.95, 5.20), 1.356, 1.348, 0.1))
+    assert gap["pass"] is False and "SEAT_GAP" in gap["reason"]
+    tilt = v.verify(LidSeatingObservation((11.95, 5.20), (11.95, 5.20), 1.349, 1.348, 2.0))
+    assert tilt["pass"] is False and "TILT" in tilt["reason"]
+    missing = v.verify(LidSeatingObservation((0, 0), (0, 0), 0, 0, 0, lid_present=False))
+    assert missing["pass"] is False and missing["reason"] == "LID_NOT_PRESENT"
+
+    seen = {}
+
+    def model(obs):
+        seen["img"] = obs.image_rgb.shape
+        return {"pass": True, "reason": "MODEL_OK"}
+
+    cv = LidSeatingVerifier("callable", image_fn=model)
+    obs = _good_obs()
+    obs.image_rgb = np.zeros((48, 64, 3), dtype=np.uint8)
+    assert cv.verify(obs) == {"pass": True, "reason": "MODEL_OK", "backend": "callable"} and seen["img"] == (48, 64, 3)
+    with pytest.raises(ValueError):
+        LidSeatingVerifier("callable")
+
+
+def test_arm2_places_lid_then_arm3_verifies_and_locks_vband():
+    """Full hot-cell handshake with the redesigned division of labour."""
     cfg = load_facility_config()
-    planner = KawasakiLidPlanner(cfg)
+    fanuc = DualFanucSafetyPlanner(cfg)
+    kawa = KawasakiFastenerPlanner(cfg)
+    doors = AutoDoorController(cfg)
+    ex2 = ArmTaskExecutor("arm_2")
+    ex3 = KawasakiFastenerExecutor(kawa)
 
-    plan = planner.plan_lid_pick_and_seal(remaining_lids=6, fastening_mode="BAYONET_LOCK_BOLT")
-    assert plan.fastening_mode == "BAYONET_LOCK_BOLT"
-    assert abs(plan.tool_plus_lid_mass_kg - 40.0) < 1e-3  # 34 kg bayonet+nutrunner head + 6 kg lid = 50.0% of 80 kg
-    seg_names = [s.name for s in plan.segments]
-    for required in (
-        "FASTEN_BAYONET_LUG_ALIGN",
-        "FASTEN_BAYONET_PRELOAD",
-        "FASTEN_BAYONET_TWIST_LOCK",
-        "FASTEN_BOLT1_TORQUE",
-        "FASTEN_BOLT2_TORQUE",
-        "FASTEN_BOLT2_VERIFY_RETRACT",
-    ):
-        assert required in seg_names
-
-    # Verify every single waypoint in every segment stays strictly within Kawasaki RS080N joint limits
-    j_lims = [(float(j["lower_deg"]), float(j["upper_deg"])) for j in planner.chain["joints"]]
-    for seg in plan.segments:
-        for row in seg.joints_deg:
-            for val, (lo, hi) in zip(row, j_lims):
-                assert lo <= float(val) <= hi, f"Joint out of bounds in {seg.name}: {val} not in [{lo}, {hi}]"
-
-    ex = KawasakiLidExecutor(home_q_deg=planner.home_q_arr)
-    ex.start_plan(plan)
-    max_preload = 0.0
-    max_bay_torque = 0.0
-    saw_spindle_ext = False
-    for _ in range(900):
-        if not ex.is_busy:
-            break
-        ex.step(0.05)
-        max_preload = max(max_preload, ex.bayonet_preload_n)
-        max_bay_torque = max(max_bay_torque, ex.bayonet_torque_nm)
-        if ex.nutrunner_spindle_extended:
-            saw_spindle_ext = True
-
-    assert not ex.is_busy and ex.completed_count == 1
-    assert abs(ex.bayonet_twist_deg - 25.0) < 1e-2
-    assert max_preload >= 1150.0
-    assert max_bay_torque >= 90.0
-    assert saw_spindle_ext is True
-    assert abs(ex.lock_bolt_1_nm - 45.0) < 1e-2
-    assert abs(ex.lock_bolt_2_nm - 45.0) < 1e-2
-    assert ex.bayonet_lock_verified is True
-    assert ex.overpack_lid_sealed is True
-    assert np.allclose(ex.current_q_deg, planner.home_q_arr, atol=1e-3)
-
-
-def test_d_collet_crimp_3stage_fastening_and_lock_verification():
-    """Verify optional Option D (32kg 8-Jaw Radial Collet Crimping Bell) full close -> 180 bar verify -> open cycle."""
-    cfg = load_facility_config()
-    planner = KawasakiLidPlanner(cfg)
-
-    plan = planner.plan_lid_pick_and_seal(remaining_lids=6, fastening_mode="D_COLLET_CRIMP")
-    assert plan.fastening_mode == "D_COLLET_CRIMP"
-    assert abs(plan.tool_plus_lid_mass_kg - 38.0) < 1e-3  # 32 kg collet bell + 6 kg lid = 47.5% of 80 kg rating
-    seg_names = [s.name for s in plan.segments]
-    assert "FASTEN_D_COLLET_CLOSE" in seg_names
-    assert "FASTEN_D_COLLET_VERIFY" in seg_names
-    assert "FASTEN_D_COLLET_LOCK" in seg_names
-    assert "FASTEN_D_COLLET_OPEN" in seg_names
-
-    ex = KawasakiLidExecutor(home_q_deg=planner.home_q_arr)
-    ex.start_plan(plan)
-    max_stroke = 0.0
-    max_bar = 0.0
+    seat_collar = collar_top_z_from_lid_bottom(lid_bottom_z_on_overpack(0.25 + 0.15))
+    ex2.start_plan(fanuc.plan_arm2_overpack("BYPASS", drum_mass_kg=260.0))
     for _ in range(600):
-        if not ex.is_busy:
+        if not ex2.is_busy:
             break
-        ex.step(0.05)
-        max_stroke = max(max_stroke, ex.collet_jaw_stroke)
-        max_bar = max(max_bar, ex.collet_pressure_bar)
-    assert not ex.is_busy and ex.completed_count == 1
-    assert max_stroke >= 0.99
-    assert max_bar >= 179.0
-    assert ex.collet_lock_verified is True
-    assert ex.overpack_lid_sealed is True
-    assert ex.collet_jaw_stroke == 0.0  # Cleanly retracted outward before lift!
+        ex2.step(0.1)
+    assert ex2.completed_by_task.get("OVERPACK_ENCAPSULATE") == 1
+
+    lid_plan = fanuc.plan_arm2_lid_place(stand_collar_top_z_m=1.17, seated_collar_top_z_m=seat_collar)
+    assert lid_plan.task_type == "PLACE_LID" and lid_plan.release_mode == "open"
+    ex2.start_plan(lid_plan)
+    ex3.start_plan(kawa.plan_vband_fasten())
+    # ARM #3 must hold at NE park while ARM #2 owns the hot-cell zone (placing the lid)
+    q_hold, mv = ex3.step(0.5, arm2_in_shared_zone=ex2.is_busy, lid_observation_fn=_good_obs)
+    assert mv is False and ex3.paused_reason == "ISO10218_ARM2_HOTCELL_ZONE_INTERLOCK"
+    assert np.allclose(q_hold, kawa.home_q_arr)
+    for _ in range(800):
+        if not ex2.is_busy:
+            break
+        ex2.step(0.1)
+    assert ex2.completed_by_task.get("PLACE_LID") == 1
+    assert not doors.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=ex3.overpack_lid_sealed).approved
+
+    lever_trace = []
+    for _ in range(400):
+        if not ex3.is_busy:
+            break
+        ex3.step(0.05, arm2_in_shared_zone=ex2.is_busy, lid_observation_fn=_good_obs)
+        lever_trace.append(ex3.toggle_lever_angle_deg)
+    assert ex3.completed_count == 1 and ex3.lid_seating_verified is True
+    assert ex3.overpack_lid_sealed and ex3.lever_latch_verified and ex3.band_hoop_tension_n == pytest.approx(4200.0)
+    assert lever_trace[0] == pytest.approx(105.0) and min(lever_trace) == pytest.approx(0.0, abs=1e-6)
+    assert all(b <= a + 1e-9 for a, b in zip(lever_trace, lever_trace[1:])), "lever only folds closed (monotonic)"
+    assert np.allclose(ex3.current_q_deg, kawa.home_q_arr, atol=1e-3)
+    assert doors.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=ex3.overpack_lid_sealed).approved
+
+
+def test_vision_fail_aborts_fastening_and_never_seals():
+    cfg = load_facility_config()
+    kawa = KawasakiFastenerPlanner(cfg)
+    ex3 = KawasakiFastenerExecutor(kawa)
+    ex3.start_plan(kawa.plan_vband_fasten())
+    tilted = lambda: LidSeatingObservation((11.95, 5.20), (11.95, 5.20), 1.349, 1.348, 3.0)  # noqa: E731
+    phases = set()
+    for _ in range(400):
+        if not ex3.is_busy:
+            break
+        ex3.step(0.05, lid_observation_fn=tilted)
+        phases.add(ex3.current_phase.split(":")[0])
+    assert ex3.overpack_lid_sealed is False and ex3.completed_count == 0 and ex3.vision_fail_count == 1
+    assert ex3.aborted_reason.startswith("LID_SEATING_VISION_FAIL") and "TILT" in ex3.aborted_reason
+    assert "FASTEN_LEVER_OVER_CENTER_CLOSE" not in phases and "ABORT_RETRACT_VISION_FAIL" in phases
+    assert ex3.toggle_lever_angle_deg == pytest.approx(105.0)
+    assert np.allclose(ex3.current_q_deg, kawa.home_q_arr, atol=1e-3)
+
+
+def test_estop_and_containment_breach_hold_arm3():
+    cfg = load_facility_config()
+    kawa = KawasakiFastenerPlanner(cfg)
+    ex3 = KawasakiFastenerExecutor(kawa)
+    ex3.start_plan(kawa.plan_vband_fasten())
+    _, mv = ex3.step(0.5, estop_active=True)
+    assert mv is False and ex3.paused_reason == "GLOBAL_ESTOP_SELF_LOCK_HOLD"
+    _, mv = ex3.step(0.5, hotcell_containment_breach=True)
+    assert mv is False and ex3.paused_reason == "HOTCELL_NEGATIVE_PRESSURE_INTERLOCK"

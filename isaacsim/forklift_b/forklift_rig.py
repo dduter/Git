@@ -221,6 +221,8 @@ class ForkliftRig:
         prim_path: str = DEFAULT_FORKLIFT_PRIM_PATH,
         spawn_dynamic_facility_pallets: bool = True,
         load_a_initial_drums: int = 3,
+        load_b_initial_drums: int = 4,
+        spawn_exit_dock_overpack: bool = True,
         spec: Optional[ForkliftSafetySpec] = None,
         log_dir=None,
     ):
@@ -229,6 +231,9 @@ class ForkliftRig:
         self.cfg = facility_cfg
         self.prim_path = prim_path
         self._load_a_initial_drums = max(0, min(4, int(load_a_initial_drums)))
+        # Live pipeline: both docks start EMPTY (ARM #1 fills them) and the exit dock waits for the real sealed overpack
+        self._load_b_initial_drums = max(0, min(4, int(load_b_initial_drums)))
+        self._spawn_exit_dock_overpack = bool(spawn_exit_dock_overpack)
         self.spec = spec if spec is not None else ForkliftSafetySpec()
         self.supervisor = ForkliftSafetySupervisor(facility_cfg, spec=self.spec, log_dir=log_dir)
         self.auto_planner = ForkliftAutonomousPlanner(facility_cfg)
@@ -338,7 +343,7 @@ class ForkliftRig:
         half_p = 0.625 / 2.0
         all_slots_4 = ((-half_p, -half_p), (half_p, -half_p), (-half_p, half_p), (half_p, half_p))
         load_a_slots = all_slots_4[: self._load_a_initial_drums]
-        load_b_slots_4 = all_slots_4
+        load_b_slots_4 = all_slots_4[: self._load_b_initial_drums]
 
         self._create_loaded_pallet(
             DynamicCylinder,
@@ -382,6 +387,8 @@ class ForkliftRig:
             drum_label_variant="low",
         )
 
+        if not self._spawn_exit_dock_overpack:
+            return
         self._create_loaded_pallet(
             DynamicCylinder,
             SingleRigidPrim,
