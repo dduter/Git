@@ -667,6 +667,11 @@ class ForkliftRig:
             max_steer_rad=0.82,
         )
 
+        mission = self.auto_planner.active_mission_name
+        allowed_gate = None
+        if mission.startswith("DELIVER_OVERPACK_TO_"):
+            allowed_gate = "quarantine_auto_door"
+
         cmd = self.supervisor.step_safety(
             dt=dt,
             forklift_xy=xy,
@@ -683,6 +688,7 @@ class ForkliftRig:
             pallets=[h.spec for h in self.pallets],
             door_ctrl=door_ctrl,
             patrol_carter_xy=patrol_carter_xy,
+            allowed_gate=allowed_gate,
         )
 
         self.forklift.apply_action(

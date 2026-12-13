@@ -21,6 +21,7 @@ rokey_isaacsim_project/
 └── src/                      ROS 2 패키지 (colcon 워크스페이스의 src)
     ├── nuclear_interfaces/   공용 msg · srv · action
     ├── nuclear_fleet_nav/    Nova Carter Nav2 순찰 및 MCR 비상 원격제어
+    ├── nuclear_vision/       Cam1 YOLO 판정 노드
     └── nuclear_manager/      시설 오케스트레이션, 규정 검증, 웹 관제 대시보드
 ```
 
@@ -34,6 +35,7 @@ rokey_isaacsim_project/
 | `isaacsim/kawasaki_rs080n` | Kawasaki RS080N(`ARM #3`, 80 kg · 2.10 m) 6축 기구학, `ARM #2↔#3` 교대 구역 인터록, 320L 오버팩 뚜껑 픽업 · 정밀 안착 · 모듈형 체결 제어기 | [README](isaacsim/kawasaki_rs080n/README.md) |
 | `src/nuclear_interfaces` | 프로젝트 공용 인터페이스. msg 5개, srv 2개, action 4개 (`ament_cmake`) | 없음 |
 | `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰 노드, 시설 정적 맵, 방사선 안전 대피 및 MCR 비상 원격제어 오버라이드 (`ament_python`) | 없음 |
+| `src/nuclear_vision` | Cam1 영상의 YOLOv8 드럼 판정 및 분기 신호 발행 (`ament_python`) | [README](src/nuclear_vision/README.md) |
 | `src/nuclear_manager` | NSSC/KORAD 규정 검증기, 지게차·순찰 오케스트레이터, 실시간 관제 대시보드 (`ament_python`) | 없음 |
 
 `isaacsim/` 아래 각 디렉토리가 지금 무엇을 담고 있는지는 [isaacsim/README.md](isaacsim/README.md)에 한 단계 더 자세히 적었습니다.

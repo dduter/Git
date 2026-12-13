@@ -10,10 +10,10 @@
 | :--- | :--- | :--- |
 | **시설 외곽 & 무광 마감** | **`36.0 m × 20.0 m`** (외벽 **`0.80 m`**, 중앙 차폐벽 **`X = 23.00 m` / 두께 `1.00 m`**, 저장고 격벽 **`1.00 m`**, 핫셀 **`0.60 m`**) | 전 재질 무광 Albedo(`roughness 0.84~0.95`, `ORM`/`Normal` 제거) 및 배경 구조물 `collide=False`로 70+ FPS 확보 |
 | **v3 드럼 연속 랜덤 반입** | 서측 반입 터널 `[-1.20, 15.85]` → 메인 컨베이어 `Y = 15.85 m` (`중준위` / `저준위` / `런타임 찌그러짐 파손` + Code128 바코드·10자리 고유번호) | `yaw_deg = 90.0°` 정렬 상태로 이송하여 북측 근접 카메라에 `+X` 라벨·바코드·파손면 정면 노출 |
-| **`2안 보완` 근접 비전 & 팔레트 센서** | 천장 카메라 `0대` · 북측 저고도(`Z = 1.26 m`, `24 mm / 20.955 mm`) 근접 카메라 2대: **`Cam #1` `(2.35, 17.05)`**, **`Cam #2` `(12.50, 17.05)`** (거리 `1.25 m ≤ 1.40 m`) | Code128 바코드 판독 한계(`≤ 1.50 m`) 충족 + `Load A/B` 바닥 **기계식 L자 가이드(`±5 mm`)·안착 센서 인터록** + DB 슬롯 추적 |
+| **`2안 보완` 근접 비전 & 팔레트 센서** | 북측 저고도(`Z = 1.26 m`, `24 mm / 20.955 mm`) 근접 카메라 2대: **`Cam #1` `(2.35, 17.05)`**, **`Cam #2` `(12.50, 17.05)`** (거리 `1.25 m ≤ 1.40 m`) | Code128 바코드 판독 한계(`≤ 1.50 m`) 충족 + `Load A/B` 바닥 **기계식 L자 가이드(`±5 mm`)·안착 센서 인터록** + DB 슬롯 추적 |
 | **블랙박스 제염부스** | `rect_xy: [4.10, 5.40, 7.20, 9.20]` (`mode: "black_box"` 불투명 음압 밀폐 하우징) | 액체 분사 물리 연산 배제로 디버그 속도 극대화 + 직교 컨베이어로 `PASS(북측 합류)` / `FAIL(핫셀 직결)` 분기 |
 | **`ARM #1` & 무진동 `1.36 m` 팔레트** | `ARM #1` (`FANUC M-900iB/700E`): **`(14.60, 15.88, 0.35)`** ↔ 픽업 `(12.80, 15.85)` (`1.80 m`), `Load A (13.55, 14.40)` / `Load B (15.65, 14.40)` + 남측 `0.70 m` `Buffer A/B` | 고공 아치(`Z_ee = 2.38 m`) 무충돌 스윙, `1.36 m` 단일 평면 콜라이더 + 7슬랫 외형 팔레트로 4드럼 떨림 제로화 |
-| **확장 오버팩 핫셀 (`ARM #2 → ARM #3`)** | `rect_xy: [7.20, 1.40, 14.80, 9.20]` (`7.60 m × 7.80 m`, 4개 코너 필라스터·코핑 완전 마감, 북·동 납유리 관측창)<br>• `ARM #2` (`FANUC`): **`(10.30, 5.20, 0.35)`** (200L 적입 전담)<br>• `ARM #3` (`Kawasaki RS080N`): **`(13.15, 6.45, 0.35)`** + 옆 뚜껑 매거진 **`(13.15, 7.95)`** | 대각 `3.11 m` 분리 + 교대 구역 인터록(`ISO10218_ARM2/ARM3_HOTCELL_ZONE_INTERLOCK`)으로 충돌 `0%`. `ARM #3` 뚜껑 픽업·안착·모듈형 체결(`PLACEHOLDER_HOLD`) 완료 후 반출 에어락 개방 및 남측 `[1×1 팔레트 + 빈 320L 오버팩]` 자동 보충 |
+| **확장 오버팩 핫셀 (`ARM #2 → ARM #3`)** | `rect_xy: [7.20, 1.40, 14.80, 9.20]` (`7.60 m × 7.80 m`, 4개 코너 필라스터·코핑 완전 마감, 북·동 납유리 관측창)<br>• `ARM #2` (`FANUC`): **`(10.30, 5.20, 0.35)`** (200L 적입 전담)<br>• `ARM #3` (`Kawasaki RS080N`): **`(13.15, 6.45, 0.35)`** + 옆 뚜껑 매거진 **`(13.15, 7.95)`** | 대각 `3.11 m` 분리 + 교대 구역 인터록(`ISO10218_ARM2/ARM3_HOTCELL_ZONE_INTERLOCK`)으로 충돌 `0%`. `ARM #2`의 뚜껑 안착과 `ARM #3`의 V-밴드 체결 완료 후 반출 에어락 개방 및 남측 `[1×1 팔레트 + 빈 320L 오버팩]` 자동 보충 |
 | **동측 16슬롯 저장고 & 다중로봇** | `Bay A/B` (각 4팔레트=16드럼, 총 32드럼) + `Q1/Q2` (각 4기, 320L 총 8기) / 지게차 통로 **`7.70 m`** | `PointInstancer` + 통합 블록 콜라이더 4개. `Forklift B`는 무센서 자율 전용(Teleop 제거), `Nova Carter`만 2D LiDAR 1개 + MCR 비상 원격제어 유지 |
 
 ---
@@ -42,3 +42,49 @@ ROS_DOMAIN_ID=129 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
 env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
   python3 -m pytest -q isaacsim/scene/facility/test_facility.py
 ```
+
+## ROS 2 통합 실행
+
+저장소 루트에서 `colcon build`로 ROS 2 패키지를 빌드합니다. 모든 노드는
+`ROS_DOMAIN_ID=59`를 사용합니다. [Cam1 비전 노드](../../../src/nuclear_vision/README.md)를
+별도 터미널에서 실행한 뒤, ROS 2 터미널에서 관제와 순찰을 각각 기동합니다.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/local_setup.bash
+export ROS_DOMAIN_ID=59
+
+# 관제 대시보드 http://127.0.0.1:8090
+ros2 launch nuclear_manager manager.launch.py
+
+# 별도 터미널에서 동일한 ROS 2 환경을 설정한 뒤 실행
+ros2 launch nuclear_fleet_nav patrol_nav2.launch.py continuous_patrol:=true
+```
+
+GPU 터미널에서는 로컬 AI 프로세스가 종료된 상태에서 실행합니다.
+
+```bash
+ROS_DOMAIN_ID=59 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
+  LD_LIBRARY_PATH="$HOME/isaacsim/exts/isaacsim.ros2.bridge/jazzy/lib" \
+  env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH -u CMAKE_PREFIX_PATH \
+  isaac-safe ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py \
+  --enable-ros2 --vision-backend ros2 --manager-dispatch --no-patrol --demo-arms
+```
+
+관제는 `/facility/conveyor/state`에서 4/4 만재 팔레트 또는 Exit Dock에 도착한
+밀봉 오버팩의 배차 요청을 받고 `/forklift_b/mission_cmd`로 발행합니다.
+시뮬레이터는 수락한 요청을 목록에서 제거합니다. 대시보드의 컨베이어 상태에서
+대기 중인 배차 요청 수를 확인할 수 있습니다.
+
+
+## 작업 위치 비전 검사
+
+- Cam1은 드럼 정차 시 RGB 프레임을 요청합니다. 프레임은 일반 렌더 틱에서 받아
+  분류기로 보내며, 촬영 대기 중에 시뮬레이션을 별도로 진행시키지 않습니다.
+- ARM #1 픽업부의 고정 상방 깊이 카메라는 상면 높이·중심·기울기를 검사합니다.
+  검사에 실패하면 그리퍼는 들어가지 않고 재촬영을 기다립니다. 기존 측면 Cam2는
+  바코드와 측면을 관찰할 수 있도록 유지합니다.
+- ARM #3 작업대의 고정 상방 깊이 카메라는 ARM #2가 물러난 뒤 뚜껑의 중심 편차,
+  안착 틈새, 기울기를 검사합니다. V-밴드 레버는 빈 오버팩 공급 때부터 열려
+  있으며, 뚜껑 검사 통과 후 같은 레버를 닫습니다.
+- `--capture-milestones`를 지정하면 두 깊이 카메라의 최초 프레임도 저장합니다.

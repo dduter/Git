@@ -1474,7 +1474,9 @@ async function pollStatus() {
       const rc = facAuto.conveyor.route_counts;
       const lm = facAuto.conveyor.lid_magazine || {};
       const xlk = facAuto.conveyor.lane_b_feed_paused ? ' · BayA 교차인터락 중' : '';
-      document.getElementById('facilityConvBadge').textContent = `3분기[고선량:${rc.HIGH_DOSE_BYPASS||0}/제염PASS:${rc.DECON_PASS||0}/FAIL:${rc.DECON_FAIL||0}/정상:${rc.CLEAN_DIRECT||0}] · 320L 뚜껑매거진:${lm.remaining_lids ?? '-'}장${xlk}`;
+      const requests = facAuto.conveyor.forklift_requests;
+      const dispatch = Array.isArray(requests) ? ` · 지게차 배차 요청 ${requests.length}건` : '';
+      document.getElementById('facilityConvBadge').textContent = `3분기[고선량:${rc.HIGH_DOSE_BYPASS||0}/제염PASS:${rc.DECON_PASS||0}/FAIL:${rc.DECON_FAIL||0}/정상:${rc.CLEAN_DIRECT||0}] · 320L 뚜껑매거진:${lm.remaining_lids ?? '-'}장${xlk}${dispatch}`;
     }
     if (Array.isArray(facAuto.snapshots)) {
       const last = facAuto.snapshots.length ? facAuto.snapshots[facAuto.snapshots.length - 1].filename : '없음';

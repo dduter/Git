@@ -268,7 +268,7 @@ def line_z_rs080n(
 # --------------------------------------------------------------------------------------------------------------
 @dataclass
 class LidSeatingObservation:
-    """What the wrist camera (or the simulator standing in for it) reports right before fastening."""
+    """Lid measurements available before fastening."""
 
     lid_center_xy: Tuple[float, float]
     overpack_center_xy: Tuple[float, float]
@@ -298,7 +298,7 @@ class LidSeatingVerifier:
         image_fn: Optional[Callable[[LidSeatingObservation], Dict]] = None,
     ):
         self.backend = str(backend).lower()
-        if self.backend not in ("fake", "callable"):
+        if self.backend not in ("fake", "depth", "callable"):
             raise ValueError(f"Unsupported lid verifier backend {backend!r}")
         if self.backend == "callable" and image_fn is None:
             raise ValueError("backend='callable' requires image_fn")
@@ -309,14 +309,15 @@ class LidSeatingVerifier:
 
     def verify(self, obs: Optional[LidSeatingObservation]) -> Dict:
         if obs is None:
-            return {"pass": False, "backend": self.backend, "reason": "NO_WRIST_CAMERA_OBSERVATION"}
+            reason = "NO_LID_DEPTH_OBSERVATION" if self.backend == "depth" else "NO_WRIST_CAMERA_OBSERVATION"
+            return {"pass": False, "backend": self.backend, "reason": reason}
         if self.backend == "callable":
             res = dict(self.image_fn(obs) or {})
             res.setdefault("pass", False)
             res["backend"] = "callable"
             return res
         if not obs.lid_present:
-            return {"pass": False, "backend": "fake", "reason": "LID_NOT_PRESENT"}
+            return {"pass": False, "backend": self.backend, "reason": "LID_NOT_PRESENT"}
         off = math.hypot(obs.lid_center_xy[0] - obs.overpack_center_xy[0], obs.lid_center_xy[1] - obs.overpack_center_xy[1])
         gap = float(obs.lid_bottom_z_m) - float(obs.overpack_rim_z_m)
         tilt = abs(float(obs.lid_tilt_deg))
@@ -329,7 +330,7 @@ class LidSeatingVerifier:
             reasons.append(f"TILT({tilt:.2f}deg>{self.max_tilt_deg:.2f}deg)")
         return {
             "pass": not reasons,
-            "backend": "fake",
+            "backend": self.backend,
             "center_offset_mm": round(off * 1000.0, 2),
             "seat_gap_mm": round(gap * 1000.0, 2),
             "tilt_deg": round(tilt, 3),

@@ -24,3 +24,10 @@
 env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
   ~/isaacsim/python.sh isaacsim/scene/facility/sim_runner.py --no-ros2 --only forklift --demo-forklift
 ```
+
+## 밀봉 오버팩 우선 이송
+
+밀봉 오버팩은 대기 중인 일반 팔레트 임무보다 먼저 배차합니다. 현재 수행 중인
+팔레트 인양·운반은 완료한 뒤 전환합니다. 북향으로 대기하는 지게차는 후진으로
+남측 출고 도크 접근점에 들어간 뒤 포크를 정렬합니다. 오버팩 이송 중에는 격리
+차폐문만 개방을 요청하며, 청정 차폐문을 향해 접근하면 보호 정지합니다.

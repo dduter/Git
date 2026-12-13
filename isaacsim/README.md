@@ -21,6 +21,7 @@ scene/
 │   ├── config/                   구역 · 드럼 규격 yaml (src/nuclear_fleet_nav/config 와 같은 내용)
 │   ├── facility_builder.py 외    빌더, 자동문, 컨베이어, 팔레트, 평면도 렌더
 │   ├── sim_runner.py             Isaac Sim 실행 진입점
+│   ├── workcell_vision.py        작업 이벤트 기반 깊이 영상 검사
 │   └── test_facility.py          단위 테스트
 ├── launch/radiation.sh           방사선 필드 데모 실행
 ├── scripts/radiation_demo.py     방사선 필드를 Isaac Sim에 그리는 코드
@@ -30,6 +31,8 @@ scene/
 ├── RADIATION_DEMO.md             방사선 데모 조작법
 └── requirements.txt              tools/ 실행용 파이썬 패키지
 ```
+
+Cam1의 ROS 2 비전과 시설 관제 연동 실행 절차는 [시설 README](scene/facility/README.md#ros-2-통합-실행)에 있습니다.
 
 ## nova_carter
 

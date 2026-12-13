@@ -45,12 +45,13 @@ GRIPPER_DIR = FANUC_DIR / "gripper"
 SIM_DIR = FANUC_DIR / "sim"
 DRUM_BAND_DIR = ISAACSIM_DIR / "scene" / "assets" / "drum_overpack_band"
 
-for _p in (MOTION_DIR, GRIPPER_DIR, SIM_DIR):
+for _p in (MOTION_DIR, GRIPPER_DIR, SIM_DIR, ISAACSIM_DIR / "scene"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 import kinematics as K  # noqa: E402
 import payload_check as PC  # noqa: E402
+from facility.overpack_lid_asset import add_vband_closure_hardware  # noqa: E402
 
 
 ARM_JOINT_NAMES: Tuple[str, ...] = ("J1", "J2", "J3", "J4", "J5", "J6")
@@ -421,6 +422,7 @@ class DualFanucSafetyPlanner:
         # so the suspended 200L drum stays at Z_ee >= 2.38m (drum bottom >= 1.296m) above all drums & conveyor frames!
         swing_segs: List[ArmPhaseSegment] = []
         dj1 = float(q_place_start[0] - q_up_end[0])
+        transfer_start = q_up_end
         if abs(dj1) > 60.0:
             r_pick = math.hypot(loc_pick_xy[0], loc_pick_xy[1])
             r_place = math.hypot(loc_place_xy[0], loc_place_xy[1])
@@ -435,7 +437,26 @@ class DualFanucSafetyPlanner:
             )
             q_mid = _q_dict_to_arr(self._ik_local(base_xyz, mid_world, ang_mid_deg))
             swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_1", q_up_end, q_mid, safe_transfer_sec * 0.5, h_grip))
-            swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_2", q_mid, q_place_start, safe_transfer_sec * 0.5, h_grip))
+            transfer_start = q_mid
+
+        if task_type == "OVERPACK_ENCAPSULATE":
+            # IK may return J6 ~= +180 at set-down while the carrying wrist approaches from -110.
+            # Select one equivalent turn for the entire approach, descent and release, within wrist travel.
+            wrist_index = ARM_JOINT_NAMES.index("J6")
+            wrist = self.chain["joints"][wrist_index]
+            angles = [q["J6"] for q in place_desc]
+            first_turn = math.ceil((wrist["lower_deg"] - min(angles)) / 360.0)
+            last_turn = math.floor((wrist["upper_deg"] - max(angles)) / 360.0)
+            turn = min(
+                range(first_turn, last_turn + 1),
+                key=lambda n: abs(angles[0] + 360.0 * n - transfer_start[wrist_index]),
+            )
+            if turn:
+                place_desc = [{**q, "J6": q["J6"] + 360.0 * turn} for q in place_desc]
+                q_place_start = _q_dict_to_arr(place_desc[0])
+
+        if swing_segs:
+            swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_2", transfer_start, q_place_start, safe_transfer_sec * 0.5, h_grip))
         else:
             swing_segs.append(_smoothstep_segment("SWING_TRANSFER", q_up_end, q_place_start, safe_transfer_sec, h_grip))
 
@@ -917,6 +938,8 @@ def spawn_overpack_on_1x1_pallet_unit(
                 vsets.GetVariantSet("lid").SetVariantSelection(str(lid_variant))
         except Exception:
             pass
+        # The captive clamp arrives open with the empty overpack and travels with its body.
+        add_vband_closure_hardware(stage, op_prim_path)
         if prepare_kinematic_fn is not None:
             prepare_kinematic_fn(stage, op_prim_path)
 

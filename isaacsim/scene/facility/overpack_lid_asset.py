@@ -12,8 +12,8 @@ built from the *same* team asset geometry & texture:
 * `add_handling_collar()` adds a short remote-handling grapple collar on top of the lid whose profile matches the
   200L drum top chime (`band_apex_r = 0.3075 m`). The same FANUC 4-hook radial gripper on `ARM #2` therefore grips
   200L drums *and* 320L lids without a tool change (standard remote-handling practice: one grapple interface).
-* `add_vband_closure_hardware()` adds the V-band over-center toggle lever / clevis / keeper that `ARM #3`
-  (Kawasaki RS080N, fastening-only) folds shut.
+* `add_vband_closure_hardware()` installs the open V-band toggle lever / clevis / keeper on the empty
+  overpack body, and retrieves their current transform ops when `ARM #3` is ready to close the clamp.
 
 CPU import-safe: `pxr` is imported lazily inside functions only.
 """
@@ -249,7 +249,7 @@ def lid_stand_top_collar_z(stand_top_z: float, remaining: int) -> float:
 
 
 def add_vband_closure_hardware(stage, overpack_prim_path: str, *, open_deg: float = VBAND_LEVER_OPEN_DEG) -> Dict[str, object]:
-    """V-band split clevis + over-center toggle lever (OPEN) + spring keeper on the seated lid (overpack-root frame)."""
+    """Install the captive V-band in the overpack frame, preserving the state of an existing clamp."""
     from pxr import Gf, UsdGeom, UsdShade
 
     root = f"{overpack_prim_path}/VBandClosure"

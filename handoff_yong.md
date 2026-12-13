@@ -1,26 +1,24 @@
-# Handoff — `yongsoo` Branch (Multi-PC Continuity)
+# 인수인계 — yongsoo
 
-## 1. 마지막 작업 정보
-- **마지막 PC**: 데스크탑 GPU PC (Ubuntu 24.04.5 LTS, RTX 4070 SUPER 12GB, Isaac Sim 5.1.0, ROS 2 Jazzy)
-- **마지막 시각**: 2026-12-12 16:45 KST
-- **브랜치**: `yongsoo` (v40 6대 실구동 재설계 + v41 5대 로봇 풀-통합 E2E 검증 완료)
-- **구조**: `isaacsim/` (가상 공장·로봇·센서 하드웨어) ⇄ ROS 2 토픽 ⇄ `src/` (ROS 2 제어·관제·비전 두뇌)
+## 작업 상태
 
-## 2. 완료 및 검증 요약
-- **6대 실구동 재설계 완료 (`70c2aab`)**:
-  - `ARM #1` 도크별 인터록 분리 & 빈 `Load A/B (0/4)` 시작, `ARM #2` 200L 적입+동일 팀 320L 뚜껑 안착(형상 점프 0건), `ARM #3` 14kg 캠-롤러 체결 전담+손목 카메라 검증·V-밴드 잠금(86% 차폐), `Forklift B` 정면 포켓 도킹(`179.6°`), 플러그인 비전(`--vision-backend {fake,yolo,ros2}`, `best.pt`).
-- **검증 수치**: CPU `pytest` **`67/67 PASS`** (`29 IsaacSim/Vision + 38 ROS 2`), GPU 5대 로봇 풀-통합 250s E2E **`41.4 FPS`** (`airlock_ok=True`), VRAM `4.8/10 GiB`.
+- 기준 환경은 Ubuntu 24.04, RTX 4070 SUPER 12 GB, Isaac Sim 5.1, ROS 2 Jazzy입니다.
+- Cam1 영상은 `/facility/scanner/image`로 전송하고, 새 `nuclear_vision` 노드가 CPU에서 `best.pt`로 판정해 `/facility/scanner/verdict`로 반환합니다. 검출이 없으면 시설 센서와 드럼 정보로 분기합니다.
+- Cam1과 작업장 깊이 카메라는 공정 이벤트에 맞춰 일반 렌더 틱에서 프레임을 읽습니다. ARM #1은 드럼 상면을 검사한 뒤 픽업하고, ARM #3은 뚜껑 위치와 틈새를 검사한 뒤 체결합니다.
+- ARM #2 이송 중 J6 각도 경계에서 생기던 큰 회전을 수정했습니다. 열린 V-밴드 레버는 빈 오버팩 공급 때부터 장착됩니다.
+- `--manager-dispatch`에서 관제는 Forklift B 배차 요청을 받아 명령을 발행합니다. 밀봉 오버팩은 대기 중인 일반 팔레트보다 우선합니다.
+- 오버팩 임무에서 지게차는 남측 출고 도크로 후진 접근하며 격리 차폐문에만 개방을 요청합니다. Nova Carter는 `--no-patrol`에서 ROS 2 Nav2로 운행할 수 있습니다.
 
-## 3. 다음 할 일 — ROS 2 수업 의도 통합 3단계 (로봇 하드웨어 ⇄ ROS 2 두뇌 분리)
-현재 `sim_runner.py`는 `--no-ros2` 단독 시운전 검증을 마쳤으며, 다음 단계에서 아래 3가지를 `--enable-ros2`로 동시 연결해야 함:
-1. **비전 분리 (`--vision-backend ros2`)**: `sim_runner` 내부 가짜 판별을 끄고, ROS 2 비전 노드가 `best.pt`로 판별 후 `/facility/scanner/verdict`를 발행해 컨베이어 `Diverter #1` 분기 제어.
-2. **관제 분리 (`nuclear_manager` + `dashboard_server`)**: `manager_node.py`가 상태를 구독해 만재·밀봉 시 `/forklift_b/mission_cmd`, `/facility/gate/cmd`를 직접 발행하고 대시보드에 표시.
-3. **순찰 분리 (`--no-patrol` + `nuclear_fleet_nav` Nav2)**: `sim_runner` 내장 순찰을 끄고, ROS 2 Nav2가 `/nova_carter/scan`·`/nova_carter/odom`을 받아 `/nova_carter/cmd_vel`로 자율주행.
+## 검증과 남은 사항
 
-## 4. PC별 실행 역할
-- **개인 PC(노트북)**: `git pull origin yongsoo` 후 `src/` ROS 2 노드 연동 테스트 및 CPU `pytest`.
-- **GPU PC(공동/데스크탑)**: `sim_runner.py --enable-ros2 --vision-backend ros2 --no-patrol` + `nuclear_manager` + `nuclear_fleet_nav` 동시 기동 및 `ros2 topic echo` 통합 시연.
+- 관련 CPU 테스트 138개 통과. ROS 2 패키지 4개 빌드 확인.
+- Isaac Sim에서 Cam1 실제 ROS 2 판정 4건, ARM #1 깊이 검사 후 픽업 2건, ARM #2 드럼 적입을 확인했습니다. ARM #3 단독 실행에서 안착 틈새 1.0 mm와 레버 잠금을 확인했습니다.
+- 이전 GUI 세션에서는 Cam1 미검출 8건이 센서값으로 분기됐습니다. Nav2 순찰은 B·A 지점 도착과 에어록 통과까지 확인했습니다.
+- 최종 지게차 경로 재현에서 청정문 개방률 0을 유지하며 남측 도크까지 도달했습니다. 출고 팔레트 포켓 정렬이 반복되어 실제 픽업과 Q1 적치는 확인하지 못했습니다. 포크 끝과 팔레트 포켓의 실제 위치·각도부터 대조하세요.
+- 전체 GUI 구성의 FPS 및 픽업부터 반출까지 연속 공정 검증은 남아 있습니다.
 
-## 5. 환경 주의사항
-- `isaacsim/__init__.py` 및 `isaacsim/scene/__init__.py` 생성 금지 (`isaacsim/` vs `src/` 패키지 격리).
-- GPU Isaac Sim 실행 시 `env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH -u CMAKE_PREFIX_PATH ~/isaacsim/python.sh ...` 필수 (`ROS_DOMAIN_ID=59` 격리).
+## 실행
+
+- 통합 실행 절차는 `isaacsim/scene/facility/README.md`, 비전 노드 설치는 `src/nuclear_vision/README.md`를 참고하세요.
+- GPU 실행 전에 `pc-mon`과 로컬 AI 프로세스를 확인합니다. Isaac Sim은 ROS 경로 환경 변수를 해제한 뒤 `isaac-safe`와 `ROS_DOMAIN_ID=59`를 사용합니다.
+- `isaacsim/__init__.py`와 `isaacsim/scene/__init__.py`는 생성하지 않습니다.

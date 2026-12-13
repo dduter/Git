@@ -26,6 +26,7 @@ from pathlib import Path
 import sys
 import time
 from typing import Dict, Optional
+from uuid import uuid4
 
 
 SCENE_DIR = Path(__file__).resolve().parents[1]
@@ -58,6 +59,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--demo-arms", action="store_true", help="Run live ARM #1 palletize & ARM #2 -> ARM #3 overpack+lid cycles")
     ap.add_argument("--no-forklift", action="store_true", help="Skip spawning live articulated ForkliftB (use static mockup)")
     ap.add_argument("--no-forklift-pallets", action="store_true", help="Keep static dock pallets instead of 4-way dynamic pallets")
+    ap.add_argument("--manager-dispatch", action="store_true", help="Request Forklift B missions from the ROS 2 manager")
     ap.add_argument("--demo-forklift", action="store_true", help="Dispatch autonomous Forklift B pallet exchange & refill missions")
     ap.add_argument("--demo-patrol", action="store_true", help="Enable built-in Nova Carter autonomous patrol loop")
     ap.add_argument("--no-patrol", action="store_true", help="Disable built-in Nova Carter standalone patrol driver")
@@ -103,7 +105,12 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--duration-sec", type=float, default=0.0, help="Auto-exit after N wall seconds (0 = run until Ctrl+C)")
     ap.add_argument("--enable-ros2", action="store_true", default=True, help="Enable ROS 2 bridge when available")
     ap.add_argument("--no-ros2", action="store_true", help="Disable ROS 2 bridge (standalone rendering/FPS mode)")
-    return ap.parse_args()
+    args = ap.parse_args()
+    if args.vision_backend == "ros2" and args.no_ros2:
+        ap.error("--vision-backend ros2 requires the ROS 2 bridge")
+    if args.manager_dispatch and (args.no_ros2 or args.demo_forklift):
+        ap.error("--manager-dispatch requires ROS 2 and is incompatible with --demo-forklift")
+    return args
 
 
 def _create_camera_prim(stage, cam_path: str, pos, look_at, focal_length: float = 18.0):
@@ -119,44 +126,6 @@ def _create_camera_prim(stage, cam_path: str, pos, look_at, focal_length: float 
     mat = Gf.Matrix4d().SetLookAt(eye, target, up).GetInverse()
     UsdGeom.Xformable(cam).AddTransformOp().Set(mat)
     return cam_path
-
-
-def _capture_camera_rgb(sim_app, cam_path: str, resolution=(640, 480)):
-    """One-shot On-Demand 1-frame RGB numpy capture (HxWx3 uint8) for `--vision-backend yolo`."""
-    rp = None
-    rgb_annot = None
-    try:
-        import numpy as np
-        import omni.replicator.core as rep
-
-        rp = rep.create.render_product(cam_path, resolution)
-        rgb_annot = rep.AnnotatorRegistry.get_annotator("rgb")
-        rgb_annot.attach([rp])
-        for _ in range(8):
-            sim_app.update()
-        data = rgb_annot.get_data()
-        if data is None or getattr(data, "size", 0) == 0:
-            return None
-        arr = np.asarray(data)
-        if arr.ndim == 3 and arr.shape[2] >= 3:
-            return arr[:, :, :3].astype(np.uint8).copy()
-        return None
-    except Exception as exc:
-        print(f"[sim_runner] On-demand RGB capture warning ({cam_path}): {exc}", flush=True)
-        return None
-    finally:
-        if rgb_annot is not None:
-            try:
-                rgb_annot.detach()
-            except Exception:
-                pass
-        if rp is not None:
-            try:
-                rp.destroy()
-            except Exception:
-                pass
-        for _ in range(2):
-            sim_app.update()
 
 
 def _capture_camera_png(sim_app, cam_path: str, out_png: Path, resolution=(1280, 720)) -> bool:
@@ -253,8 +222,10 @@ def main() -> int:
         spawn_team_band_drum,
     )
     from forklift_b.forklift_rig import ForkliftRig, build_4way_dynamic_pallet_usd
-    from kawasaki_rs080n.kawasaki_fastener_controller import KawasakiFastenerRig, LidSeatingObservation
+    from kawasaki_rs080n.kawasaki_fastener_controller import KawasakiFastenerRig, LidSeatingObservation, LidSeatingVerifier
     from facility.overpack_lid_asset import (
+        LID_COVER_T_M,
+        LID_OUTER_R_M,
         LID_SEAT_GAP_M,
         LID_STACK_PITCH_M,
         LID_TOTAL_H_M,
@@ -264,6 +235,7 @@ def main() -> int:
         team_lid_root_xyz,
     )
     from vision.conveyor_vision import ConveyorVisionPipeline
+    from facility.workcell_vision import TriggeredFrame, measure_round_surface
     from nova_carter.carter_usd_setup import (
         configure_carter_ros2_namespace,
         configure_on_demand_snapshot_camera,
@@ -356,7 +328,7 @@ def main() -> int:
             placeholder_arm3 = stage.GetPrimAtPath("/World/Facility/TeammateRobots/ARM3_KawasakiLidSealer")
             if placeholder_arm3 and placeholder_arm3.IsValid():
                 placeholder_arm3.SetActive(False)
-            arm3_rig = KawasakiFastenerRig(world, stage, cfg, enable_arm3=True)
+            arm3_rig = KawasakiFastenerRig(world, stage, cfg, enable_arm3=True, verifier=LidSeatingVerifier("depth"))
         except Exception as exc:
             print(f"[sim_runner] WARNING: Live Kawasaki RS080N ARM #3 spawn skipped ({exc}); continuing without ARM #3")
             arm3_rig = None
@@ -386,7 +358,7 @@ def main() -> int:
     carter_prim_path = "/World/Robots/NovaCarter"
     patrol_rig: Optional[StandalonePatrolRig] = None
     use_standalone_patrol = bool(
-        enable_carter and (args.demo_patrol or ((not use_ros2) and (not args.no_patrol)))
+        enable_carter and not args.no_patrol and (args.demo_patrol or not use_ros2)
     )
     if enable_carter:
         if assets_root:
@@ -434,7 +406,7 @@ def main() -> int:
     conv_router = FacilityConveyorRouter(
         cfg,
         door_ctrl=door_ctrl,
-        scanner_auto_verdict=bool(args.demo_conveyor_4cases),
+        scanner_auto_verdict=bool(args.demo_conveyor_4cases and args.vision_backend != "ros2"),
         external_arm_handoff=use_conveyor_arm_handoff,
     )
     if not args.no_auto_intake and only_mode not in ("carter", "forklift"):
@@ -501,16 +473,24 @@ def main() -> int:
         _, t_op = spawn_200l_drum(stage, prim_path, xy_z, route)
         return t_op
 
+    pending_forklift_missions = {}
+    scanner_image_pub = None
+    scanner_request_id = None
+    scanner_capture_target = None
+    scanner_retry_at = 0.0
     if use_ros2:
         try:
             import math
             import rclpy
             from nav_msgs.msg import Odometry
+            from sensor_msgs.msg import Image
             from std_msgs.msg import Bool, String
 
             if not rclpy.ok():
                 rclpy.init()
             ros_node = rclpy.create_node("facility_sim_bridge")
+            if vision_pipe.backend == "ros2":
+                scanner_image_pub = ros_node.create_publisher(Image, "/facility/scanner/image", 1)
             gate_state_pub = ros_node.create_publisher(String, "/facility/gate/state", 10)
             conv_state_pub = ros_node.create_publisher(String, "/facility/conveyor/state", 10)
             snap_saved_pub = ros_node.create_publisher(String, "/nova_carter/snapshot_saved", 10)
@@ -584,6 +564,10 @@ def main() -> int:
                 try:
                     d = json.loads(msg.data)
                     norm = ConveyorVisionPipeline.parse_external_verdict(d)
+                    if vision_pipe.backend == "ros2" and (
+                        not norm["drum_id"] or norm["drum_id"] != conv_router.scanner_active_drum_id
+                    ):
+                        return
                     res = conv_router.submit_scanner_signal(
                         drum_id=norm.get("drum_id"),
                         dose_msvh=norm.get("dose_msvh"),
@@ -601,8 +585,19 @@ def main() -> int:
                 pending_snapshots.append(msg.data)
 
             def _on_forklift_mission_cmd(msg: String):
-                if forklift_rig is not None:
-                    print(f"[sim_runner] Forklift autonomous mission -> {forklift_rig.handle_mission_json(msg.data)}")
+                if forklift_rig is None:
+                    return
+                try:
+                    command = json.loads(msg.data)
+                    request_id = command.get("request_id")
+                    if request_id is not None and command != pending_forklift_missions.get(request_id):
+                        return
+                    result = forklift_rig.handle_mission_json(msg.data)
+                    if result.get("ok") and request_id is not None:
+                        pending_forklift_missions.pop(request_id)
+                    print(f"[sim_runner] Forklift autonomous mission -> {result}", flush=True)
+                except (ValueError, AttributeError, TypeError) as exc:
+                    print(f"[sim_runner] Invalid forklift mission: {exc}", flush=True)
 
             def _on_forklift_estop(msg: Bool):
                 door_ctrl.set_estop(bool(msg.data))
@@ -650,6 +645,33 @@ def main() -> int:
     hall_cam = _create_camera_prim(
         stage, "/World/Facility/Cameras/HallActionCam", (16.5, 8.5, 6.2), (14.2, 14.5, 1.2), focal_length=22.0
     )
+
+    depth_aperture = 20.955
+    depth_focal = 24.0
+    depth_ratio = depth_focal / depth_aperture
+
+    def overhead_depth_camera(name, xy, expected_z):
+        z = expected_z + 1.15
+        path = _create_camera_prim(
+            stage, f"/World/Facility/Cameras/{name}", (*xy, z), (*xy, expected_z), depth_focal
+        )
+        camera = UsdGeom.Camera.Get(stage, path)
+        camera.GetHorizontalApertureAttr().Set(depth_aperture)
+        camera.GetVerticalApertureAttr().Set(depth_aperture)
+        return TriggeredFrame(path, "distance_to_image_plane", (512, 512)), z
+
+    pickup_xy = tuple(cfg["conveyors"]["intake_mainline"]["clean_pickup_xy"])
+    pickup_top_z = conv_router.belt_z + 0.884
+    pickup_capture, pickup_camera_z = overhead_depth_camera("Cam2_PickupDepth", pickup_xy, pickup_top_z)
+    overpack_xy = tuple(cfg["enclosures"]["overpack_hot_cell"]["overpack_load_xy"])
+    lid_rim_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"]) + 0.15 + OP_H_BODY_M
+    lid_top_z = lid_rim_z + LID_SEAT_GAP_M + LID_COVER_T_M
+    lid_capture, lid_camera_z = overhead_depth_camera("Cam3_OverpackSeatDepth", overpack_xy, lid_top_z)
+    cam1_path = cfg["vision_cameras"]["cam_1_intake_scanner"]["prim_path"]
+    scanner_capture = TriggeredFrame(cam1_path, "rgb", (640, 480))
+    lid_observation = None
+    isolated_lid_pending = False
+    isolated_overpack_path = None
 
     world.reset()
     if dual_arms is not None:
@@ -709,13 +731,37 @@ def main() -> int:
     if arm3_rig is not None:
         arm3_rig.initialize_after_reset()
         if args.demo_arms and only_mode == "arm3":
-            # Isolated ARM #3 demo: pretend ARM #2 already seated the lid, then verify (wrist cam) + lock the V-band
-            _op3 = "/World/Facility/Pallets/ActiveOverpackInCell"
-            seat_team_lid_on_overpack(stage, _op3)
-            hotcell_vband_closure = add_vband_closure_hardware(stage, _op3)
-            arm3_rig.start_fasten_cycle()
+            # Isolated ARM #3 demo: inspect a seated production lid before closing the V-band.
+            mockup = stage.GetPrimAtPath("/World/Facility/Pallets/ActiveOverpackInCell")
+            if mockup and mockup.IsValid():
+                mockup.SetActive(False)
+            from fanuc_m900ib700e.sim.gripper_rig import prepare_overpack_kinematic
+
+            _, isolated_overpack_path = spawn_overpack_on_1x1_pallet_unit(
+                stage, "/World/Facility/Pallets/IsolatedFasteningUnit",
+                (*overpack_xy, float(cfg["pallet_lanes"]["pallet_surface_z_m"])),
+                prepare_kinematic_fn=prepare_overpack_kinematic,
+            )
+            seat_team_lid_on_overpack(stage, isolated_overpack_path)
+            hotcell_vband_closure = add_vband_closure_hardware(stage, isolated_overpack_path)
+            isolated_lid_pending = True
     # Live pipeline: Forklift B is dispatched by real events (Load 4/4 full, sealed overpack at exit dock).
     # `--demo-forklift` alone pre-loads Load B 4/4 and starts with an exchange command for isolated testing.
+    if ros_node is None and (args.manager_dispatch or vision_pipe.backend == "ros2"):
+        print("[sim_runner] External control requires a running ROS 2 bridge.", flush=True)
+        sim_app.close()
+        return 1
+
+    local_forklift_requests = []
+
+    def dispatch_forklift(command: Dict) -> Dict:
+        if args.manager_dispatch:
+            request_id = uuid4().hex
+            pending_forklift_missions[request_id] = {**command, "request_id": request_id}
+            return {"requested": request_id}
+        local_forklift_requests.append(command)
+        return {"scheduled": command["action"]}
+
     initial_forklift_exchange = bool(args.demo_forklift and not use_conveyor_arm_handoff)
     auto_forklift_dispatch = bool(args.demo_forklift or (use_conveyor_arm_handoff and not use_ros2))
     if forklift_rig is not None:
@@ -1047,6 +1093,47 @@ def main() -> int:
     else:
         arm1_open_slots = {"A": _far_to_near_slots("A"), "B": _far_to_near_slots("B")}
 
+    import math
+
+    def save_depth_sample(name, depth):
+        if milestone_dir is not None and depth is not None and name not in captured_milestones:
+            import numpy as np
+
+            np.save(milestone_dir / f"{name}.npy", depth)
+            captured_milestones.add(name)
+
+    def inspect_lid(frame_number):
+        ready, depth = lid_capture.acquire(frame_number)
+        if not ready:
+            return False, None
+        save_depth_sample("cam3_lid_depth", depth)
+        measured = measure_round_surface(
+            depth, camera_z=lid_camera_z, focal_ratio=depth_ratio,
+            expected_z=lid_top_z, radius=LID_OUTER_R_M, inner_fraction=0.91,
+        )
+        observation = None
+        overpack_path = isolated_overpack_path if dual_arms is None else dual_arms.hotcell_overpack_prim_path
+        body = stage.GetPrimAtPath(f"{overpack_path}/Body")
+        if body and body.IsValid():
+            rim = xform_cache.GetLocalToWorldTransform(body).Transform(Gf.Vec3d(0.0, 0.0, OP_H_BODY_M))
+        else:
+            rim = None
+        if measured is not None and rim is not None and abs(rim[2] - lid_rim_z) <= 0.01:
+            dx, dy, lid_z, tilt = measured
+            observation = LidSeatingObservation(
+                lid_center_xy=(overpack_xy[0] + dx, overpack_xy[1] + dy),
+                overpack_center_xy=(float(rim[0]), float(rim[1])),
+                lid_bottom_z_m=lid_z - LID_COVER_T_M,
+                overpack_rim_z_m=float(rim[2]),
+                lid_tilt_deg=tilt,
+                lid_present=True,
+            )
+        result = arm3_rig.executor.verifier.verify(observation)
+        print(f"[vision] Cam3 lid seat: {result}", flush=True)
+        return True, observation if result["pass"] else None
+
+    lid_retry_at = 0.0
+    pickup_retry_at = 0.0
     try:
         while sim_app.is_running():
             world.step(render=True)
@@ -1315,16 +1402,16 @@ def main() -> int:
                             conv_router.forklift_dispatch_events.clear()
                             b_slot = bay_slot_cursor[active_arm1_grade] % 4
                             bay_slot_cursor[active_arm1_grade] += 1
-                            cmd_res = forklift_rig.handle_mission_json(
-                                json.dumps({
+                            cmd_res = dispatch_forklift(
+                                {
                                     "action": "EXCHANGE_CLEAN_PALLET",
                                     "dock": f"LOAD_{active_arm1_grade}",
                                     "target_zone": active_arm1_grade,
                                     "target_slot": b_slot,
-                                })
+                                }
                             )
                             print(
-                                f"[sim_runner] Load {active_arm1_grade} 4/4 FULL -> sent communication cmd to Forklift B: {cmd_res}",
+                                f"[sim_runner] Load {active_arm1_grade} 4/4 FULL -> Forklift B: {cmd_res}",
                                 flush=True,
                             )
                         active_arm1_drum_id = None
@@ -1358,7 +1445,30 @@ def main() -> int:
                             pal_cur = conv_router.pallet_load_a if g_lbl == "A" else conv_router.pallet_load_b
                             if not arm1_open_slots[g_lbl] and len(pal_cur.drums) == 0:
                                 arm1_open_slots[g_lbl] = _far_to_near_slots(g_lbl)
-                            if arm1_open_slots[g_lbl] and conv_router.pallet_seating_sensors.get(g_lbl, True):
+                            if (
+                                arm1_open_slots[g_lbl]
+                                and conv_router.pallet_seating_sensors.get(g_lbl, True)
+                                and now >= pickup_retry_at
+                            ):
+                                pickup_done, depth = pickup_capture.acquire(frame_count)
+                                if pickup_done:
+                                    save_depth_sample("cam2_pickup_depth", depth)
+                                    pickup = measure_round_surface(
+                                        depth, camera_z=pickup_camera_z, focal_ratio=depth_ratio,
+                                        expected_z=pickup_top_z, radius=0.306,
+                                    )
+                                    pickup_ok = pickup is not None and (
+                                        math.hypot(*pickup[:2]) <= 0.020
+                                        and abs(pickup[2] - pickup_top_z) <= 0.035 and pickup[3] <= 3.0
+                                    )
+                                    print(f"[vision] Cam2 pickup {peek_clean.spec.drum_id}: {pickup} accepted={pickup_ok}", flush=True)
+                                    pickup_retry_at = now + 2.0 if not pickup_ok else 0.0
+                                else:
+                                    pickup_ok = False
+                            else:
+                                pickup_capture.cancel()
+                                pickup_ok = False
+                            if pickup_ok:
                                 ready_clean = conv_router.claim_clean_pickup_drum()
                                 slot_idx = arm1_open_slots[g_lbl].pop(0)
                                 active_arm1_t_op = drum_ops.pop(ready_clean.spec.drum_id, None)
@@ -1421,37 +1531,33 @@ def main() -> int:
                         fk_grade = str(fk_ev["grade"]).upper()
                         fk_slot = bay_slot_cursor.get(fk_grade, 0) % 4
                         bay_slot_cursor[fk_grade] = fk_slot + 1
-                        cmd_res = forklift_rig.handle_mission_json(
-                            json.dumps({
+                        cmd_res = dispatch_forklift(
+                            {
                                 "action": "EXCHANGE_CLEAN_PALLET",
                                 "dock": f"LOAD_{fk_grade}",
                                 "target_zone": fk_grade,
                                 "target_slot": fk_slot,
-                            })
+                            }
                         )
                         print(
                             f"[sim_runner] Pallet 4/4 full signal -> Forklift B communication dispatch: {cmd_res}",
                             flush=True,
                         )
 
-                # Automatic Hot Cell Handshake: once ARM #2 finishes 200L encapsulation + 320L lid placement and returns West clear,
-                # dispatch ARM #3 (Kawasaki RS080N fastening-only) for wrist-cam verification + V-band toggle lever lock!
+                # Photograph the seat with both arms clear before ARM #3 enters the cell.
                 if (
                     arm3_active
                     and dual_arms.pending_arm3_lid_seals > 0
                     and not dual_arms.exec_arm2.is_busy
                     and not arm3_rig.executor.is_busy
+                    and now >= lid_retry_at
                 ):
-                    dual_arms.pending_arm3_lid_seals -= 1
-                    if hotcell_vband_closure is None:
-                        seat_team_lid_on_overpack(stage, dual_arms.hotcell_overpack_prim_path)
-                        hotcell_vband_closure = add_vband_closure_hardware(stage, dual_arms.hotcell_overpack_prim_path)
-                    arm3_rig.start_fasten_cycle()
-                    print(
-                        "[sim_runner] ARM #2 lid seated & clear -> dispatched ARM #3 (Kawasaki RS080N) "
-                        "for wrist-cam verify + V-band lever lock",
-                        flush=True,
-                    )
+                    ready, lid_observation = inspect_lid(frame_count)
+                    if ready and lid_observation is not None:
+                        dual_arms.pending_arm3_lid_seals -= 1
+                        arm3_rig.start_fasten_cycle()
+                    elif ready:
+                        lid_retry_at = now + 3.0
 
                 # Once a sealed 320L Overpack unit rolls out of Hot Cell onto ExitDock (15.95, 5.20), hand it to Forklift B!
                 while dual_arms.exit_dock_arrivals:
@@ -1468,56 +1574,49 @@ def main() -> int:
                             "yaw_deg": 0.0,
                             "items": [],
                         }
-                        if forklift_rig is not None and auto_forklift_dispatch:
+                        if forklift_rig is not None and (auto_forklift_dispatch or args.manager_dispatch):
                             q_slot = bay_slot_cursor["Q1"] % 4
                             bay_slot_cursor["Q1"] += 1
-                            q_res = forklift_rig.handle_mission_json(
-                                json.dumps({
+                            q_res = dispatch_forklift(
+                                {
                                     "action": "DELIVER_SEALED_OVERPACK",
                                     "source_dock": "EXIT_DOCK",
                                     "target_zone": "Q1",
                                     "target_slot": q_slot,
-                                })
+                                }
                             )
                             print(
                                 f"[sim_runner] Sealed 320L Overpack arrived at ExitDock ({u_path}) -> "
-                                f"dispatched Forklift B: {q_res}",
+                                f"Forklift B: {q_res}",
                                 flush=True,
                             )
 
             if arm3_rig is not None and world.is_playing():
                 arm2_busy_now = bool(dual_arms is not None and dual_arms.exec_arm2.is_busy)
 
-                def _observe_hotcell_lid() -> LidSeatingObservation:
-                    seated = bool(
-                        (dual_arms is not None and dual_arms.lid_seated_on_active_overpack)
-                        or (hotcell_vband_closure is not None)
-                    )
-                    op_xy = tuple(map(float, cfg["enclosures"]["overpack_hot_cell"]["overpack_load_xy"]))
-                    op_root_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"]) + 0.15
-                    rim_z = op_root_z + OP_H_BODY_M
-                    return LidSeatingObservation(
-                        lid_center_xy=(op_xy[0] + 0.001, op_xy[1] - 0.0005),
-                        overpack_center_xy=op_xy,
-                        lid_bottom_z_m=rim_z + LID_SEAT_GAP_M,
-                        overpack_rim_z_m=rim_z,
-                        lid_tilt_deg=0.15,
-                        lid_present=seated,
-                    )
+                if isolated_lid_pending and now >= lid_retry_at:
+                    ready, lid_observation = inspect_lid(frame_count)
+                    if ready and lid_observation is not None:
+                        isolated_lid_pending = False
+                        arm3_rig.start_fasten_cycle()
+                    elif ready:
+                        lid_retry_at = now + 3.0
 
                 last_arm3_status, arm3_finished_clear = arm3_rig.step(
                     dt_step,
                     door_ctrl=door_ctrl,
                     arm2_busy=arm2_busy_now,
                     vband_closure=hotcell_vband_closure,
-                    lid_observation_fn=_observe_hotcell_lid,
+                    lid_observation_fn=lambda: lid_observation,
                 )
+                if not arm3_rig.executor.is_busy:
+                    lid_observation = None
                 if arm3_rig.executor.overpack_lid_sealed:
                     hotcell_lid_currently_sealed = True
                 if milestone_dir is not None and last_arm3_status:
                     p3 = str(last_arm3_status.get("phase", ""))
                     if p3 == "VISION_VERIFY_LID_SEATED" and arm3_rig.executor.seg_elapsed > 0.25:
-                        _maybe_capture_milestone("arm3_vision", hotcell_cam, "02_arm3_wrist_vision_verify.png")
+                        _maybe_capture_milestone("arm3_vision", hotcell_cam, "02_arm3_depth_vision_verify.png")
                     elif p3 == "FASTEN_LEVER_OVER_CENTER_CLOSE" and arm3_rig.executor.seg_elapsed > 0.55:
                         _maybe_capture_milestone("arm3_lever_sweep", hotcell_cam, "03_arm3_cam_roller_lever_fold.png")
                     elif p3 == "RETRACT_ABOVE_SEALED_OVERPACK" and arm3_rig.executor.seg_elapsed > 0.35:
@@ -1590,30 +1689,49 @@ def main() -> int:
                     _maybe_capture_milestone("forklift_active", iso_cam, "08_forklift_transport.png")
 
             conv_router.step(dt_step)
-            if (
-                not conv_router.scanner_auto_verdict
-                and vision_pipe.backend != "ros2"
-                and conv_router.scanner_active_drum_id
-            ):
-                scan_drum = conv_router.active_drums.get(conv_router.scanner_active_drum_id)
-                if scan_drum is not None and scan_drum.state == "AT_SCANNER_WAIT_SIGNAL":
-                    scan_drum.dwell_remaining = max(0.0, scan_drum.dwell_remaining - dt_step)
-                    if scan_drum.dwell_remaining <= 0.0:
-                        rgb_img = None
-                        if vision_pipe.requires_camera_frame:
-                            c1_path = cfg.get("vision_cameras", {}).get("cam_1_intake_scanner", {}).get("prim_path")
-                            if c1_path:
-                                rgb_img = _capture_camera_rgb(sim_app, c1_path, (640, 480))
-                        verdict = vision_pipe.inspect_drum(scan_drum.spec, rgb_image=rgb_img)
-                        if verdict is not None:
-                            s_res = conv_router.submit_scanner_signal(**verdict.to_scanner_signal_dict())
-                            print(
-                                f"[sim_runner][Vision:{vision_pipe.backend}] {verdict.drum_id} -> "
-                                f"class={verdict.yolo_class} ({verdict.yolo_confidence:.2f}), "
-                                f"defect={verdict.defect_class}, grade={verdict.legal_grade}, "
-                                f"dose={verdict.dose_msvh:.2f} mSv/h -> route={s_res.get('route')} ({verdict.source})",
-                                flush=True,
-                            )
+            waiting_id = conv_router.scanner_active_drum_id
+            scan_drum = conv_router.active_drums.get(waiting_id)
+            if waiting_id != scanner_capture_target:
+                scanner_capture.cancel()
+                scanner_capture_target = waiting_id
+            if scan_drum is None or scan_drum.state != "AT_SCANNER_WAIT_SIGNAL":
+                scanner_capture.cancel()
+            elif not conv_router.scanner_auto_verdict:
+                scan_drum.dwell_remaining = max(0.0, scan_drum.dwell_remaining - dt_step)
+                if vision_pipe.backend == "ros2":
+                    if (
+                        (waiting_id != scanner_request_id or now >= scanner_retry_at)
+                        and scanner_image_pub.get_subscription_count()
+                    ):
+                        ready, rgb = scanner_capture.acquire(frame_count)
+                        if ready:
+                            scanner_request_id = waiting_id
+                            scanner_retry_at = now + 3.0
+                            if rgb is not None and rgb.ndim == 3 and rgb.shape[2] >= 3:
+                                image = Image()
+                                image.header.stamp = ros_node.get_clock().now().to_msg()
+                                image.header.frame_id = waiting_id
+                                image.height, image.width = rgb.shape[:2]
+                                image.encoding = "bgr8"
+                                image.step = image.width * 3
+                                image.data.frombytes(rgb[:, :, :3][:, :, ::-1].tobytes())
+                                scanner_image_pub.publish(image)
+                elif scan_drum.dwell_remaining <= 0.0:
+                    if vision_pipe.requires_camera_frame:
+                        ready, frame = scanner_capture.acquire(frame_count)
+                        rgb = frame[:, :, :3] if frame is not None and frame.ndim == 3 else None
+                        ready = ready and rgb is not None
+                    else:
+                        ready, rgb = True, None
+                    if ready:
+                        verdict = vision_pipe.inspect_drum(scan_drum.spec, rgb_image=rgb)
+                        res = conv_router.submit_scanner_signal(**verdict.to_scanner_signal_dict())
+                        print(
+                            f"[sim_runner][Vision:{vision_pipe.backend}] {verdict.drum_id} -> "
+                            f"class={verdict.yolo_class} ({verdict.yolo_confidence:.2f}) "
+                            f"route={res.get('route')} ({verdict.source})",
+                            flush=True,
+                        )
             while conv_router.newly_spawned_drums:
                 nd = conv_router.newly_spawned_drums.pop(0)
                 if nd.spec.drum_id not in drum_ops:
@@ -1674,6 +1792,12 @@ def main() -> int:
                 last_door_fracs = dict(cur_fracs)
                 last_decon_substages = dict(cur_substages)
 
+            if local_forklift_requests:
+                local_forklift_requests.sort(key=lambda command: command["action"] != "DELIVER_SEALED_OVERPACK")
+                for command in local_forklift_requests:
+                    print(f"[sim_runner] Forklift mission -> {forklift_rig.handle_mission_json(json.dumps(command))}", flush=True)
+                local_forklift_requests.clear()
+
             if ros_node is not None:
                 import math
                 import rclpy
@@ -1700,7 +1824,10 @@ def main() -> int:
 
                 if (now - last_pub) >= 0.5:
                     gate_state_pub.publish(String(data=json.dumps(door_ctrl.get_status_dict())))
-                    conv_state_pub.publish(String(data=json.dumps(conv_router.get_status_dict())))
+                    conveyor_state = conv_router.get_status_dict()
+                    if args.manager_dispatch:
+                        conveyor_state["forklift_requests"] = list(pending_forklift_missions.values())
+                    conv_state_pub.publish(String(data=json.dumps(conveyor_state)))
                     if last_forklift_status is not None and forklift_state_pub is not None:
                         forklift_state_pub.publish(String(data=json.dumps(last_forklift_status)))
                     if last_arm1_status is not None and arm1_state_pub is not None:
@@ -1729,6 +1856,8 @@ def main() -> int:
             if args.duration_sec > 0.0 and (now - t_start) >= args.duration_sec:
                 break
     finally:
+        for capture in (scanner_capture, pickup_capture, lid_capture):
+            capture.close()
         elapsed = max(1e-3, time.monotonic() - fps_t0)
         avg_fps = frame_count / elapsed
         print(f"[sim_runner] Measured steady-state FPS: {avg_fps:.1f} ({frame_count} frames in {elapsed:.1f}s)", flush=True)

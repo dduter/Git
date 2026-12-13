@@ -690,3 +690,44 @@ def test_rear_wheel_kingpin_polarity():
     planner.queue[0].reverse = True
     lin_r, steer_r, _ = planner.compute_command(0.1, (18.0, 15.0), math.pi)
     assert lin_r < 0.0 and steer_r < 0.0
+
+
+def test_overpack_jobs_take_priority_without_interrupting_the_active_load():
+    planner = ForkliftAutonomousPlanner(load_facility_config())
+    planner.enqueue_mission_dict({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_A"})
+    active = list(planner.queue)
+    planner.enqueue_mission_dict({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_B"})
+    planner.enqueue_mission_dict({"action": "DELIVER_SEALED_OVERPACK", "target_slot": 2})
+    planner.enqueue_mission_dict({"action": "DELIVER_SEALED_OVERPACK", "target_slot": 3})
+    assert planner.queue == active
+    assert [job.get("target_slot") for job in planner.pending_missions] == [2, 3, None]
+
+
+def test_overpack_backtracks_south_and_cannot_request_clean_door():
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    planner.plan_deliver_sealed_overpack_mission()
+    x, y = cfg["robots"]["forklift_b"]["home_xy"]
+    assert planner.queue[0].reverse and planner.queue[0].target_xy[1] < y
+    assert planner.compute_command(0.05, (x, y), math.pi / 2)[0] < 0
+
+    doors = AutoDoorController(cfg)
+    safety = ForkliftSafetySupervisor(cfg)
+    hold, flags = safety.update_door_and_zone_interlocks(
+        (21.5, 13.0), 0.0, 0.3, doors, allowed_gate="quarantine_auto_door"
+    )
+    assert hold and "WRONG_STORAGE_DOOR_APPROACH" in flags
+    assert not doors.doors["clean_auto_door"].target_open
+    hold, flags = safety.update_door_and_zone_interlocks(
+        (21.5, 3.0), 0.0, 0.3, doors, allowed_gate="quarantine_auto_door"
+    )
+    assert hold and "WAIT_QUARANTINE_DOOR_OPENING" in flags
+    assert doors.doors["quarantine_auto_door"].target_open
+
+
+def test_overpack_departure_from_north_facing_home_aligns_at_exit_dock():
+    planner = ForkliftAutonomousPlanner(load_facility_config())
+    planner.plan_deliver_sealed_overpack_mission()
+    events, _ = _kinematic_run(planner)
+    assert [event["event"] for event in events] == ["PICK_EXIT_OVERPACK", "DROP_AT_QUARANTINE"]
+    assert all(record["aligned"] for record in planner.dock_alignment_log)

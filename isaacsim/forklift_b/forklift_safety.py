@@ -366,6 +366,7 @@ class ForkliftSafetySupervisor:
         fork_heading_rad: float,
         requested_linear_mps: float,
         door_ctrl,
+        allowed_gate: Optional[str] = None,
     ) -> Tuple[bool, List[str]]:
         """Drive ISO 13849 shielded auto-doors, cross-contamination block, and 3-stage wheel decon.
 
@@ -420,6 +421,16 @@ class ForkliftSafetySupervisor:
         vel_dir_x = math.cos(fork_heading_rad) * (1.0 if requested_linear_mps >= 0.0 else -1.0)
         moving = abs(requested_linear_mps) > 1e-3
 
+        if allowed_gate == "quarantine_auto_door":
+            cx, cy = self.clean_door_xy
+            near_clean_door = (
+                abs(x - cx) <= self.spec.door_collision_stop_x_m
+                and abs(y - cy) <= self.spec.door_corridor_half_y_m
+            )
+            if near_clean_door and moving and (cx - x) * vel_dir_x > 0.0:
+                must_hold = True
+                flags.append("WRONG_STORAGE_DOOR_APPROACH")
+
         # 3. Clean Shielded Auto-Door (23.00, 13.00)
         cx_clean, cy_clean = self.clean_door_xy
         dx_clean = abs(x - cx_clean)
@@ -427,7 +438,11 @@ class ForkliftSafetySupervisor:
         clean_door = door_ctrl.doors.get("clean_auto_door")
         self.clean_door_blocked_by_contamination = False
 
-        if dx_clean <= self.spec.door_open_approach_x_m and dy_clean <= self.spec.door_corridor_half_y_m:
+        if (
+            allowed_gate in (None, "clean_auto_door")
+            and dx_clean <= self.spec.door_open_approach_x_m
+            and dy_clean <= self.spec.door_corridor_half_y_m
+        ):
             if self.contaminated_wheels:
                 self.clean_door_blocked_by_contamination = True
                 flags.append("CONTAMINATED_CLEAN_DOOR_BLOCKED")
@@ -459,7 +474,11 @@ class ForkliftSafetySupervisor:
         quar_door = door_ctrl.doors.get("quarantine_auto_door")
         self.decon_hold_active = False
 
-        if dx_quar <= self.spec.door_open_approach_x_m and dy_quar <= self.spec.door_corridor_half_y_m:
+        if (
+            allowed_gate in (None, "quarantine_auto_door")
+            and dx_quar <= self.spec.door_open_approach_x_m
+            and dy_quar <= self.spec.door_corridor_half_y_m
+        ):
             exiting_quarantine = (x >= cx_quar) or self.contaminated_wheels
             if exiting_quarantine:
                 if quar_door is not None and not quar_door.is_open:
@@ -533,6 +552,7 @@ class ForkliftSafetySupervisor:
         pallets: Sequence[PalletTargetSpec] = (),
         door_ctrl=None,
         patrol_carter_xy: Optional[Tuple[float, float]] = None,
+        allowed_gate: Optional[str] = None,
     ) -> ForkliftSafetyCommand:
         """Compute regulation-compliant wheel, steering, and fork lift commands for 1 physics step."""
         dt = max(1e-4, float(dt))
@@ -552,7 +572,7 @@ class ForkliftSafetySupervisor:
             self.lift_target_m = max(0.0, float(current_fork_height_m))
 
         must_hold_door, door_flags = self.update_door_and_zone_interlocks(
-            forklift_xy, fork_heading_rad, requested_linear_mps, door_ctrl
+            forklift_xy, fork_heading_rad, requested_linear_mps, door_ctrl, allowed_gate
         )
         flags.extend(door_flags)
         if must_hold_door:
@@ -811,6 +831,9 @@ class ForkliftWaypointStep:
     event_at_end: bool = False
 
 
+OVERPACK_DELIVERY_ACTIONS = ("DELIVER_SEALED_OVERPACK", "TRANSPORT_OVERPACK")
+
+
 class ForkliftAutonomousPlanner:
     """Command-driven pallet transport, empty-pallet refill, & overpack delivery planner for Forklift B."""
 
@@ -859,13 +882,21 @@ class ForkliftAutonomousPlanner:
         return ev
 
     def enqueue_mission_dict(self, cmd: Dict) -> Dict:
-        """Accept a structured mission command (execute immediately if IDLE, otherwise queue in FIFO)."""
+        """Queue sealed overpacks ahead of pending clean jobs without interrupting a live move."""
         action = str(cmd.get("action", "TRANSPORT")).upper()
         if action == "CANCEL":
             self.cancel()
             return {"ok": True, "status": "CANCELLED", "mission": "IDLE", "queued": 0}
         if self.queue:
-            self.pending_missions.append(dict(cmd))
+            if action in OVERPACK_DELIVERY_ACTIONS:
+                insertion = next(
+                    (i for i, waiting in enumerate(self.pending_missions)
+                     if str(waiting.get("action", "")).upper() not in OVERPACK_DELIVERY_ACTIONS),
+                    len(self.pending_missions),
+                )
+                self.pending_missions.insert(insertion, dict(cmd))
+            else:
+                self.pending_missions.append(dict(cmd))
             return {"ok": True, "status": "QUEUED", "active_mission": self.active_mission_name, "queued": len(self.pending_missions)}
         steps = self._start_mission_dict(cmd)
         return {"ok": True, "status": "STARTED", "mission": self.active_mission_name, "waypoints": len(steps), "queued": len(self.pending_missions)}
@@ -882,7 +913,7 @@ class ForkliftAutonomousPlanner:
         if action in ("REFILL_EMPTY_PALLET", "REFILL_EMPTY"):
             dock = str(cmd.get("dock", cmd.get("target_dock", "LOAD_A"))).upper()
             return self.plan_refill_empty_pallet_mission(grade="B" if "B" in dock else "A")
-        if action in ("DELIVER_SEALED_OVERPACK", "TRANSPORT_OVERPACK"):
+        if action in OVERPACK_DELIVERY_ACTIONS:
             zone = str(cmd.get("target_zone", "Q1")).upper()
             slot_idx = int(cmd.get("target_slot", cmd.get("target_slot_index", 0)))
             return self.plan_deliver_sealed_overpack_mission(target_zone=zone, slot_index=slot_idx)
@@ -1057,11 +1088,17 @@ class ForkliftAutonomousPlanner:
         cx = float(self.cfg["facility"]["central_wall_x_m"])
         door_y = float(self.cfg["gates"]["quarantine_auto_door"]["center_xy"][1])
         decon_pad = tuple(map(float, fcfg.get("decon_east_pad_xy", [cx + 1.50, door_y])))
-        steps: List[ForkliftWaypointStep] = []
-        steps += self._dock_steps(
+        dock_steps = self._dock_steps(
             exit_xy, 180.0, mode="PICK", event="PICK_EXIT_OVERPACK", meta={"zone": z, "slot_index": slot_index},
-            entry_h=FORK_ENTRY_H_OVERPACK_M, carry_h=FORK_CARRY_H_OVERPACK_M,
+            entry_h=FORK_ENTRY_H_OVERPACK_M, carry_h=FORK_CARRY_H_OVERPACK_M, pre_align_m=0.65,
         )
+        # Back down the hall, then turn into the dock axis without passing the clean door.
+        approach_xy = (self._home_xy()[0], exit_xy[1] + 1.65)
+        steps = [
+            ForkliftWaypointStep(approach_xy, fork_height_m=FORK_ENTRY_H_OVERPACK_M, reverse=True, arrival_tol_m=0.25),
+            ForkliftWaypointStep(dock_steps[0].target_xy, fork_height_m=FORK_ENTRY_H_OVERPACK_M, reverse=True, arrival_tol_m=0.25),
+            *dock_steps[1:],
+        ]
         steps += [
             ForkliftWaypointStep((19.80, door_y), fork_height_m=FORK_CARRY_H_OVERPACK_M),
             ForkliftWaypointStep((cx - 1.60, door_y), fork_height_m=FORK_CARRY_H_OVERPACK_M),
