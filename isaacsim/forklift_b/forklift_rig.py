@@ -37,6 +37,8 @@ from .forklift_safety import (
     ForkliftSafetySpec,
     ForkliftSafetySupervisor,
     PalletTargetSpec,
+    FORK_TOP_ABOVE_LIFT_ORIGIN_M,
+    OVERPACK_POCKET_TOP_M,
     fork_heading_to_usd_yaw_deg,
     usd_yaw_to_fork_heading_rad,
 )
@@ -272,6 +274,36 @@ class ForkliftRig:
             if prim and prim.IsValid():
                 prim.SetActive(False)
 
+    def _install_lift_collision_shapes(self) -> None:
+        from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics
+
+        lift_path = f"{self.prim_path}/lift"
+        combined_mesh = self.stage.GetPrimAtPath(f"{lift_path}/SM_Forklift_OperatorCab_B01_01")
+        if not combined_mesh.IsValid():
+            return
+        # The source's combined convex decomposition bridges the space above
+        # the tines and contacts the deck and drum even with a square approach.
+        UsdPhysics.CollisionAPI(combined_mesh).CreateCollisionEnabledAttr(False)
+        tine_min_z = 0.180
+        tine_height = FORK_TOP_ABOVE_LIFT_ORIGIN_M - tine_min_z
+        shapes = (
+            ("TineLeft", (-1.548, 0.304, tine_min_z + tine_height / 2), (1.196, 0.108, tine_height)),
+            ("TineRight", (-1.548, -0.304, tine_min_z + tine_height / 2), (1.196, 0.108, tine_height)),
+            # The carriage ends behind the pallet face at full insertion.
+            ("LiftCarriage", (-0.480, 0.0, 1.3225), (0.660, 1.09, 2.385)),
+        )
+        for name, centre, size in shapes:
+            cube = UsdGeom.Cube.Define(self.stage, f"{lift_path}/{name}")
+            cube.CreateSizeAttr(1.0)
+            cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            cube.AddTranslateOp().Set(Gf.Vec3d(*centre))
+            cube.AddScaleOp().Set(Gf.Vec3f(*size))
+            prim = cube.GetPrim()
+            UsdPhysics.CollisionAPI.Apply(prim)
+            contact = PhysxSchema.PhysxCollisionAPI.Apply(prim)
+            contact.CreateContactOffsetAttr(0.004)
+            contact.CreateRestOffsetAttr(0.0)
+
     def _spawn_articulation_and_pallets(self, spawn_dynamic_facility_pallets: bool) -> None:
         import numpy as np
         from pxr import UsdGeom, UsdPhysics
@@ -312,6 +344,7 @@ class ForkliftRig:
         body_prim = self.stage.GetPrimAtPath(f"{self.prim_path}/body")
         if body_prim and body_prim.IsValid():
             UsdPhysics.MassAPI.Apply(body_prim).CreateMassAttr(float(self.spec.body_mass_kg))
+        self._install_lift_collision_shapes()
         self._bind_friction(f"{self.prim_path}/lift")
         self.lift_link = self.world.scene.add(
             SingleRigidPrim(prim_path=f"{self.prim_path}/lift", name="forklift_b_lift_link")
@@ -535,6 +568,8 @@ class ForkliftRig:
         use_overpack_320l_usd: bool = False,
     ) -> None:
         pallet_mass = 55.0 if size_xy_m >= 1.25 else 42.0
+        block_height = OVERPACK_POCKET_TOP_M - 0.03 if use_overpack_320l_usd else 0.25
+        deck_height = 0.026 if use_overpack_320l_usd else 0.03
         deck_top_z = build_4way_dynamic_pallet_usd(
             self.stage,
             prim_path,
@@ -542,6 +577,8 @@ class ForkliftRig:
             base_z_m=base_z_m,
             size_xy_m=size_xy_m,
             pallet_mass_kg=pallet_mass,
+            block_h_m=block_height,
+            deck_h_m=deck_height,
             lip_rgb=lip_rgb,
             physics_mat_prim=self.grip_material.prim if self.grip_material is not None else None,
         )
@@ -582,8 +619,8 @@ class ForkliftRig:
                     size_xy_m=size_xy_m,
                     total_mass_kg=total_mass,
                     base_z_m=base_z_m,
-                    block_h_m=0.25,
-                    deck_h_m=0.06,
+                    block_h_m=block_height,
+                    deck_h_m=0.03 + deck_height,
                     world_xyz=(xy[0], xy[1], base_z_m),
                 ),
                 rigid_prim=rigid,
@@ -602,6 +639,7 @@ class ForkliftRig:
         # ForkliftB USD ships with non-zero position stiffness (kp=5729.6) on `back_wheel_drive`,
         # which acts like a rubber-band spring stalling the wheel after ~8m of travel unless zeroed!
         view.set_gains(kps=np.array([[0.0]]), kds=np.array([[5.0e5]]), joint_indices=np.array([self.drive_idx]))
+        self.lift_lower_m = float(self.forklift.dof_properties["lower"][self.lift_idx])
         self.lift_upper_m = min(
             self.spec.mast_option_m,
             float(self.forklift.dof_properties["upper"][self.lift_idx]),
@@ -653,6 +691,9 @@ class ForkliftRig:
         fork_h = float(self.forklift.get_joint_positions()[self.lift_idx])
         lift_pos = self.lift_link.get_world_pose()[0]
         lift_xy = (float(lift_pos[0]), float(lift_pos[1]))
+        fork_top_z = float(lift_pos[2]) + FORK_TOP_ABOVE_LIFT_ORIGIN_M
+        if not self.auto_planner.is_busy:
+            self.auto_planner.fork_top_at_zero_m = fork_top_z - fork_h
 
         for h in self.pallets:
             ppos = h.rigid_prim.get_world_pose()[0]
@@ -689,6 +730,7 @@ class ForkliftRig:
             door_ctrl=door_ctrl,
             patrol_carter_xy=patrol_carter_xy,
             allowed_gate=allowed_gate,
+            lift_joint_lower_m=self.lift_lower_m,
         )
 
         self.forklift.apply_action(
@@ -706,4 +748,8 @@ class ForkliftRig:
 
         status = self.supervisor.get_status_dict(xy, fork_heading_rad, measured_speed, fork_h)
         status["mission"] = self.auto_planner.active_mission_name
+        status["fork_top_z_m"] = round(fork_top_z, 4)
+        status["dock_fault"] = self.auto_planner.dock_fault
+        if self.auto_planner.dock_alignment_log:
+            status["last_dock_alignment"] = self.auto_planner.dock_alignment_log[-1]
         return (cmd, status)

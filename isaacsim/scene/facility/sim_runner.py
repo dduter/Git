@@ -137,7 +137,7 @@ def _capture_camera_png(sim_app, cam_path: str, out_png: Path, resolution=(1280,
         import omni.replicator.core as rep
 
         out_png.parent.mkdir(parents=True, exist_ok=True)
-        rp = rep.create.render_product(cam_path, resolution)
+        rp = rep.create.render_product(cam_path, resolution, force_new=True)
         rgb_annot = rep.AnnotatorRegistry.get_annotator("rgb")
         rgb_annot.attach([rp])
 
@@ -222,6 +222,7 @@ def main() -> int:
         spawn_team_band_drum,
     )
     from forklift_b.forklift_rig import ForkliftRig, build_4way_dynamic_pallet_usd
+    from forklift_b.forklift_safety import FORK_CENTER_FROM_ORIGIN_M, OVERPACK_DOCK_STANDOFF_M, OVERPACK_POCKET_TOP_M
     from kawasaki_rs080n.kawasaki_fastener_controller import KawasakiFastenerRig, LidSeatingObservation, LidSeatingVerifier
     from facility.overpack_lid_asset import (
         LID_COVER_T_M,
@@ -1076,7 +1077,7 @@ def main() -> int:
                         "t_op": None,
                         "dx": 0.0,
                         "dy": 0.0,
-                        "dz": 0.312,
+                        "dz": 0.152,
                         "dose": 0.35,
                     }
                 ],
@@ -1155,14 +1156,24 @@ def main() -> int:
                 if forklift_carried_bundle is not None:
                     import math as _m
 
-                    carry_x = fk_xy[0] + 1.44 * _m.cos(fk_heading)
-                    carry_y = fk_xy[1] + 1.44 * _m.sin(fk_heading)
+                    overpack = forklift_carried_bundle.get("overpack")
+                    standoff = OVERPACK_DOCK_STANDOFF_M if overpack else FORK_CENTER_FROM_ORIGIN_M
+                    carry_x = fk_xy[0] + standoff * _m.cos(fk_heading)
+                    carry_y = fk_xy[1] + standoff * _m.sin(fk_heading)
                     carry_yaw = _m.degrees(fk_heading) + float(forklift_carried_bundle.get("carry_yaw_offset_deg", 0.0))
+                    carry_z = max(0.08, fk_h)
+                    if overpack:
+                        supported_z = last_forklift_status["fork_top_z_m"] - OVERPACK_POCKET_TOP_M
+                        pickup_z = forklift_carried_bundle.get("pickup_base_z")
+                        if pickup_z is not None and supported_z >= pickup_z:
+                            forklift_carried_bundle.pop("pickup_base_z")
+                            pickup_z = None
+                        carry_z = max(0.0, supported_z, pickup_z if pickup_z is not None else 0.0)
                     _move_bundle(
                         forklift_carried_bundle,
                         carry_x,
                         carry_y,
-                        max(0.08, fk_h),
+                        carry_z,
                         yaw_deg=carry_yaw,
                     )
 
@@ -1254,12 +1265,17 @@ def main() -> int:
                         forklift_carried_bundle = None
                         print(f"[sim_runner][ForkliftB] Delivered full 4-drum pallet to Bay {fk_ev.get('zone')} at {dxy}", flush=True)
                     elif ev_name == "PICK_EXIT_OVERPACK":
-                        if exit_dock_bundle is not None:
-                            forklift_carried_bundle = exit_dock_bundle
-                            forklift_carried_bundle["carry_yaw_offset_deg"] = (
-                                float(forklift_carried_bundle.get("yaw_deg", 0.0)) - _m.degrees(fk_heading)
-                            )
-                            exit_dock_bundle = None
+                        if exit_dock_bundle is None or forklift_carried_bundle is not None:
+                            forklift_rig.auto_planner.dock_fault = "EXIT_DOCK_LOAD_UNAVAILABLE"
+                            print("[sim_runner][ForkliftB] Exit dock pickup refused: load unavailable", flush=True)
+                            continue
+                        forklift_carried_bundle = exit_dock_bundle
+                        forklift_carried_bundle["overpack"] = True
+                        forklift_carried_bundle["pickup_base_z"] = exit_dock_bundle["xy_z"][2]
+                        forklift_carried_bundle["carry_yaw_offset_deg"] = (
+                            float(forklift_carried_bundle.get("yaw_deg", 0.0)) - _m.degrees(fk_heading)
+                        )
+                        exit_dock_bundle = None
                         _maybe_capture_milestone("forklift_pick_exit", iso_cam, "08c_forklift_square_exit_overpack.png")
                         print(
                             f"[sim_runner][ForkliftB] Picked sealed 320L Overpack at ExitDock "
@@ -1267,10 +1283,15 @@ def main() -> int:
                             flush=True,
                         )
                     elif ev_name == "DROP_AT_QUARANTINE":
-                        dxy = fk_ev.get("drop_xy", (24.90, 5.45))
+                        if not forklift_carried_bundle or not forklift_carried_bundle.get("overpack"):
+                            forklift_rig.auto_planner.dock_fault = "QUARANTINE_LOAD_UNAVAILABLE"
+                            print("[sim_runner][ForkliftB] Q-slot placement refused: load unavailable", flush=True)
+                            continue
+                        dxy = fk_ev["drop_xy"]
                         _move_bundle(forklift_carried_bundle, float(dxy[0]), float(dxy[1]), 0.0)
                         forklift_carried_bundle = None
                         print(f"[sim_runner][ForkliftB] Stored sealed 320L Overpack in {fk_ev.get('zone')} at {dxy}", flush=True)
+                        _maybe_capture_milestone("forklift_drop_quarantine", iso_cam, "08d_forklift_quarantine_drop.png")
 
             if dual_arms is not None and world.is_playing():
                 fk_lock_2 = bool(last_forklift_status and last_forklift_status.get("handoff_interlock_arm2", False))

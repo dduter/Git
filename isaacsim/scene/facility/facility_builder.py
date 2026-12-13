@@ -1434,8 +1434,10 @@ def build_facility_scene(
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_SideW", (so_load_x - op_w / 2.0 + 0.06, so_load_y, op_z / 2.0), (0.12, op_w, op_z), mats["steel_carbon"], collide=False)
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_SideN", (so_load_x, so_load_y + op_w / 2.0 - 0.06, op_z / 2.0), (op_w, 0.12, op_z), mats["steel_carbon"], collide=False)
     _add_cyl(stage, f"{root_path}/Conveyors/OverpackCorner_TurnPlate", (so_load_x, so_load_y, op_z - 0.015), op_w * 0.42, 0.03, mats["steel_stainless"], collide=False)
-    # Only the exterior ExitDock roller bed needs a physics support collider for the dynamic 320L Overpack pallet!
-    _heavy_roller_bed("HotCell_ExitDock", so_load_x + op_w / 2.0, so_exit_y, so_exit_x + 0.70, so_exit_y, collide=True)
+    # Support the pallet under its centre while leaving an east-side overhang.
+    # At full insertion the F702 front rollers reach x=16.40 m; a bed extending
+    # past that point blocks the chassis before the forks reach the pocket.
+    _heavy_roller_bed("HotCell_ExitDock", so_load_x + op_w / 2.0, so_exit_y, so_exit_x + 0.36, so_exit_y, collide=True)
 
     # 6. Equipment, Lid Magazine & Mockup Pallets (Decon tanks/piping skipped in Black-Box mode)
     UsdGeom.Xform.Define(stage, f"{root_path}/Equipment")

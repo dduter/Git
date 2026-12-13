@@ -730,4 +730,34 @@ def test_overpack_departure_from_north_facing_home_aligns_at_exit_dock():
     planner.plan_deliver_sealed_overpack_mission()
     events, _ = _kinematic_run(planner)
     assert [event["event"] for event in events] == ["PICK_EXIT_OVERPACK", "DROP_AT_QUARANTINE"]
-    assert all(record["aligned"] for record in planner.dock_alignment_log)
+    assert all(event["dock_aligned"] for event in events)
+    assert planner.dock_alignment_log[-1]["aligned"]
+
+
+def test_overpack_height_is_relative_to_physical_fork_top():
+    from forklift_b.forklift_safety import OVERPACK_POCKET_TOP_M
+
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    planner.fork_top_at_zero_m = 0.239
+    steps = planner.plan_deliver_sealed_overpack_mission()
+    pickup = next(i for i, step in enumerate(steps) if step.on_arrive_event == "PICK_EXIT_OVERPACK")
+    drop = next(step for step in steps if step.on_arrive_event == "DROP_AT_QUARANTINE")
+    pocket_z = cfg["pallet_lanes"]["pallet_surface_z_m"] + OVERPACK_POCKET_TOP_M
+    assert steps[pickup - 1].fork_height_m + planner.fork_top_at_zero_m == pytest.approx(pocket_z - 0.035)
+    assert steps[pickup].fork_height_m + planner.fork_top_at_zero_m == pytest.approx(pocket_z + 0.065)
+    assert drop.fork_height_m + planner.fork_top_at_zero_m == pytest.approx(OVERPACK_POCKET_TOP_M)
+
+
+def test_overpack_docking_exhausted_retries_blocks_lift_and_event():
+    planner = ForkliftAutonomousPlanner(load_facility_config())
+    steps = planner.plan_deliver_sealed_overpack_mission()
+    pickup = next(i for i, step in enumerate(steps) if step.on_arrive_event == "PICK_EXIT_OVERPACK")
+    planner.queue = steps[pickup - 1:]
+    planner._dock_retries = 2
+    step = planner.queue[0]
+    for _ in range(40):
+        linear, _, lift = planner.compute_command(0.1, step.target_xy, math.radians(160))
+        assert linear == 0.0 and lift == step.fork_height_m
+    assert "DOCK_ALIGNMENT_FAILED" in planner.dock_fault
+    assert planner.pop_events() == []

@@ -553,6 +553,7 @@ class ForkliftSafetySupervisor:
         door_ctrl=None,
         patrol_carter_xy: Optional[Tuple[float, float]] = None,
         allowed_gate: Optional[str] = None,
+        lift_joint_lower_m: float = 0.0,
     ) -> ForkliftSafetyCommand:
         """Compute regulation-compliant wheel, steering, and fork lift commands for 1 physics step."""
         dt = max(1e-4, float(dt))
@@ -568,8 +569,6 @@ class ForkliftSafetySupervisor:
         eng = self.evaluate_pallet_engagement(lift_link_xy, current_fork_height_m, pallets)
 
         # Initialize internal lift_target_m to current joint height on first step
-        if self.lift_target_m < 0.0:
-            self.lift_target_m = max(0.0, float(current_fork_height_m))
 
         must_hold_door, door_flags = self.update_door_and_zone_interlocks(
             forklift_xy, fork_heading_rad, requested_linear_mps, door_ctrl, allowed_gate
@@ -637,7 +636,7 @@ class ForkliftSafetySupervisor:
             desired_lift = self.lift_target_m + max(-max_step, min(max_step, diff))
         elif abs(requested_lift_delta_m) > 1e-9:
             desired_lift = self.lift_target_m + float(requested_lift_delta_m)
-        desired_lift = max(0.0, min(lift_max, desired_lift))
+        desired_lift = max(lift_joint_lower_m, min(lift_max, desired_lift))
 
         lifting_up = desired_lift > (self.lift_target_m + 1e-6)
         if lifting_up:
@@ -796,14 +795,15 @@ class ForkliftSafetySupervisor:
 
 
 # Pallet pocket docking geometry (ABB Flexley F702 on ForkliftB USD, measured in GPU sim)
+OVERPACK_DOCK_STANDOFF_M: float = 1.60  # clears the front rollers and chassis from the 1x1 pallet
 FORK_CENTER_FROM_ORIGIN_M: float = 1.44   # forklift origin -> fork-pair centre (pallet centre when fully inserted)
 DOCK_STAGE_LEN_M: float = 2.40            # straight-line run-in on the pocket axis before the forks enter
 DOCK_ALIGN_TOL_DEG: float = 3.0           # fork axis vs pocket axis tolerance on arrival (retry otherwise)
 DOCK_LATERAL_TOL_M: float = 0.05          # fork centre lateral offset tolerance (4-way pocket clearance ~70 mm)
 FORK_ENTRY_H_2X2_M: float = 0.10          # 2x2 4-way pallet pocket (0.03 .. 0.25 m) entry height
 FORK_CARRY_H_2X2_M: float = 0.30          # lifts the pallet 0.20 m clear of the floor for travel
-FORK_ENTRY_H_OVERPACK_M: float = 0.28     # 1x1 overpack pallet sitting on the 0.25 m exit roller bed
-FORK_CARRY_H_OVERPACK_M: float = 0.34     # < 0.35 m raised-mast threshold -> full loaded travel speed
+OVERPACK_POCKET_TOP_M: float = 0.124  # underside of the 150 mm supply pallet deck
+FORK_TOP_ABOVE_LIFT_ORIGIN_M: float = 0.233  # measured F702 fork collision mesh at zero lift
 
 
 @dataclass
@@ -829,6 +829,7 @@ class ForkliftWaypointStep:
     dock_heading_deg: Optional[float] = None
     stationary: bool = False
     event_at_end: bool = False
+    precise_dock: bool = False
 
 
 OVERPACK_DELIVERY_ACTIONS = ("DELIVER_SEALED_OVERPACK", "TRANSPORT_OVERPACK")
@@ -854,6 +855,8 @@ class ForkliftAutonomousPlanner:
         self._kturn_leg_start: Optional[Tuple[float, float]] = None
         self._dock_retries: int = 0
         self._arrival_check: Dict = {}
+        self.fork_top_at_zero_m = FORK_TOP_ABOVE_LIFT_ORIGIN_M
+        self.dock_fault = ""
 
     # ------------------------------------------------------------------------------------------------ queue API
     @property
@@ -865,6 +868,7 @@ class ForkliftAutonomousPlanner:
         self.pending_missions.clear()
         self.active_mission_name = "IDLE"
         self.active_mission_spec = {}
+        self.dock_fault = ""
         self._reset_step_state()
 
     def _reset_step_state(self) -> None:
@@ -950,11 +954,14 @@ class ForkliftAutonomousPlanner:
         return max(0.0, min(1.20, room))
 
     @staticmethod
-    def dock_points(pallet_xy: Tuple[float, float], heading_deg: float, stage_len_m: float = DOCK_STAGE_LEN_M):
+    def dock_points(
+        pallet_xy: Tuple[float, float], heading_deg: float, stage_len_m: float = DOCK_STAGE_LEN_M,
+        standoff_m: float = FORK_CENTER_FROM_ORIGIN_M,
+    ):
         """Return `(stop_xy, stage_xy)`: forklift origin when forks are fully inserted, and the run-in start point."""
         h = math.radians(float(heading_deg))
         ux, uy = math.cos(h), math.sin(h)
-        stop = (float(pallet_xy[0]) - FORK_CENTER_FROM_ORIGIN_M * ux, float(pallet_xy[1]) - FORK_CENTER_FROM_ORIGIN_M * uy)
+        stop = (float(pallet_xy[0]) - standoff_m * ux, float(pallet_xy[1]) - standoff_m * uy)
         stage = (stop[0] - float(stage_len_m) * ux, stop[1] - float(stage_len_m) * uy)
         return stop, stage
 
@@ -973,7 +980,9 @@ class ForkliftAutonomousPlanner:
         pre_align_m: float = 1.20,
     ) -> List[ForkliftWaypointStep]:
         """Square-on pallet pocket docking: stage -> straight run-in (aligned) -> stationary lift/lower -> straight extraction."""
-        stop, stage = self.dock_points(pallet_xy, heading_deg, stage_len_m)
+        overpack_dock = event in ("PICK_EXIT_OVERPACK", "DROP_AT_QUARANTINE")
+        standoff_m = OVERPACK_DOCK_STANDOFF_M if overpack_dock else FORK_CENTER_FROM_ORIGIN_M
+        stop, stage = self.dock_points(pallet_xy, heading_deg, stage_len_m, standoff_m)
         # Run-in line starts `pre_align_m` further out so the truck squares up before the 2.4 m final approach
         h_rad = math.radians(float(heading_deg))
         pre = (stage[0] - float(pre_align_m) * math.cos(h_rad), stage[1] - float(pre_align_m) * math.sin(h_rad))
@@ -987,6 +996,7 @@ class ForkliftAutonomousPlanner:
             ForkliftWaypointStep(
                 stop, fork_height_m=travel_h, arrival_tol_m=0.03, hold_sec=0.20,
                 line_origin_xy=pre, dock_heading_deg=float(heading_deg),
+                precise_dock=overpack_dock,
             ),
         ]
         if pick:
@@ -1088,26 +1098,30 @@ class ForkliftAutonomousPlanner:
         cx = float(self.cfg["facility"]["central_wall_x_m"])
         door_y = float(self.cfg["gates"]["quarantine_auto_door"]["center_xy"][1])
         decon_pad = tuple(map(float, fcfg.get("decon_east_pad_xy", [cx + 1.50, door_y])))
+        pocket_top_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"]) + OVERPACK_POCKET_TOP_M
+        entry_h = pocket_top_z - self.fork_top_at_zero_m - 0.035
+        carry_h = pocket_top_z - self.fork_top_at_zero_m + 0.065
+        drop_h = OVERPACK_POCKET_TOP_M - self.fork_top_at_zero_m
         dock_steps = self._dock_steps(
             exit_xy, 180.0, mode="PICK", event="PICK_EXIT_OVERPACK", meta={"zone": z, "slot_index": slot_index},
-            entry_h=FORK_ENTRY_H_OVERPACK_M, carry_h=FORK_CARRY_H_OVERPACK_M, pre_align_m=0.65,
+            entry_h=entry_h, carry_h=carry_h, pre_align_m=0.65,
         )
         # Back down the hall, then turn into the dock axis without passing the clean door.
         approach_xy = (self._home_xy()[0], exit_xy[1] + 1.65)
         steps = [
-            ForkliftWaypointStep(approach_xy, fork_height_m=FORK_ENTRY_H_OVERPACK_M, reverse=True, arrival_tol_m=0.25),
-            ForkliftWaypointStep(dock_steps[0].target_xy, fork_height_m=FORK_ENTRY_H_OVERPACK_M, reverse=True, arrival_tol_m=0.25),
+            ForkliftWaypointStep(approach_xy, fork_height_m=entry_h, reverse=True, arrival_tol_m=0.25),
+            ForkliftWaypointStep(dock_steps[0].target_xy, fork_height_m=entry_h, reverse=True, arrival_tol_m=0.25),
             *dock_steps[1:],
         ]
         steps += [
-            ForkliftWaypointStep((19.80, door_y), fork_height_m=FORK_CARRY_H_OVERPACK_M),
-            ForkliftWaypointStep((cx - 1.60, door_y), fork_height_m=FORK_CARRY_H_OVERPACK_M),
-            ForkliftWaypointStep((cx + 1.40, door_y), fork_height_m=FORK_CARRY_H_OVERPACK_M),
+            ForkliftWaypointStep((19.80, door_y), fork_height_m=carry_h),
+            ForkliftWaypointStep((cx - 1.60, door_y), fork_height_m=carry_h),
+            ForkliftWaypointStep((cx + 1.40, door_y), fork_height_m=carry_h),
         ]
-        # Overpack pallet came off a 0.25 m roller bed: lower forks to 0.03 m so the pallet lands flat on the floor
+        # Lower the physical fork surface to the pocket underside at floor level.
         steps += self._dock_steps(
             slot_xy, 90.0, mode="DROP", event="DROP_AT_QUARANTINE", meta={"zone": z, "slot_index": slot_index, "drop_xy": slot_xy},
-            entry_h=FORK_ENTRY_H_OVERPACK_M, carry_h=FORK_CARRY_H_OVERPACK_M, floor_h=0.03,
+            entry_h=entry_h, carry_h=carry_h, floor_h=drop_h,
             pre_align_m=self._storage_pre_align(z, slot_xy),
         )
         steps += [
@@ -1186,6 +1200,8 @@ class ForkliftAutonomousPlanner:
                 return (0.0, 0.0, None)
 
         step = self.queue[0]
+        if self.dock_fault:
+            return (0.0, 0.0, step.fork_height_m)
         if step.stationary:
             return self._hold_and_maybe_finish(step, dt)
         if step.line_origin_xy is not None:
@@ -1263,7 +1279,11 @@ class ForkliftAutonomousPlanner:
         desired_fork_heading = _wrap_pi(line_heading + math.pi) if step.reverse else line_heading
         e_fork = _wrap_pi(desired_fork_heading - fork_heading_rad)
 
-        if s_rem <= step.arrival_tol_m:
+        unsafe_entry = (
+            step.precise_dock and step.dock_heading_deg is not None and s_rem <= 0.45
+            and (abs(e_fork) > math.radians(8.0) or abs(lateral) > 0.13)
+        )
+        if s_rem <= step.arrival_tol_m or unsafe_entry:
             if not self._arrived_event_fired and step.dock_heading_deg is not None:
                 fork_err_deg = math.degrees(_wrap_pi(math.radians(step.dock_heading_deg) - fork_heading_rad))
                 fork_lat = lateral  # fork centre lies on the same axis as the origin when heading is aligned
@@ -1276,11 +1296,17 @@ class ForkliftAutonomousPlanner:
                     # Back out straight along the axis and re-run the run-in (never lift a pallet diagonally)
                     self._dock_retries += 1
                     retry_in = ForkliftWaypointStep(**{**step.__dict__})
-                    back_out = ForkliftWaypointStep(step.line_origin_xy, fork_height_m=step.fork_height_m, reverse=True,
-                                                    arrival_tol_m=0.10, line_origin_xy=step.target_xy)
+                    back_out = ForkliftWaypointStep(
+                        step.line_origin_xy, fork_height_m=step.fork_height_m, reverse=True,
+                        arrival_tol_m=0.10, line_origin_xy=step.target_xy,
+                        precise_dock=step.precise_dock,
+                    )
                     self.queue.pop(0)
                     self.queue[0:0] = [back_out, retry_in]
                     self._reset_step_state()
+                    return (0.0, 0.0, step.fork_height_m)
+                if not aligned and step.precise_dock:
+                    self.dock_fault = f"DOCK_ALIGNMENT_FAILED:{fork_err_deg:.1f}deg,{fork_lat:.3f}m"
                     return (0.0, 0.0, step.fork_height_m)
                 self._dock_retries = 0
                 if self.queue and len(self.queue) > 1 and self.queue[1].stationary:
@@ -1310,15 +1336,18 @@ class ForkliftAutonomousPlanner:
             self._line_phase = "ALIGN"
             self._kturn_leg_start = None
         hx, hy = math.cos(fork_heading_rad), math.sin(fork_heading_rad)
+        tracking_offset = 0.82 if step.precise_dock and not step.reverse else 0.50
         if step.reverse:
             cx, cy = px - 0.50 * hx, py - 0.50 * hy
         else:
-            cx, cy = px + 0.50 * hx, py + 0.50 * hy
+            cx, cy = px + tracking_offset * hx, py + tracking_offset * hy
         lat_c = -(cx - ox) * uy + (cy - oy) * ux          # leading-axle cross-track error (left of line > 0)
         ref_heading = _wrap_pi(fork_heading_rad + math.pi) if step.reverse else fork_heading_rad
         e_travel = _wrap_pi(line_heading - ref_heading)    # travel-direction heading error (CCW needed > 0)
         v_max = min(0.36, reverse_speed_mps if step.reverse else cruise_speed_mps)
-        spd = max(0.10, v_max * min(1.0, s_rem / 0.70))
+        if step.precise_dock and s_rem < 0.75:
+            v_max = min(v_max, 0.18)
+        spd = max(0.07 if step.precise_dock else 0.10, v_max * min(1.0, s_rem / 0.70))
         # Stanley law on the minimum-phase point: heading term + cross-track term (turn back toward the axis)
         cmd_turn = 1.25 * e_travel - math.atan2(2.4 * lat_c, spd + 0.25)
         # Forward: +steer -> CCW.  Reverse: -steer -> CCW (hardware-probed kingpin polarity).
