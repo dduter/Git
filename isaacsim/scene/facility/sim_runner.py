@@ -214,8 +214,10 @@ def main() -> int:
     from facility.mockup_pallet_factory import spawn_200l_drum, spawn_mockup_2x2_pallet
     from facility.radiation_overlay import (
         FacilityRadiationFieldOverlay,
+        FacilitySurveyMeter,
         collect_facility_radiation_sources,
         evaluate_dose_msvh_at_xy,
+        extract_shielding_walls,
     )
     from fanuc_m900ib700e.facility_arm_controller import (
         FacilityDualArmRig,
@@ -391,6 +393,11 @@ def main() -> int:
             )
         else:
             print("[sim_runner] WARNING: Omniverse assets_root unavailable; continuing without Nova Carter USD")
+
+    shielding_walls = extract_shielding_walls(cfg)
+    scanner_meter = FacilitySurveyMeter(probe_distance_m=0.40, seed=42)
+    scanner_xy = cfg["conveyors"]["intake_mainline"]["scanner_xy"]
+    scanner_probe_xy = (float(scanner_xy[0]), float(scanner_xy[1]) + 0.40)
 
     rad_overlay: Optional[FacilityRadiationFieldOverlay] = None
     if not args.no_radiation_field:
@@ -1697,7 +1704,9 @@ def main() -> int:
 
             if patrol_rig is not None and world.is_playing():
                 c_xy = _query_carter_xy() or (33.60, 13.20)
-                c_dose = evaluate_dose_msvh_at_xy(c_xy, rad_centers, rad_strengths)
+                c_dose = evaluate_dose_msvh_at_xy(
+                    c_xy, rad_centers, rad_strengths, shielding_walls=shielding_walls
+                )
                 fk_xy_now = tuple(last_forklift_status["position_xy"]) if (last_forklift_status and "position_xy" in last_forklift_status) else None
                 last_patrol_status = patrol_rig.step(
                     dt_step,
@@ -1724,9 +1733,19 @@ def main() -> int:
             if waiting_id != scanner_capture_target:
                 scanner_capture.cancel()
                 scanner_capture_target = waiting_id
+                if waiting_id:
+                    scanner_meter.reset_window()
             if scan_drum is None or scan_drum.state != "AT_SCANNER_WAIT_SIGNAL":
                 scanner_capture.cancel()
             elif not conv_router.scanner_auto_verdict:
+                scanner_field_dose = evaluate_dose_msvh_at_xy(
+                    scanner_probe_xy,
+                    rad_centers,
+                    rad_strengths,
+                    sensor_z_m=1.09,
+                    shielding_walls=shielding_walls,
+                )
+                scanner_meter.step(dt_step, scanner_field_dose)
                 scan_drum.dwell_remaining = max(0.0, scan_drum.dwell_remaining - dt_step)
                 if vision_pipe.backend == "ros2":
                     if (
@@ -1755,10 +1774,15 @@ def main() -> int:
                         ready, rgb = True, None
                     if ready:
                         verdict = vision_pipe.inspect_drum(scan_drum.spec, rgb_image=rgb)
-                        res = conv_router.submit_scanner_signal(**verdict.to_scanner_signal_dict())
+                        measured_dose, measured_grade = scanner_meter.read_drum_dose_and_grade()
+                        sig_dict = verdict.to_scanner_signal_dict()
+                        sig_dict["dose_msvh"] = measured_dose
+                        sig_dict["legal_grade"] = measured_grade
+                        res = conv_router.submit_scanner_signal(**sig_dict)
                         print(
-                            f"[sim_runner][Vision:{vision_pipe.backend}] {verdict.drum_id} -> "
+                            f"[sim_runner][Vision:{vision_pipe.backend}+RadMeter] {verdict.drum_id} -> "
                             f"class={verdict.yolo_class} ({verdict.yolo_confidence:.2f}) "
+                            f"rad={measured_dose:.2f}mSv/h(grade={measured_grade}) "
                             f"route={res.get('route')} ({verdict.source})",
                             flush=True,
                         )

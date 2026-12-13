@@ -839,3 +839,48 @@ def test_arm1_far_to_near_slots_standalone_patrol_and_radiation_shielding():
         door_ctrl.step(0.1)
         assert door_ctrl.check_airlock_invariant()
     assert patrol.stage_idx >= 5  # Reached inside/past Patrol Airlock cleanly!
+
+
+def test_radiation_wall_shielding_and_survey_meter_classification():
+    from facility.layout_spec import load_facility_config
+    from facility.radiation_overlay import (
+        FacilitySurveyMeter,
+        collect_facility_radiation_sources,
+        evaluate_dose_msvh_at_xy,
+        extract_shielding_walls,
+    )
+
+    cfg = load_facility_config()
+    walls = extract_shielding_walls(cfg)
+    assert len(walls) >= 6
+
+    # Source at X=21.0 (West of 1.0m central wall at X=23.0)
+    c_src, s_src = collect_facility_radiation_sources(
+        cfg,
+        conveyor_drums=[(21.0, 14.0, 0.65, 3.0)],
+        include_storage_background=False,
+    )
+    dose_same_side = evaluate_dose_msvh_at_xy((19.0, 14.0), c_src, s_src, shielding_walls=walls)
+    dose_behind_wall = evaluate_dose_msvh_at_xy((25.0, 14.0), c_src, s_src, shielding_walls=walls)
+    assert dose_same_side > 0.5
+    assert dose_behind_wall < dose_same_side * 0.05  # 1.0m concrete wall blocks >95%
+
+    # Live GeigerCounter survey meter measures random LLW vs ILW vs High-Dose drums from the field
+    scanner_xy = cfg["conveyors"]["intake_mainline"]["scanner_xy"]
+    probe_xy = (float(scanner_xy[0]), float(scanner_xy[1]) + 0.40)
+    meter = FacilitySurveyMeter(probe_distance_m=0.40, seed=7)
+
+    for true_dose, expected_grade, expect_high in ((0.25, "B", False), (1.40, "A", False), (3.20, "A", True)):
+        meter.reset_window()
+        c_d, s_d = collect_facility_radiation_sources(
+            cfg,
+            conveyor_drums=[(float(scanner_xy[0]), float(scanner_xy[1]), 0.65, true_dose)],
+            include_storage_background=False,
+        )
+        for _ in range(16):  # 0.8s scanner dwell at dt=0.05s
+            f_dose = evaluate_dose_msvh_at_xy(probe_xy, c_d, s_d, sensor_z_m=1.09, shielding_walls=walls)
+            meter.step(0.05, f_dose)
+        meas_dose, meas_grade = meter.read_drum_dose_and_grade()
+        assert meas_grade == expected_grade
+        assert (meas_dose > 2.0) == expect_high
+        assert abs(meas_dose - true_dose) < max(0.35, true_dose * 0.30)

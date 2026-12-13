@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -20,11 +21,98 @@ _SCENE_DIR = Path(__file__).resolve().parents[1]
 if str(_SCENE_DIR) not in sys.path:
     sys.path.insert(0, str(_SCENE_DIR))
 
-from runtime.radiation_field import color_bins, evaluate, sample_grid  # noqa: E402
+from runtime.radiation_field import FieldNoise, color_bins, evaluate, sample_grid  # noqa: E402
+from runtime.radiation_sensor import DetectorConfig, GeigerCounter  # noqa: E402
 
 
 UNSEALED_OVERPACK_FACTOR: float = 1.00
 SEALED_OVERPACK_SHIELD_FACTOR: float = 0.14  # ~86% gamma dose attenuation once 320L V-band lid is lever-locked
+ILW_LLW_DOSE_THRESHOLD_MSVH: float = 0.50    # >= 0.50 mSv/h -> Grade A (ILW), < 0.50 -> Grade B (LLW)
+
+
+@dataclass(frozen=True)
+class ShieldingWall:
+    """2D axis-aligned concrete shielding wall segment with gamma transmission factor."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    transmission: float
+
+
+def _segment_intersects_aabb(
+    ax: float, ay: float, bx: float, by: float, wx0: float, wy0: float, wx1: float, wy1: float
+) -> bool:
+    """Fast Liang-Barsky 2D segment-vs-AABB intersection check (< 1 us per call)."""
+    dx = bx - ax
+    dy = by - ay
+    tmin, tmax = 0.0, 1.0
+    for p, q in ((-dx, ax - wx0), (dx, wx1 - ax), (-dy, ay - wy0), (dy, wy1 - ay)):
+        if abs(p) < 1e-12:
+            if q < 0.0:
+                return False
+        else:
+            t = q / p
+            if p < 0.0:
+                if t > tmax:
+                    return False
+                if t > tmin:
+                    tmin = t
+            else:
+                if t < tmin:
+                    return False
+                if t < tmax:
+                    tmax = t
+    return tmin <= tmax
+
+
+def extract_shielding_walls(facility_cfg: Dict) -> Tuple[ShieldingWall, ...]:
+    """Extract major concrete shielding walls from `facility_zones.yaml` for 0%-cost 2D attenuation."""
+    fac = facility_cfg.get("facility", {})
+    bounds = fac.get("bounds_m", {})
+    y_min = float(bounds.get("y_min", 0.0))
+    y_max = float(bounds.get("y_max", 20.0))
+    x_max = float(bounds.get("x_max", 36.0))
+
+    walls: List[ShieldingWall] = []
+    cx = float(fac.get("central_wall_x_m", 23.0))
+    ct = float(fac.get("central_wall_thickness_m", 1.0))
+    walls.append(ShieldingWall(cx - 0.5 * ct, y_min, cx + 0.5 * ct, y_max, transmission=0.03))
+
+    sy = float(fac.get("storage_divider_y_m", 9.6))
+    st = float(fac.get("storage_divider_thickness_m", 1.0))
+    walls.append(ShieldingWall(cx + 0.5 * ct, sy - 0.5 * st, x_max, sy + 0.5 * st, transmission=0.03))
+
+    enc = facility_cfg.get("enclosures", {})
+    hc = enc.get("overpack_hot_cell", {})
+    hc_rect = hc.get("rect_xy")
+    if hc_rect and len(hc_rect) == 4:
+        hx0, hy0, hx1, hy1 = map(float, hc_rect)
+        ht = float(hc.get("wall_thickness_m", 0.60))
+        walls.extend(
+            (
+                ShieldingWall(hx0 - ht, hy0 - ht, hx1 + ht, hy0, transmission=0.08),
+                ShieldingWall(hx0 - ht, hy1, hx1 + ht, hy1 + ht, transmission=0.08),
+                ShieldingWall(hx0 - ht, hy0, hx0, hy1, transmission=0.08),
+                ShieldingWall(hx1, hy0, hx1 + ht, hy1, transmission=0.08),
+            )
+        )
+
+    db = enc.get("decon_booth", {})
+    db_rect = db.get("rect_xy")
+    if db_rect and len(db_rect) == 4:
+        dx0, dy0, dx1, dy1 = map(float, db_rect)
+        dt_w = 0.25
+        walls.extend(
+            (
+                ShieldingWall(dx0 - dt_w, dy0 - dt_w, dx1 + dt_w, dy0, transmission=0.25),
+                ShieldingWall(dx0 - dt_w, dy1, dx1 + dt_w, dy1 + dt_w, transmission=0.25),
+                ShieldingWall(dx0 - dt_w, dy0, dx0, dy1, transmission=0.25),
+                ShieldingWall(dx1, dy0, dx1 + dt_w, dy1, transmission=0.25),
+            )
+        )
+    return tuple(walls)
 
 
 def collect_facility_radiation_sources(
@@ -86,12 +174,82 @@ def evaluate_dose_msvh_at_xy(
     *,
     sensor_z_m: float = 0.55,
     background_msvh: float = 0.02,
+    shielding_walls: Sequence[ShieldingWall] = (),
 ) -> float:
-    """Evaluate real-time ambient radiation dose rate (`mSv/h`) at a mobile robot `(x, y)` coordinate."""
+    """Evaluate real-time ambient radiation dose rate (`mSv/h`) at `(x, y)` with optional 2D wall shielding."""
     if len(centers) == 0:
         return float(background_msvh)
-    pt = np.array([[float(xy[0]), float(xy[1]), float(sensor_z_m)]], dtype=float)
-    return float(evaluate(pt, centers, strengths, background=background_msvh, min_radius=0.35)[0])
+    px, py = float(xy[0]), float(xy[1])
+    eff_strengths = strengths
+    if shielding_walls:
+        eff = np.asarray(strengths, dtype=float).copy()
+        for i in range(len(centers)):
+            sx, sy = float(centers[i, 0]), float(centers[i, 1])
+            att = 1.0
+            for w in shielding_walls:
+                if _segment_intersects_aabb(px, py, sx, sy, w.x0, w.y0, w.x1, w.y1):
+                    att *= w.transmission
+            eff[i] *= att
+        eff_strengths = eff
+    pt = np.array([[px, py, float(sensor_z_m)]], dtype=float)
+    return float(evaluate(pt, centers, eff_strengths, background=background_msvh, min_radius=0.35)[0])
+
+
+class FacilitySurveyMeter:
+    """Virtual Geiger-Mueller survey meter coupled to the live 3D radiation field + FieldNoise."""
+
+    def __init__(
+        self,
+        *,
+        probe_distance_m: float = 0.40,
+        source_scale: float = 0.85,
+        background_msvh: float = 0.02,
+        grade_threshold_msvh: float = ILW_LLW_DOSE_THRESHOLD_MSVH,
+        seed: Optional[int] = 42,
+    ):
+        self.probe_distance_m = float(probe_distance_m)
+        self.source_scale = float(source_scale)
+        self.background_msvh = float(background_msvh)
+        self.grade_threshold_msvh = float(grade_threshold_msvh)
+        self.calibration_factor = (self.probe_distance_m ** 2) / max(1e-6, self.source_scale)
+        self.noise = FieldNoise(source_sigma=0.04, sample_sigma=0.02, correlation_time=2.0, seed=seed)
+        cfg = DetectorConfig(
+            usv_h_per_unit=1000.0,
+            background_usv_h=0.0,
+            sensitivity_cps_per_usv_h=2.9,
+            intrinsic_cps=0.2,
+            dead_time_s=190e-6,
+            dead_time_correction=True,
+            time_constant_s=0.18,
+            report_period_s=0.15,
+            gain_sigma=0.02,
+            drift_sigma=0.005,
+            max_usv_h=100000.0,
+            alarm_usv_h=2000.0,
+        )
+        self.counter = GeigerCounter(cfg, seed=seed)
+        self._last_field_msvh: float = self.background_msvh
+
+    def reset_window(self) -> None:
+        self.counter.reset()
+
+    def step(self, dt: float, field_dose_msvh: float):
+        dt = max(1e-4, float(dt))
+        self.noise.step(dt)
+        noisy = max(0.0, float(field_dose_msvh) * float(self.noise.source_multipliers(1)[0]))
+        self._last_field_msvh = noisy
+        return self.counter.step(dt, noisy)
+
+    def read_drum_dose_and_grade(self) -> Tuple[float, str]:
+        """Return `(measured_drum_dose_msvh, legal_grade ['A'|'B'])` from live GeigerCounter reading."""
+        if self.counter.reading is not None:
+            field_msvh = self.counter.reading.dose_rate_usv_h / 1000.0
+        else:
+            field_msvh = self._last_field_msvh
+        net_field = max(0.0, field_msvh - self.background_msvh)
+        drum_dose = round(net_field * self.calibration_factor, 2)
+        grade = "A" if drum_dose >= self.grade_threshold_msvh else "B"
+        return drum_dose, grade
 
 
 class FacilityRadiationFieldOverlay:
