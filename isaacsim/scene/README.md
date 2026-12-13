@@ -1,6 +1,6 @@
 # scene
 
-Isaac Sim용 방사성폐기물 처리 시설 공용 에셋, 방사선 필드 데모, 드럼 표면 오염 · 세척(제염) 시뮬레이션 디렉토리입니다. (시설 전체 36m × 20m 레이아웃과 실행기는 [facility/README.md](facility/README.md) 참조)
+Isaac Sim용 방사성폐기물 처리 시설 공용 에셋, 방사선 필드 데모, 드럼 표면 오염 · 세척(제염) 시뮬레이션 디렉토리입니다. 시설 전체 36m × 20m 레이아웃과 Cam1·Cam2·Cam3 검사 및 실행기는 [facility/README.md](facility/README.md)를 참조하세요.
 
 모든 에셋 공통: m 단위, Z-up, 원점은 바닥 중심. UsdPreviewSurface PBR 재질, 강체(RigidBody), 충돌체, 물리 재질(마찰/반발)이 포함되어 있습니다.
 

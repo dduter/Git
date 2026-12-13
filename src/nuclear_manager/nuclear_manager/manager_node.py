@@ -179,6 +179,7 @@ class NuclearManagerNode(Node):
         self.patrol_estop_pub = self.create_publisher(Bool, "/nova_carter/estop", 10)
         self.gate_cmd_pub = self.create_publisher(String, "/facility/gate/cmd", 10)
         self._last_gate_cmd_json: str = ""
+        self.forklift_mission_pub = self.create_publisher(String, "/forklift_b/mission_cmd", 10)
         self.conveyor_cmd_pub = self.create_publisher(String, "/facility/conveyor/cmd", 10)
         self.patrol_snapshot_req_pub = self.create_publisher(String, "/nova_carter/snapshot_request", 10)
         self._facility_gate_state: Dict[str, Any] = {}
@@ -553,10 +554,18 @@ class NuclearManagerNode(Node):
     def _on_facility_conveyor_state(self, msg: String) -> None:
         try:
             data = json.loads(msg.data)
-            with self._state_lock:
-                self._facility_conveyor_state = data
-        except Exception:
-            pass
+        except ValueError:
+            return
+        if not isinstance(data, dict):
+            return
+        with self._state_lock:
+            self._facility_conveyor_state = data
+        requests = data.get("forklift_requests")
+        if isinstance(requests, list):
+            for action in ("DELIVER_SEALED_OVERPACK", "EXCHANGE_CLEAN_PALLET"):
+                for request in requests:
+                    if isinstance(request, dict) and request.get("request_id") and request.get("action") == action:
+                        self.forklift_mission_pub.publish(String(data=json.dumps(request)))
 
     def _on_facility_snapshot_saved(self, msg: String) -> None:
         try:

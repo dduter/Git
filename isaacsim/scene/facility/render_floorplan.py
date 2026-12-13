@@ -213,10 +213,22 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
             if not muted:
                 ax.text(cpos[0], cpos[1] + 0.32, clbl, ha="center", va="bottom", fontsize=6.4, fontweight="bold", color="#5B21B6", zorder=9)
 
+    # ZPA Virtual Photo-Eye Sensor Stations (PE1..PE7)
+    decon_on = bool(conv.get("decon_enabled", False))
+    for pe_id, pe_spec in conv.get("zpa_photo_sensors", {}).get("stations", {}).items():
+        px, py = float(pe_spec["xy"][0]), float(pe_spec["xy"][1])
+        mo = pe_spec.get("mount_offset_xy", [0.0, 0.54])
+        mx, my = px + float(mo[0]), py + float(mo[1])
+        is_off = (not decon_on) and pe_id in ("pe4_decon_booth", "pe5_merge_yield")
+        pcol = "#64748B" if is_off else "#16A34A"
+        ax.plot(mx, my, marker="o", markersize=4.6, color=pcol, markeredgecolor="#0F172A", markeredgewidth=0.7, zorder=9)
+        if not muted:
+            ax.text(mx, my + (0.24 if float(mo[1]) >= 0 else -0.34), str(pe_spec.get("label", pe_id)), ha="center", va="center", fontsize=5.8, fontweight="bold", color="#1E293B" if not is_off else "#64748B", zorder=9)
+
     for (dx, dy), w, h, lbl, fc, ec in [
         (enc["overpack_hot_cell"]["overpack_load_xy"], 1.12, 1.12, "320L\nLoad", "#FECACA", "#991B1B"),
         (enc["overpack_hot_cell"]["sealed_exit_dock_xy"], 1.12, 1.12, "320L\nExit Dock", "#FCA5A5", "#991B1B"),
-        (enc["overpack_hot_cell"]["lid_magazine_xy"], 0.90, 0.90, "Lid\nMag", "#FDE68A", "#92400E"),
+        (enc["overpack_hot_cell"]["lid_magazine_xy"], 0.80, 0.80, "Lid\nStand", "#FDE68A", "#92400E"),
     ]:
         ax.add_patch(patches.Rectangle((dx - w / 2, dy - h / 2), w, h, facecolor=fc, edgecolor=ec, lw=1.15, alpha=0.85 if muted else 0.95, zorder=4))
         ax.text(dx, dy, lbl, ha="center", va="center", fontsize=6.5, fontweight="bold", color=ec, zorder=6)
@@ -335,7 +347,8 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
         op_xy = enc["overpack_hot_cell"]["overpack_load_xy"]
         if not muted:
             ax.add_patch(patches.Circle((a3[0], a3[1]), r3, facecolor="none", edgecolor="#D97706", lw=1.05, ls=":", alpha=0.72, zorder=4))
-            ax.plot([a3[0], lid_xy[0]], [a3[1], lid_xy[1]], color="#D97706", lw=0.9, ls="--", alpha=0.65, zorder=5)
+            a2_xy = enc["overpack_hot_cell"]["arm2_base_xyz"]
+            ax.plot([a2_xy[0], lid_xy[0]], [a2_xy[1], lid_xy[1]], color="#DC2626", lw=0.9, ls="--", alpha=0.65, zorder=5)
             ax.plot([a3[0], op_xy[0]], [a3[1], op_xy[1]], color="#D97706", lw=0.9, ls="--", alpha=0.65, zorder=5)
         ax.add_patch(patches.Circle((a3[0], a3[1]), 0.42, facecolor="#D97706", edgecolor="#78350F", lw=1.5, zorder=7))
         ax.text(a3[0], a3[1], "ARM#3\nRS080N", ha="center", va="center", fontsize=5.8, fontweight="bold", color="white", zorder=8)

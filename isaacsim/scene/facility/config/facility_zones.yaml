@@ -42,8 +42,8 @@ decon_protocol:
 vision_cameras:
   cam_1_intake_scanner:
     prim_path: "/World/Facility/Cameras/Cam1_IntakeScanner"
-    position_xyz: [2.35, 17.05, 1.26]
-    look_at_xyz: [2.05, 15.85, 1.09]
+    position_xyz: [2.85, 17.05, 1.26]
+    look_at_xyz: [2.55, 15.85, 1.09]
     focal_length_mm: 24.0
     horizontal_aperture_mm: 20.955          # Matches v3 Replicator/YOLOv8n training camera (`rep_scene.py`)
     resolution: [1920, 1080]
@@ -207,7 +207,9 @@ enclosures:
     pressure_pa: -40.0
     arm2_base_xyz: [10.30, 5.20, 0.35]
     arm3_base_xyz: [13.15, 6.45, 0.35]      # ARM #3 (Kawasaki RS080N) NE diagonal collision-free plinth
-    lid_magazine_xy: [13.15, 7.95]          # Placed adjacent to Kawasaki RS080N (r=1.50m)
+    lid_magazine_xy: [10.30, 7.20]          # 320L lid stand inside ARM #2 reach (r=2.00m, J1=+90deg); ARM #2 places lids
+    lid_stand_top_z_m: 0.90                 # Pedestal top; lids stack at 45 mm pitch (7 mm cover + 28 mm grapple collar + 10 mm spacer)
+    lid_stand_count: 6
     overpack_load_xy: [11.95, 5.20]
     decon_fail_handoff_xy: [8.85, 6.40]
     bypass_handoff_xy: [8.85, 4.00]
@@ -223,7 +225,22 @@ enclosures:
 conveyors:
   surface_z_m: 0.65
   belt_width_m: 0.88
-  speed_mps: 0.65
+  speed_mps: 0.32
+  accel_mps2: 0.36
+  decel_mps2: 0.40
+  decon_enabled: false                      # Decon branch conveyor belt POWERED OFF (zero drums routed to decon)
+  signal_driven_routing: true               # Stop at scanner_xy -> wait for verdict signal -> actuate diverter
+  scanner_dwell_sec: 0.80                   # Scanner sensor/vision hold duration before auto-verdict (or external ROS 2 signal)
+  zpa_photo_sensors:
+    min_drum_spacing_m: 1.08
+    stations:
+      pe1_intake_entry:  {xy: [0.95, 15.85],  mount_offset_xy: [0.0, 0.54],  label: "PE1"}
+      pe2_cam1_scanner:  {xy: [2.05, 15.85],  mount_offset_xy: [0.0, -0.58], label: "PE2"}
+      pe3_bypass_buffer: {xy: [5.60, 4.00],   mount_offset_xy: [0.0, 0.54],  label: "PE3"}
+      pe4_decon_booth:   {xy: [5.10, 6.40],   mount_offset_xy: [-0.54, 0.0], label: "PE4"}
+      pe5_merge_yield:   {xy: [6.35, 14.30],  mount_offset_xy: [0.54, 0.0],  label: "PE5"}
+      pe6_clean_buffer:  {xy: [9.80, 15.85],  mount_offset_xy: [0.0, 0.54],  label: "PE6"}
+      pe7_clean_pickup:  {xy: [12.80, 15.85], mount_offset_xy: [0.0, 0.54],  label: "PE7"}
   intake_mainline:
     tunnel_rect_xy: [-1.80, 15.15, 0.80, 16.55]
     spawn_xy: [-1.20, 15.85]
@@ -293,6 +310,7 @@ pallet_zones:
     display_name: "빈 팔레트 보충 스택 (Clean NE Corner)"
     center_xy: [21.00, 17.60]
     initial_count: 12
+    dispense_xy: [21.00, 16.05]             # Pallet de-stacker outfeed: presents ONE empty pallet at floor level (square 4-way pick from South)
 
 pallet_lanes:
   pallet_surface_z_m: 0.25
@@ -321,20 +339,19 @@ cells:
     base_xyz: [10.30, 5.20, 0.35]
     yaw_deg: 0.0
     reach_m: 2.45
-    role: "overpack_200l_drum_encapsulation"
+    role: "overpack_200l_drum_encapsulation_and_lid_placement"   # 200L drum -> 320L overpack, then lid from stand (same 4-hook gripper via grapple collar)
     overpack_pallet_dock_xy: [11.95, 5.20]
-    overpack_lid_stand_xy: [13.15, 7.95]
+    overpack_lid_stand_xy: [10.30, 7.20]
   kawasaki_3_lid_sealer:
-    display_name: "ARM #3 (Kawasaki RS080N Overpack Lid Placement & Fastening)"
+    display_name: "ARM #3 (Kawasaki RS080N V-Band Lever Fastening + Wrist Vision Verify)"
     model: "Kawasaki_RS080N"
     base_xyz: [13.15, 6.45, 0.35]
     yaw_deg: 180.0
     reach_m: 2.10
     payload_rated_kg: 80.0
-    role: "overpack_lid_pickup_seat_and_modular_fasten"
-    fastening_mode: "PLACEHOLDER_HOLD"      # Deferred tool choice (C/D/E/F plug-in ready)
+    role: "overpack_vband_lever_fastening_only"   # ARM #2 places the lid; ARM #3 only verifies (wrist cam) & locks the V-band
+    fastening_mode: "LEVER_LOCK_BAND"       # Compact cam-roller closer folds the V-band over-center toggle lever (matches overpack_320L.usd band)
     overpack_pallet_dock_xy: [11.95, 5.20]
-    overpack_lid_stand_xy: [13.15, 7.95]
   decon_booth:
     mode: "black_box"
     booth_prim_path: "/World/Facility/Enclosures/DeconBooth"

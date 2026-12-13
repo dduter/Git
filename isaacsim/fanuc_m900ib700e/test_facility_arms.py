@@ -118,6 +118,17 @@ def test_arm2_hotcell_bypass_and_decon_fail_overpack_encapsulation():
         drum_bottom_z_world = ee_top_z_world - planner.drum_top_tcp - planner.drum_h
         assert drum_bottom_z_world > 1.38  # > 1.348 m Overpack320L top rim mounted on 0.15m 1x1 pallet!
 
+        # Hold the gripped payload at its pickup orientation through the overhead arc and set-down.
+        def tool_rotation(joints):
+            return K.fk(planner.chain, q_deg=dict(zip(ARM_JOINT_NAMES, joints)))[:3, :3]
+
+        pickup_rotation = tool_rotation(next(s for s in plan.segments if s.name == "CLOSE_HOOKS").joints_deg[0])
+        for segment in plan.segments:
+            if segment.name.startswith("SWING_TRANSFER") or segment is desc_seg:
+                for joints in segment.joints_deg:
+                    relative = tool_rotation(joints) @ pickup_rotation.T
+                    assert np.trace(relative) > 1 + 2 * np.cos(np.deg2rad(1.0))
+
 
 def test_payload_guard_and_executor_safety_interlocks():
     cfg = load_facility_config()

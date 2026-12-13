@@ -39,6 +39,7 @@ from forklift_b import (  # noqa: E402
     usd_yaw_to_fork_heading_rad,
 )
 from forklift_b.forklift_rig import build_4way_dynamic_pallet_usd  # noqa: E402
+from forklift_b.forklift_safety import FORK_CENTER_FROM_ORIGIN_M, ForkliftWaypointStep  # noqa: E402
 
 
 def test_forklift_coordinate_frame_conventions():
@@ -440,6 +441,9 @@ def test_4way_dynamic_pallet_usd_and_no_forklift_placeholder_overlap(monkeypatch
         def RemoveAPI(self, _cls):
             return None
 
+        def GetReferences(self):
+            return types.SimpleNamespace(AddReference=lambda *_a, **_kw: True)
+
     class _Stage:
         def __init__(self):
             self.prims = {}
@@ -596,20 +600,164 @@ def test_4way_dynamic_pallet_usd_and_no_forklift_placeholder_overlap(monkeypatch
         assert f"/World/Robots/ForkliftPallets/LoadA/lip_{side}" not in stage.prims
 
 
+def _kinematic_run(planner, start=(19.20, 10.20), heading=math.pi / 2.0, t_max=900.0):
+    """Rear-steer bicycle model (forward +steer -> CCW, reverse -steer -> CCW, L = 1.4 m) with actuator lag."""
+    x, y, h, v, d, t, dt = start[0], start[1], heading, 0.0, 0.0, 0.0, 0.05
+    events = []
+    while planner.is_busy and t < t_max:
+        lin, st, _ = planner.compute_command(dt, (x, y), h, cruise_speed_mps=0.5, reverse_speed_mps=0.3, max_steer_rad=0.82)
+        v += (lin - v) * min(1.0, dt / 0.25)
+        d += (st - d) * min(1.0, dt / 0.15)
+        h += v * math.tan(d) / 1.4 * dt
+        x += v * math.cos(h) * dt
+        y += v * math.sin(h) * dt
+        t += dt
+        events += planner.pop_events()
+    return events, t
+
+
 def test_autonomous_zero_sensor_forklift_planner_and_no_manual_teleop():
     # Per nuclear waste transport policy, manual/remote teleop is strictly prohibited on heavy drum carriers
     assert not (Path(__file__).resolve().parent / "forklift_teleop.py").exists()
-
     cfg = load_facility_config()
     planner = ForkliftAutonomousPlanner(cfg)
     assert not planner.is_busy
-
     steps_clean = planner.plan_corridor_to_bay_mission("B", 0)
     assert len(steps_clean) >= 5 and planner.is_busy
     lin, steer, lift_abs = planner.compute_command(0.1, (19.20, 10.20), math.pi / 2.0)
     assert lin > 0.0 and abs(steer) <= 0.55 and lift_abs == pytest.approx(0.18)
-
     steps_quar = planner.plan_corridor_to_bay_mission("Q1", 0)
     assert any(abs(s.target_xy[0] - 24.50) < 0.01 and abs(s.target_xy[1] - 3.00) < 0.01 for s in steps_quar)
     planner.cancel()
     assert not planner.is_busy
+
+
+def test_square_on_pallet_pocket_docking_geometry():
+    """Forks must enter the pallet pocket along its axis: stop point = pallet - 1.44 m * u, run-in line on the axis."""
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    lb = tuple(cfg["pallet_zones"]["load_b"]["center_xy"])
+    steps = planner._dock_steps(lb, 180.0, mode="PICK", event="PICK_DOCK_PALLET", meta={"grade": "B"})
+    pre, run_in, lift, extract = steps
+    assert run_in.line_origin_xy == pre.target_xy and run_in.dock_heading_deg == 180.0
+    assert run_in.target_xy == pytest.approx((lb[0] + FORK_CENTER_FROM_ORIGIN_M, lb[1]))
+    assert abs(pre.target_xy[1] - lb[1]) < 1e-9 and abs(run_in.target_xy[1] - lb[1]) < 1e-9, "run-in must lie on the pocket axis"
+    assert lift.stationary and lift.on_arrive_event == "PICK_DOCK_PALLET" and lift.fork_height_m > run_in.fork_height_m
+    assert extract.reverse and extract.line_origin_xy == run_in.target_xy
+    drop = planner._dock_steps(lb, 180.0, mode="DROP", event="REFILL_DOCK_EMPTY")
+    assert drop[2].stationary and drop[2].event_at_end and drop[2].fork_height_m < drop[1].fork_height_m
+
+
+def test_forklift_communication_mission_queue_exchange_refill_and_overpack():
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    r1 = planner.enqueue_mission_dict({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_B", "target_zone": "B", "target_slot": 0})
+    assert r1["ok"] is True and r1["status"] == "STARTED"
+    assert "EXCHANGE_LOAD_B_TO_BAY_B_SLOT_0" in planner.active_mission_name
+    r2 = planner.enqueue_mission_dict({"action": "DELIVER_SEALED_OVERPACK", "source_dock": "EXIT_DOCK", "target_zone": "Q1", "target_slot": 0})
+    assert r2["ok"] is True and r2["status"] == "QUEUED" and r2["queued"] == 1
+    ev_names = [s.on_arrive_event for s in planner.queue if s.on_arrive_event]
+    assert ev_names == ["PICK_DOCK_PALLET", "DROP_AT_BUFFER", "PICK_EMPTY_STACK", "REFILL_DOCK_EMPTY", "PICK_BUFFER_PALLET", "DROP_AT_STORAGE"]
+
+    events, _ = _kinematic_run(planner, t_max=1400.0)
+    names = [e["event"] for e in events]
+    assert names == ev_names + ["PICK_EXIT_OVERPACK", "DROP_AT_QUARANTINE"]
+    for e in events:
+        assert e.get("dock_aligned") is True, e
+        assert abs(e["dock_heading_err_deg"]) <= 3.0 and abs(e["dock_lateral_m"]) <= 0.05
+    assert planner.completed_missions[-2:] == ["EXCHANGE_LOAD_B_TO_BAY_B_SLOT_0", "DELIVER_OVERPACK_TO_Q1_SLOT_0"]
+    assert all(rec["aligned"] for rec in planner.dock_alignment_log)
+
+
+def test_misaligned_arrival_backs_out_and_retries():
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    lb = tuple(cfg["pallet_zones"]["load_b"]["center_xy"])
+    planner.queue = planner._dock_steps(lb, 180.0, mode="PICK", event="PICK_DOCK_PALLET")[1:]
+    stop = planner.queue[0].target_xy
+    # Arrive at the stop point but rotated 10 deg -> must NOT emit the pick event, must insert back-out + retry
+    planner.compute_command(0.05, stop, math.radians(170.0))
+    assert planner.queue[0].reverse and planner.queue[1].dock_heading_deg == 180.0
+    assert planner.pop_events() == [] and planner.dock_alignment_log[-1]["aligned"] is False
+
+
+def test_rear_wheel_kingpin_polarity():
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    planner.queue = [ForkliftWaypointStep((19.85, 16.25), fork_height_m=0.12)]
+    lin_f, steer_f, _ = planner.compute_command(0.1, (18.0, 15.0), 0.0)
+    assert lin_f > 0.0 and steer_f > 0.0
+    planner.queue[0].reverse = True
+    lin_r, steer_r, _ = planner.compute_command(0.1, (18.0, 15.0), math.pi)
+    assert lin_r < 0.0 and steer_r < 0.0
+
+
+def test_overpack_jobs_take_priority_without_interrupting_the_active_load():
+    planner = ForkliftAutonomousPlanner(load_facility_config())
+    planner.enqueue_mission_dict({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_A"})
+    active = list(planner.queue)
+    planner.enqueue_mission_dict({"action": "EXCHANGE_CLEAN_PALLET", "dock": "LOAD_B"})
+    planner.enqueue_mission_dict({"action": "DELIVER_SEALED_OVERPACK", "target_slot": 2})
+    planner.enqueue_mission_dict({"action": "DELIVER_SEALED_OVERPACK", "target_slot": 3})
+    assert planner.queue == active
+    assert [job.get("target_slot") for job in planner.pending_missions] == [2, 3, None]
+
+
+def test_overpack_backtracks_south_and_cannot_request_clean_door():
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    planner.plan_deliver_sealed_overpack_mission()
+    x, y = cfg["robots"]["forklift_b"]["home_xy"]
+    assert planner.queue[0].reverse and planner.queue[0].target_xy[1] < y
+    assert planner.compute_command(0.05, (x, y), math.pi / 2)[0] < 0
+
+    doors = AutoDoorController(cfg)
+    safety = ForkliftSafetySupervisor(cfg)
+    hold, flags = safety.update_door_and_zone_interlocks(
+        (21.5, 13.0), 0.0, 0.3, doors, allowed_gate="quarantine_auto_door"
+    )
+    assert hold and "WRONG_STORAGE_DOOR_APPROACH" in flags
+    assert not doors.doors["clean_auto_door"].target_open
+    hold, flags = safety.update_door_and_zone_interlocks(
+        (21.5, 3.0), 0.0, 0.3, doors, allowed_gate="quarantine_auto_door"
+    )
+    assert hold and "WAIT_QUARANTINE_DOOR_OPENING" in flags
+    assert doors.doors["quarantine_auto_door"].target_open
+
+
+def test_overpack_departure_from_north_facing_home_aligns_at_exit_dock():
+    planner = ForkliftAutonomousPlanner(load_facility_config())
+    planner.plan_deliver_sealed_overpack_mission()
+    events, _ = _kinematic_run(planner)
+    assert [event["event"] for event in events] == ["PICK_EXIT_OVERPACK", "DROP_AT_QUARANTINE"]
+    assert all(event["dock_aligned"] for event in events)
+    assert planner.dock_alignment_log[-1]["aligned"]
+
+
+def test_overpack_height_is_relative_to_physical_fork_top():
+    from forklift_b.forklift_safety import OVERPACK_POCKET_TOP_M
+
+    cfg = load_facility_config()
+    planner = ForkliftAutonomousPlanner(cfg)
+    planner.fork_top_at_zero_m = 0.239
+    steps = planner.plan_deliver_sealed_overpack_mission()
+    pickup = next(i for i, step in enumerate(steps) if step.on_arrive_event == "PICK_EXIT_OVERPACK")
+    drop = next(step for step in steps if step.on_arrive_event == "DROP_AT_QUARANTINE")
+    pocket_z = cfg["pallet_lanes"]["pallet_surface_z_m"] + OVERPACK_POCKET_TOP_M
+    assert steps[pickup - 1].fork_height_m + planner.fork_top_at_zero_m == pytest.approx(pocket_z - 0.035)
+    assert steps[pickup].fork_height_m + planner.fork_top_at_zero_m == pytest.approx(pocket_z + 0.065)
+    assert drop.fork_height_m + planner.fork_top_at_zero_m == pytest.approx(OVERPACK_POCKET_TOP_M)
+
+
+def test_overpack_docking_exhausted_retries_blocks_lift_and_event():
+    planner = ForkliftAutonomousPlanner(load_facility_config())
+    steps = planner.plan_deliver_sealed_overpack_mission()
+    pickup = next(i for i, step in enumerate(steps) if step.on_arrive_event == "PICK_EXIT_OVERPACK")
+    planner.queue = steps[pickup - 1:]
+    planner._dock_retries = 2
+    step = planner.queue[0]
+    for _ in range(40):
+        linear, _, lift = planner.compute_command(0.1, step.target_xy, math.radians(160))
+        assert linear == 0.0 and lift == step.fork_height_m
+    assert "DOCK_ALIGNMENT_FAILED" in planner.dock_fault
+    assert planner.pop_events() == []

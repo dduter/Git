@@ -45,12 +45,13 @@ GRIPPER_DIR = FANUC_DIR / "gripper"
 SIM_DIR = FANUC_DIR / "sim"
 DRUM_BAND_DIR = ISAACSIM_DIR / "scene" / "assets" / "drum_overpack_band"
 
-for _p in (MOTION_DIR, GRIPPER_DIR, SIM_DIR):
+for _p in (MOTION_DIR, GRIPPER_DIR, SIM_DIR, ISAACSIM_DIR / "scene"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 import kinematics as K  # noqa: E402
 import payload_check as PC  # noqa: E402
+from facility.overpack_lid_asset import add_vband_closure_hardware  # noqa: E402
 
 
 ARM_JOINT_NAMES: Tuple[str, ...] = ("J1", "J2", "J3", "J4", "J5", "J6")
@@ -310,6 +311,17 @@ class DualFanucSafetyPlanner:
         ox, oy = SAFE_2X2_SLOT_OFFSETS_XY[slot_index]
         return (round(center[0] + ox, 5), round(center[1] + oy, 5))
 
+    def ordered_pallet_slots_far_to_near(self, grade: str = "A") -> List[int]:
+        """Return 2x2 pallet slot indices [0..3] sorted strictly FARTHEST -> NEAREST from ARM #1 base `(14.60, 15.88)`."""
+        bx, by = float(self.arm1_base_xyz[0]), float(self.arm1_base_xyz[1])
+        g = grade.upper()
+        dists = []
+        for idx in range(4):
+            sx, sy = self.pallet_slot_world_xy(g, idx)
+            dists.append((math.hypot(sx - bx, sy - by), idx))
+        dists.sort(key=lambda item: (-item[0], item[1]))
+        return [idx for _, idx in dists]
+
     def _ik_local(self, base_xyz: Tuple[float, float, float], world_xyz: Tuple[float, float, float], j1_hint: float):
         loc = (
             float(world_xyz[0]) - base_xyz[0],
@@ -410,6 +422,7 @@ class DualFanucSafetyPlanner:
         # so the suspended 200L drum stays at Z_ee >= 2.38m (drum bottom >= 1.296m) above all drums & conveyor frames!
         swing_segs: List[ArmPhaseSegment] = []
         dj1 = float(q_place_start[0] - q_up_end[0])
+        transfer_start = q_up_end
         if abs(dj1) > 60.0:
             r_pick = math.hypot(loc_pick_xy[0], loc_pick_xy[1])
             r_place = math.hypot(loc_place_xy[0], loc_place_xy[1])
@@ -424,7 +437,26 @@ class DualFanucSafetyPlanner:
             )
             q_mid = _q_dict_to_arr(self._ik_local(base_xyz, mid_world, ang_mid_deg))
             swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_1", q_up_end, q_mid, safe_transfer_sec * 0.5, h_grip))
-            swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_2", q_mid, q_place_start, safe_transfer_sec * 0.5, h_grip))
+            transfer_start = q_mid
+
+        if task_type == "OVERPACK_ENCAPSULATE":
+            # IK may return J6 ~= +180 at set-down while the carrying wrist approaches from -110.
+            # Select one equivalent turn for the entire approach, descent and release, within wrist travel.
+            wrist_index = ARM_JOINT_NAMES.index("J6")
+            wrist = self.chain["joints"][wrist_index]
+            angles = [q["J6"] for q in place_desc]
+            first_turn = math.ceil((wrist["lower_deg"] - min(angles)) / 360.0)
+            last_turn = math.floor((wrist["upper_deg"] - max(angles)) / 360.0)
+            turn = min(
+                range(first_turn, last_turn + 1),
+                key=lambda n: abs(angles[0] + 360.0 * n - transfer_start[wrist_index]),
+            )
+            if turn:
+                place_desc = [{**q, "J6": q["J6"] + 360.0 * turn} for q in place_desc]
+                q_place_start = _q_dict_to_arr(place_desc[0])
+
+        if swing_segs:
+            swing_segs.append(_smoothstep_segment("SWING_TRANSFER_ARC_2", transfer_start, q_place_start, safe_transfer_sec * 0.5, h_grip))
         else:
             swing_segs.append(_smoothstep_segment("SWING_TRANSFER", q_up_end, q_place_start, safe_transfer_sec, h_grip))
 
@@ -549,6 +581,43 @@ class DualFanucSafetyPlanner:
             release_mode="release_in_overpack",  # CRITICAL: 14.0 mm stroke protects 3.9 mm inner-wall clearance!
             transfer_sec=transfer_sec,
             lid_seal_on_complete=bool(lid_seal_on_complete),
+            # Fold ARM #2 cleanly WEST (-160 deg) away from OverpackLoad so ARM #3 Kawasaki has 100% clear Hot Cell!
+            standby_q_deg=np.array([-160.0, -15.0, 15.0, 0.0, -30.0, 0.0], dtype=float),
+        )
+
+    def plan_arm2_lid_place(
+        self,
+        *,
+        stand_collar_top_z_m: float,
+        seated_collar_top_z_m: float,
+        lid_mass_kg: float = 6.0,
+        transfer_sec: float = 4.0,
+    ) -> ArmTrajectoryPlan:
+        """Plan `ARM #2` 320L lid placement: lid stand (J1=+90 deg) -> seat lid on the filled overpack (J1=0 deg).
+
+        The team lid carries a remote-handling grapple collar whose flange (`r = 0.3075 m`) mirrors the 200L drum
+        top chime, so the *same* 4-hook radial gripper grips it (hooks close to `r = 0.2975 m` under the flange) -
+        no tool change. Collar heights are passed as world Z; the generic drum transfer planner is reused by
+        expressing them as a virtual object of height `drum_h` whose top is the collar top.
+        """
+        if lid_mass_kg <= 0.0 or lid_mass_kg > 40.0:
+            raise ValueError(f"ARM #2 lid mass out of range: {lid_mass_kg}")
+        return self._build_transfer_plan(
+            arm_id="arm_2",
+            task_type="PLACE_LID",
+            base_xyz=self.arm2_base_xyz,
+            source_name="LidStand320L",
+            target_name="HotCell_Overpack320L_Lid",
+            pick_xy=self.lid_station_xy,
+            pick_surface_z_m=float(stand_collar_top_z_m) - self.drum_h,
+            pick_approach_z_world_m=HIGH_CLEARANCE_EE_Z_WORLD_M,
+            place_xy=self.overpack_load_xy,
+            place_floor_z_m=float(seated_collar_top_z_m) - self.drum_h,
+            place_approach_z_world_m=2.52,
+            drum_mass_kg=float(lid_mass_kg),
+            release_mode="open",
+            transfer_sec=transfer_sec,
+            standby_q_deg=np.array([-160.0, -15.0, 15.0, 0.0, -30.0, 0.0], dtype=float),
         )
 
 
@@ -565,6 +634,8 @@ class ArmTaskExecutor:
         self.paused_reason: str = ""
         self.aborted_reason: str = ""
         self.completed_count: int = 0
+        self.completed_by_task: Dict[str, int] = {}
+        self.last_completed_task_type: str = ""
         self.overpack_lid_sealed: bool = False
         self.test_lift_checked_for_plan: bool = False
 
@@ -654,6 +725,9 @@ class ArmTaskExecutor:
                 if self.active_plan.lid_seal_on_complete:
                     self.overpack_lid_sealed = True
                 self.completed_count += 1
+                tt = self.active_plan.task_type
+                self.completed_by_task[tt] = self.completed_by_task.get(tt, 0) + 1
+                self.last_completed_task_type = tt
                 self.active_plan = None
                 return (self.current_q_deg.copy(), self.current_hook_m, False)
             seg = self.active_plan.segments[self.seg_idx]
@@ -682,6 +756,7 @@ class ArmTaskExecutor:
             "paused_reason": self.paused_reason,
             "aborted_reason": self.aborted_reason,
             "completed_count": self.completed_count,
+            "completed_by_task": dict(self.completed_by_task),
             "overpack_lid_sealed": self.overpack_lid_sealed,
         }
 
@@ -863,6 +938,8 @@ def spawn_overpack_on_1x1_pallet_unit(
                 vsets.GetVariantSet("lid").SetVariantSelection(str(lid_variant))
         except Exception:
             pass
+        # The captive clamp arrives open with the empty overpack and travels with its body.
+        add_vband_closure_hardware(stage, op_prim_path)
         if prepare_kinematic_fn is not None:
             prepare_kinematic_fn(stage, op_prim_path)
 
@@ -879,6 +956,7 @@ class FacilityDualArmRig:
         facility_cfg: Dict,
         *,
         spawn_workcell_drums: bool = True,
+        spawn_initial_stand_drums: bool = True,
         enable_arm1: bool = True,
         enable_arm2: bool = True,
     ):
@@ -932,7 +1010,20 @@ class FacilityDualArmRig:
         self._supplying_overpack_xy: Optional[List[float]] = None
         self._overpack_unit_seq: int = 1
         self._arm2_prev_completed: int = 0
-        self.pending_arm3_lid_seals: int = 0
+        self._arm2_prev_encap: int = 0
+        self._arm2_prev_lid: int = 0
+        self.pending_arm3_lid_seals: int = 0          # = ARM #3 V-band fastening requests (lid already seated by ARM #2)
+        hc_cfg = self.cfg["enclosures"]["overpack_hot_cell"]
+        self.arm2_places_lid: bool = True
+        self.lid_stand_top_z: float = float(hc_cfg.get("lid_stand_top_z_m", 0.90))
+        self.lid_stand_capacity: int = int(hc_cfg.get("lid_stand_count", 6))
+        self.lid_stand_remaining: int = self.lid_stand_capacity
+        self.active_lid_stand_index: int = -1
+        self.lid_stand_restock_events: int = 0
+        self.lid_seated_on_active_overpack: bool = False
+        self.exiting_overpack_unit_path: Optional[str] = None
+        self.exit_dock_arrivals: List[Dict] = []
+        self._spawn_initial_stand_drums: bool = bool(spawn_initial_stand_drums)
 
         if spawn_workcell_drums:
             self._spawn_workcell_drums_and_overpack()
@@ -956,16 +1047,17 @@ class FacilityDualArmRig:
                     visible=False,
                 )
             )
-            spawn_team_band_drum(
-                self.stage,
-                "/World/Robots/WorkcellObjects/CleanPickup_Drum200L",
-                (self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z + 0.002),
-                mass_kg=240.0,
-                label="intermediate",
-                dented=False,
-                serial="2026000801",
-                yaw_deg=90.0,  # Faces +Y directly toward Cam2_CleanPickupVerifier (1.25m close-range barcode read!)
-            )
+            if self._spawn_initial_stand_drums:
+                spawn_team_band_drum(
+                    self.stage,
+                    "/World/Robots/WorkcellObjects/CleanPickup_Drum200L",
+                    (self.planner.clean_pickup_xy[0], self.planner.clean_pickup_xy[1], conv_z + 0.002),
+                    mass_kg=240.0,
+                    label="intermediate",
+                    dented=False,
+                    serial="2026000801",
+                    yaw_deg=90.0,  # Faces +Y directly toward Cam2_CleanPickupVerifier (1.25m close-range barcode read!)
+                )
 
         if self.enable_arm2:
             for sname, sxy in (
@@ -982,16 +1074,17 @@ class FacilityDualArmRig:
                         visible=False,
                     )
                 )
-            spawn_team_band_drum(
-                self.stage,
-                "/World/Robots/WorkcellObjects/HotCellBypass_DamagedDrum200L",
-                (self.planner.bypass_handoff_xy[0], self.planner.bypass_handoff_xy[1], conv_z + 0.002),
-                mass_kg=260.0,
-                label="intermediate",
-                dented=True,
-                dent_seed=11,
-                serial="2026000802",
-            )
+            if self._spawn_initial_stand_drums:
+                spawn_team_band_drum(
+                    self.stage,
+                    "/World/Robots/WorkcellObjects/HotCellBypass_DamagedDrum200L",
+                    (self.planner.bypass_handoff_xy[0], self.planner.bypass_handoff_xy[1], conv_z + 0.002),
+                    mass_kg=260.0,
+                    label="intermediate",
+                    dented=True,
+                    dent_seed=11,
+                    serial="2026000802",
+                )
             op_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"])
             ox, oy = self.planner.overpack_load_xy
             self._active_overpack_t_op, self.hotcell_overpack_prim_path = spawn_overpack_on_1x1_pallet_unit(
@@ -1132,9 +1225,32 @@ class FacilityDualArmRig:
         return (self.exec_arm1.get_status_dict(), self.exec_arm2.get_status_dict())
 
     def notify_arm3_lid_sealed_and_clear(self, door_ctrl=None) -> None:
-        """Called once `ARM #3` (`Kawasaki RS080N`) finishes seating & sealing the 320L lid and returns NE clear."""
+        """Called once `ARM #3` (`Kawasaki RS080N`) verified & locked the V-band lever and returned NE clear."""
         self.exec_arm2.overpack_lid_sealed = True
+        self.lid_seated_on_active_overpack = False
         self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
+
+    def seated_lid_collar_top_z(self) -> float:
+        op_z = float(self.cfg["pallet_lanes"]["pallet_surface_z_m"])
+        # roller deck + 1x1 pallet (0.15 m) + overpack body (0.948 m) + 1 mm seat gap + lid 7 mm + collar 28 mm
+        return op_z + 0.15 + 0.948 + 0.001 + 0.035
+
+    def lid_stand_collar_top_z(self, remaining: Optional[int] = None) -> float:
+        n = max(1, int(self.lid_stand_remaining if remaining is None else remaining))
+        return self.lid_stand_top_z + (n - 1) * 0.045 + 0.010 + 0.035
+
+    def _start_arm2_lid_place(self) -> bool:
+        if self.lid_stand_remaining <= 0:
+            self.lid_stand_remaining = self.lid_stand_capacity
+            self.lid_stand_restock_events += 1
+        plan = self.planner.plan_arm2_lid_place(
+            stand_collar_top_z_m=self.lid_stand_collar_top_z(),
+            seated_collar_top_z_m=self.seated_lid_collar_top_z(),
+        )
+        self.active_lid_stand_index = self.lid_stand_remaining - 1
+        self.lid_stand_remaining -= 1
+        self.exec_arm2.start_plan(plan)
+        return True
 
     def _trigger_overpack_outfeed_and_resupply(self, door_ctrl=None) -> None:
         pl = self.cfg["pallet_lanes"]
@@ -1155,9 +1271,11 @@ class FacilityDualArmRig:
             door_ctrl.request_open("hotcell_exit_airlock", "arm_3", lid_sealed=True)
         self._exiting_overpack_t_op = self._active_overpack_t_op
         self._exiting_overpack_xy = [float(load_xy[0]), float(load_xy[1])]
+        self.exiting_overpack_unit_path = self.hotcell_overpack_unit_path
 
         self._overpack_unit_seq += 1
         next_unit_path = f"/World/Robots/WorkcellObjects/HotCell_OverpackUnit_{self._overpack_unit_seq:03d}"
+        self.hotcell_overpack_unit_path = next_unit_path
         self._active_overpack_t_op, self.hotcell_overpack_prim_path = spawn_overpack_on_1x1_pallet_unit(
             self.stage,
             next_unit_path,
@@ -1181,13 +1299,26 @@ class FacilityDualArmRig:
         exit_xy = tuple(map(float, pl["south_overpack_lane"]["exit_dock_xy"]))
         spd = 1.15
 
-        if self.enable_arm2 and self.exec_arm2.completed_count > self._arm2_prev_completed:
-            self._arm2_prev_completed = self.exec_arm2.completed_count
-            if delegate_lid_to_arm3:
-                # Hand off lid pickup + seating + fastening to ARM #3 (Kawasaki RS080N)!
-                self.pending_arm3_lid_seals += 1
-            else:
-                self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
+        if self.enable_arm2:
+            enc_done = int(self.exec_arm2.completed_by_task.get("OVERPACK_ENCAPSULATE", 0))
+            if enc_done > self._arm2_prev_encap:
+                self._arm2_prev_encap = enc_done
+                if self.arm2_places_lid and not self.exec_arm2.is_busy:
+                    # ARM #2 keeps the hot-cell token: 200L drum in -> immediately places the 320L lid from the stand
+                    self._start_arm2_lid_place()
+                elif delegate_lid_to_arm3:
+                    self.pending_arm3_lid_seals += 1
+                else:
+                    self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
+            lid_done = int(self.exec_arm2.completed_by_task.get("PLACE_LID", 0))
+            if lid_done > self._arm2_prev_lid:
+                self._arm2_prev_lid = lid_done
+                self.lid_seated_on_active_overpack = True
+                if delegate_lid_to_arm3:
+                    # Lid seated by ARM #2 -> request ARM #3 wrist-vision verify + V-band lever lock
+                    self.pending_arm3_lid_seals += 1
+                else:
+                    self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
 
         if self._exiting_overpack_t_op is not None and self._exiting_overpack_xy is not None:
             dx = float(exit_xy[0]) - self._exiting_overpack_xy[0]
@@ -1197,8 +1328,17 @@ class FacilityDualArmRig:
             if dist <= step_d + 1e-5:
                 self._exiting_overpack_xy = [float(exit_xy[0]), float(exit_xy[1])]
                 self._exiting_overpack_t_op.Set(Gf.Vec3d(exit_xy[0], exit_xy[1], op_z))
+                self.exit_dock_arrivals.append(
+                    {
+                        "unit_path": self.exiting_overpack_unit_path,
+                        "t_op": self._exiting_overpack_t_op,
+                        "xy": (float(exit_xy[0]), float(exit_xy[1])),
+                        "z": op_z,
+                    }
+                )
                 self._exiting_overpack_t_op = None
                 self._exiting_overpack_xy = None
+                self.exiting_overpack_unit_path = None
                 if door_ctrl is not None:
                     door_ctrl.request_close("hotcell_exit_airlock", "arm_2")
             else:

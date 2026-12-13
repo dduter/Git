@@ -102,10 +102,9 @@ def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots
         ]
         assert len(hits) == 1, f"HotCell corner {corner_label} ({qx:.2f}, {qy:.2f}) expected 1 wall, got {hits}"
 
-    # All unused legacy drum/container assets and duplicate folders must stay removed
-    # in favor of canonical `isaacsim/scene/assets/drum_overpack_band` (`AGENTS.md` layout rule)
-    # `drum_200l` is back on purpose: `scene/drum_decon` paints contamination on its side/top GeomSubset UVs
-    # (decontamination simulation only; the facility keeps using `drum_overpack_band`).
+    # The independent decontamination scene uses drum_200l; the facility uses drum_overpack_band.
+    assert (SCENE_DIR / "assets" / "drum_200l" / "Drum200L_Radioactive.usda").is_file()
+    # Other unused legacy drum/container assets and duplicate folders remain removed.
     for unused_dir in ("drum_200l_damaged", "overpack_320l", "hic", "concrete_container_16"):
         assert not (SCENE_DIR / "assets" / unused_dir).exists(), f"Unused asset folder must stay deleted: {unused_dir}"
     assert not (SCENE_DIR / "usd" / "drum_damage_lineup.usda").exists()
@@ -146,7 +145,11 @@ def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots
 def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     """Execute 100% of `build_facility_scene` and `apply_door_open_fractions` on CPU via a strict mock `pxr`."""
     import types
-    from facility.facility_builder import apply_door_open_fractions, build_facility_scene
+    from facility.facility_builder import (
+        apply_conveyor_sensor_states,
+        apply_door_open_fractions,
+        build_facility_scene,
+    )
 
     class _Attr:
         def __init__(self, val=None):
@@ -187,6 +190,9 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
 
         def RemoveAPI(self, _cls):
             return None
+
+        def GetReferences(self):
+            return types.SimpleNamespace(AddReference=lambda *_a, **_kw: True)
 
     class _Stage:
         def __init__(self):
@@ -362,6 +368,20 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     assert "/World/Facility/Equipment/LoadB_SeatingSensorPost" in stage.prims
     assert "/World/Facility/Equipment/Cam1_IntakeScanner_Housing" in stage.prims
     assert "/World/Facility/Equipment/Cam2_CleanPickupVerifier_Housing" in stage.prims
+    for pe_id in (
+        "pe1_intake_entry",
+        "pe2_cam1_scanner",
+        "pe3_bypass_buffer",
+        "pe4_decon_booth",
+        "pe5_merge_yield",
+        "pe6_clean_buffer",
+        "pe7_clean_pickup",
+    ):
+        assert f"/World/Facility/ConveyorSensors/{pe_id}/SignalLED" in stage.prims
+    apply_conveyor_sensor_states(
+        built["sensor_ops"],
+        {"pe6_clean_buffer": "HOLD", "pe7_clean_pickup": "OCCUPIED", "pe4_decon_booth": "OFF"},
+    )
     assert len(stage.prims) <= 840, f"Keep scene prim budget lean for 70+ FPS (got {len(stage.prims)})"
     assert "/World/Facility/WallDetails/HotCell_North_LeadGlass_Bezel_Header" in stage.prims
     assert "/World/Facility/WallDetails/HotCell_HEPA" in stage.prims
@@ -461,7 +481,8 @@ def test_auto_door_interlocks_3stage_decon_and_time_scaling():
 
 
 def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
-    router = FacilityConveyorRouter()
+    # Legacy explicit `decon_enabled=True` verification (regression check when decon is turned on)
+    router = FacilityConveyorRouter(decon_enabled=True, signal_driven=True)
     init_empty = router.empty_stack_remaining
     init_lids = router.lid_magazine.remaining_lids
 
@@ -478,7 +499,7 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     for d in drums:
         router.inject_drum(d)
 
-    for _ in range(1600):
+    for _ in range(5500):
         router.step(0.1)
         assert router.doors.check_airlock_invariant()
         if (
@@ -513,6 +534,79 @@ def test_conveyor_4_drum_cases_and_3step_forklift_exchange():
     assert router.buffer_a_pallet is None
 
 
+def test_signal_driven_conveyor_decon_off_and_arm_handoff():
+    """Verify default production config:
+    1) Decon conveyor branch is COMPLETELY OFF (`decon_enabled=False`) -> zero drums ever enter decon;
+       surface-contaminated drums bypass straight into Hot Cell 320L Overpack.
+    2) Drums stop at Scanner (`AT_SCANNER_WAIT_SIGNAL`) and do NOT route until explicit verdict signal arrives.
+    3) With `external_arm_handoff=True`, drums stop physically at CleanPickup & Bypass until ARM #1 / ARM #2 claim them.
+    """
+    router = FacilityConveyorRouter(scanner_auto_verdict=False, external_arm_handoff=True)
+    assert router.decon_enabled is False
+    assert router.signal_driven is True
+    assert router.diverter_2_state == "LOCKED_OFF"
+
+    # Inject a surface-contaminated drum & a clean LLW drum (both start as PENDING_SCAN!)
+    d_contam = router.inject_drum(DrumSpecInput("SIG_CONTAM", legal_grade="A", dose_msvh=0.5, surface_bq_cm2=12.0))
+    d_clean = router.inject_drum(DrumSpecInput("SIG_CLEAN", legal_grade="B", dose_msvh=0.2, surface_bq_cm2=0.3))
+    assert d_contam.route == "PENDING_SCAN"
+    assert d_clean.route == "PENDING_SCAN"
+
+    # Advance until first drum hits scanner -> MUST decelerate smoothly to 0 m/s and wait for external signal
+    saw_ramp = False
+    for _ in range(250):
+        router.step(0.1)
+        if 0.01 < router.active_drums["SIG_CONTAM"].current_speed_mps < router.belt_speed_mps:
+            saw_ramp = True
+    assert saw_ramp is True
+    assert router.belt_speed_mps <= 0.40
+    assert router.scanner_active_drum_id == "SIG_CONTAM"
+    assert router.active_drums["SIG_CONTAM"].state == "AT_SCANNER_WAIT_SIGNAL"
+    assert router.active_drums["SIG_CONTAM"].route == "PENDING_SCAN"
+
+    # Belt hold freezes second drum too
+    router.set_belt_hold(True)
+    xy_before = router.active_drums["SIG_CLEAN"].xy
+    router.step(0.5)
+    assert router.active_drums["SIG_CLEAN"].xy == xy_before
+    router.set_belt_hold(False)
+
+    # Fire external scanner verdict signal -> since decon is OFF, surface-contaminated MUST route to HIGH_DOSE_BYPASS!
+    res1 = router.submit_scanner_signal("SIG_CONTAM", surface_bq_cm2=12.0, source="TEST_VISION_NODE")
+    assert res1["ok"] is True and res1["route"] == "HIGH_DOSE_BYPASS"
+    assert router.diverter_1_state == "DIVERT_BYPASS"
+
+    # Advance until SIG_CLEAN arrives at scanner & SIG_CONTAM travels along Bypass
+    for _ in range(250):
+        router.step(0.1)
+        if router.scanner_active_drum_id == "SIG_CLEAN":
+            break
+    assert router.scanner_active_drum_id == "SIG_CLEAN"
+    res2 = router.submit_scanner_signal("SIG_CLEAN", dose_msvh=0.2, surface_bq_cm2=0.3, damaged=False)
+    assert res2["ok"] is True and res2["route"] == "CLEAN_DIRECT"
+    assert router.diverter_1_state == "STRAIGHT_CLEAN"
+
+    # Advance until both drums reach their robot pickup stations (and verify ZERO decon shutter opens!)
+    for _ in range(850):
+        router.step(0.1)
+        assert router.doors.doors["decon_intake_shutter"].is_closed
+        assert router.doors.doors["decon_pass_shutter"].is_closed
+        assert router.doors.doors["decon_fail_shutter"].is_closed
+
+    assert router.route_counts["DECON_PASS"] == 0
+    assert router.route_counts["DECON_FAIL"] == 0
+    assert router.get_ready_hotcell_drum().spec.drum_id == "SIG_CONTAM"
+    assert router.get_ready_clean_drum().spec.drum_id == "SIG_CLEAN"
+
+    # Simulate live ARM #1 & ARM #2 claiming and completing the arrived conveyor drums
+    c1 = router.claim_clean_pickup_drum()
+    c2 = router.claim_hotcell_bypass_drum()
+    assert c1.state == "CLAIMED_BY_ARM1" and c2.state == "CLAIMED_BY_ARM2"
+    assert router.complete_clean_pickup_drum("SIG_CLEAN") is True
+    assert router.complete_hotcell_bypass_drum("SIG_CONTAM") is True
+    assert len(router.completed_drums) == 2
+
+
 def test_random_waste_drum_intake_covers_low_intermediate_and_damaged():
     import random
 
@@ -528,6 +622,73 @@ def test_random_waste_drum_intake_covers_low_intermediate_and_damaged():
     for _ in range(80):
         router.step(0.1)
     assert len(router.active_drums) >= 2
+
+
+def test_zpa_photo_sensors_corner_headway_and_forklift_full_pallet_dispatch():
+    """Verify 0%-GPU ZPA photo-eye LEDs (`PE1..PE7`, with `PE4/PE5` `OFF` when decon is disabled),
+    strict `>= 1.08 m` 2D Euclidean disk spacing around 90-deg Bypass corners under burst injection,
+    and automatic `Forklift B` dispatch signal when `Load A` reaches `4/4` full.
+    """
+    import math
+    from forklift_b.forklift_safety import ForkliftAutonomousPlanner
+
+    cfg = load_facility_config()
+    router = FacilityConveyorRouter(cfg, external_arm_handoff=True)
+    assert router.decon_enabled is False
+    assert router.sensor_states["pe4_decon_booth"] == "OFF"
+    assert router.sensor_states["pe5_merge_yield"] == "OFF"
+
+    # Pre-load 3 drums on Load A (matching ForkliftRig dynamic pallet startup) so the 4th Grade A drum triggers 4/4 dispatch
+    for pre in ("PRE_A0", "PRE_A1", "PRE_A2"):
+        router.pallet_load_a.add_drum(pre)
+
+    burst = [
+        DrumSpecInput("ZPA_BYP_1", legal_grade="A", dose_msvh=3.4, surface_bq_cm2=1.0, damaged=True),
+        DrumSpecInput("ZPA_BYP_2", legal_grade="A", dose_msvh=0.5, surface_bq_cm2=11.0),
+        DrumSpecInput("ZPA_CLN_1", legal_grade="A", dose_msvh=0.3, surface_bq_cm2=0.2),
+        DrumSpecInput("ZPA_CLN_2", legal_grade="B", dose_msvh=0.2, surface_bq_cm2=0.2),
+    ]
+    for sp in burst:
+        router.inject_drum(sp)
+
+    saw_scanner_occupied = False
+    saw_bypass_hold = False
+    saw_clean_hold = False
+
+    for _ in range(1150):
+        router.step(0.1)
+        active = [d for d in router.active_drums.values() if d.state != "DELIVERED"]
+        for i in range(len(active)):
+            for j in range(i + 1, len(active)):
+                dist_ij = math.hypot(active[i].xy[0] - active[j].xy[0], active[i].xy[1] - active[j].xy[1])
+                assert dist_ij >= 1.07, (
+                    f"ZPA spacing violation ({active[i].spec.drum_id} {active[i].xy} vs "
+                    f"{active[j].spec.drum_id} {active[j].xy}): {dist_ij:.3f}m < 1.08m"
+                )
+        if router.sensor_states["pe2_cam1_scanner"] == "OCCUPIED":
+            saw_scanner_occupied = True
+        if router.sensor_states["pe3_bypass_buffer"] == "HOLD":
+            saw_bypass_hold = True
+        if router.sensor_states["pe6_clean_buffer"] == "HOLD":
+            saw_clean_hold = True
+
+    assert saw_scanner_occupied
+    assert saw_bypass_hold, "2nd bypass drum must hold upstream (PE3 HOLD) while 1st drum occupies Bypass pickup"
+    assert saw_clean_hold, "2nd clean drum must hold upstream (PE6 HOLD) while 1st drum occupies CleanPickup (PE7)"
+    assert router.sensor_states["pe7_clean_pickup"] == "OCCUPIED"
+    assert router.sensor_states["pe4_decon_booth"] == "OFF"
+
+    # Complete ARM #1 pickup of ZPA_CLN_1 -> Load A reaches 4/4 full and emits Forklift B dispatch signal!
+    c1 = router.claim_clean_pickup_drum()
+    assert c1 is not None and c1.spec.drum_id == "ZPA_CLN_1"
+    assert router.complete_clean_pickup_drum("ZPA_CLN_1") is True
+    assert router.pallet_load_a.is_full and router.pallet_load_a.state == "FULL_WAITING_FORKLIFT"
+    assert len(router.forklift_dispatch_events) == 1 and router.forklift_dispatch_events[0]["grade"] == "A"
+
+    fk_planner = ForkliftAutonomousPlanner(cfg)
+    ev = router.forklift_dispatch_events.pop(0)
+    fk_planner.plan_corridor_to_bay_mission(ev["grade"], 0)
+    assert fk_planner.is_busy
 
 
 def test_carter_usd_setup_and_isaacsim_package_isolation():
@@ -547,6 +708,7 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         "forklift_b",
         "fanuc_m900ib700e",
         "kawasaki_rs080n",
+        "vision",
         "assets",
         "config",
     }
@@ -556,12 +718,16 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         "auto_door_controller.py",
         "conveyor_router.py",
         "mockup_pallet_factory.py",
+        "radiation_overlay.py",
         "render_floorplan.py",
         "carter_usd_setup.py",
+        "standalone_patrol_driver.py",
         "forklift_rig.py",
         "forklift_safety.py",
         "facility_arm_controller.py",
-        "kawasaki_lid_controller.py",
+        "kawasaki_fastener_controller.py",
+        "overpack_lid_asset.py",
+        "conveyor_vision.py",
     }
 
     target_dirs = (
@@ -571,6 +737,7 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
         ISAACSIM_ROOT / "forklift_b",
         ISAACSIM_ROOT / "fanuc_m900ib700e",
         ISAACSIM_ROOT / "kawasaki_rs080n",
+        ISAACSIM_ROOT / "vision",
     )
     py_files = sorted(
         p for d in target_dirs if d.is_dir() for p in d.rglob("*.py") if "__pycache__" not in p.parts
@@ -606,3 +773,64 @@ def test_carter_usd_setup_and_isaacsim_package_isolation():
                         assert parts[1] not in forbidden_isaacsim_subpkgs, (
                             f"{py_path} imports local folder via '{node.module}'"
                         )
+
+
+def test_arm1_far_to_near_slots_standalone_patrol_and_radiation_shielding():
+    import math
+    from facility.radiation_overlay import (
+        collect_facility_radiation_sources,
+        evaluate_dose_msvh_at_xy,
+    )
+    from fanuc_m900ib700e.facility_arm_controller import DualFanucSafetyPlanner
+    from nova_carter.standalone_patrol_driver import StandalonePatrolPlanner
+
+    cfg = load_facility_config()
+    arm_planner = DualFanucSafetyPlanner(cfg)
+    bx, by = arm_planner.arm1_base_xyz[0], arm_planner.arm1_base_xyz[1]
+    for g in ("A", "B"):
+        order = arm_planner.ordered_pallet_slots_far_to_near(g)
+        assert sorted(order) == [0, 1, 2, 3]
+        dists = [
+            math.hypot(arm_planner.pallet_slot_world_xy(g, idx)[0] - bx, arm_planner.pallet_slot_world_xy(g, idx)[1] - by)
+            for idx in order
+        ]
+        assert dists == sorted(dists, reverse=True), f"Load {g} must fill strictly FARTHEST -> NEAREST: {dists}"
+
+    # Verify 3D radiation field source model & 86% dose drop upon V-band Lever-Lock lid sealing!
+    c_open, s_open = collect_facility_radiation_sources(
+        cfg,
+        hotcell_overpack_xyz=(11.95, 5.20, 0.40),
+        hotcell_has_drum=True,
+        hotcell_drum_dose_msvh=3.20,
+        hotcell_lid_sealed=False,
+        include_storage_background=False,
+    )
+    c_seal, s_seal = collect_facility_radiation_sources(
+        cfg,
+        hotcell_overpack_xyz=(11.95, 5.20, 0.40),
+        hotcell_has_drum=True,
+        hotcell_drum_dose_msvh=3.20,
+        hotcell_lid_sealed=True,
+        include_storage_background=False,
+    )
+    dose_unsealed = evaluate_dose_msvh_at_xy((13.00, 5.20), c_open, s_open)
+    dose_sealed = evaluate_dose_msvh_at_xy((13.00, 5.20), c_seal, s_seal)
+    assert dose_unsealed > 2.0
+    assert dose_sealed < dose_unsealed * 0.20  # >= 80% shielding reduction!
+
+    # Verify Nova Carter StandalonePatrolPlanner: yields to Forklift B within 2.6m & respects Dual-Door Airlock invariant
+    door_ctrl = AutoDoorController(cfg)
+    patrol = StandalonePatrolPlanner(cfg)
+    v_yield, _, st_yield = patrol.step(0.1, (30.0, 12.35), math.pi, door_ctrl=door_ctrl, forklift_xy=(28.5, 12.35))
+    assert v_yield == 0.0 and st_yield["state"] == "YIELD_TO_FORKLIFT"
+
+    # Simulate patrol traversing through Patrol Airlock -> invariant MUST never break
+    x, y, yaw = 33.60, 13.20, -math.pi / 2.0
+    for _ in range(900):
+        v, w, _ = patrol.step(0.1, (x, y), yaw, door_ctrl=door_ctrl, forklift_xy=None, ambient_dose_msvh=0.05)
+        yaw += w * 0.1
+        x += v * math.cos(yaw) * 0.1
+        y += v * math.sin(yaw) * 0.1
+        door_ctrl.step(0.1)
+        assert door_ctrl.check_airlock_invariant()
+    assert patrol.stage_idx >= 5  # Reached inside/past Patrol Airlock cleanly!

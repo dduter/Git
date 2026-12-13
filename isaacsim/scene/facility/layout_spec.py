@@ -346,7 +346,12 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     c3 = cfg["cells"]["kawasaki_3_lid_sealer"]
     a3x, a3y = float(c3["base_xyz"][0]), float(c3["base_xyz"][1])
     reach3 = float(c3["reach_m"])
-    d_arm3_lid = math.hypot(hc["lid_magazine_xy"][0] - a3x, hc["lid_magazine_xy"][1] - a3y)
+    # ARM #2 places the 320L lid from the lid stand; ARM #3 only fastens the V-band lever at +120 deg on the lid rim
+    d_arm2_lid = math.hypot(hc["lid_magazine_xy"][0] - a2x, hc["lid_magazine_xy"][1] - a2y)
+    d_arm3_lid_stand = math.hypot(hc["lid_magazine_xy"][0] - a3x, hc["lid_magazine_xy"][1] - a3y)
+    _lev_a = math.radians(120.0)
+    _lev_xy = (hc["overpack_load_xy"][0] + 0.3625 * math.cos(_lev_a), hc["overpack_load_xy"][1] + 0.3625 * math.sin(_lev_a))
+    d_arm3_vband = math.hypot(_lev_xy[0] - a3x, _lev_xy[1] - a3y)
     d_arm3_op = math.hypot(hc["overpack_load_xy"][0] - a3x, hc["overpack_load_xy"][1] - a3y)
     d_arm2_arm3 = math.hypot(a3x - a2x, a3y - a2y)
 
@@ -365,7 +370,9 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     assert t_outer >= 0.60 and t_central >= 0.80 and t_divider >= 0.80 and hc_t >= 0.50, "Shielding thickness below realistic spec"
     assert max(d_pickup, d_load_a_max_drum, d_load_b_max_drum) < reach1, "ARM #1 reach exceeded"
     assert max(d_op, d_fail, d_bypass) < reach2, "ARM #2 reach exceeded"
-    assert max(d_arm3_lid, d_arm3_op) < reach3, "ARM #3 (Kawasaki RS080N) reach exceeded"
+    assert max(d_op, d_arm2_lid) < reach2, "ARM #2 cannot reach the 320L lid stand"
+    assert max(d_arm3_vband, d_arm3_op) < reach3, "ARM #3 (Kawasaki RS080N) reach exceeded"
+    assert d_arm3_lid_stand > reach3 + 0.40, "Lid stand intrudes into ARM #3 swing envelope"
     assert d_arm2_arm3 >= 2.80, f"ARM #2 and ARM #3 bases too close inside Hot Cell: {d_arm2_arm3:.2f}m"
     assert 0.50 <= buf_edge_gap_a <= 1.00 and 0.50 <= buf_edge_gap_b <= 1.00, "Buffer gap out of minimal-reverse spec"
     assert d_buf_a_nearest > reach1 and d_buf_b_nearest > reach1, "Buffer intrudes into ARM #1 swing radius"
@@ -393,7 +400,8 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
         "arm2_overpack_m": round(d_op, 3),
         "arm2_fail_handoff_m": round(d_fail, 3),
         "arm2_bypass_handoff_m": round(d_bypass, 3),
-        "arm3_lid_m": round(d_arm3_lid, 3),
+        "arm2_lid_m": round(d_arm2_lid, 3),
+        "arm3_vband_m": round(d_arm3_vband, 3),
         "arm3_overpack_m": round(d_arm3_op, 3),
         "arm2_arm3_sep_m": round(d_arm2_arm3, 3),
         "forklift_corridor_m": round(corridor_w, 3),

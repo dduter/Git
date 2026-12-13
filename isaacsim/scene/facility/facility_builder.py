@@ -34,10 +34,10 @@ from facility.layout_spec import (  # noqa: E402
     validate_facility_layout,
 )
 from facility.mockup_pallet_factory import (  # noqa: E402
-    spawn_lid_magazine,
     spawn_mockup_2x2_pallet,
     spawn_overpack_320l_on_pallet,
 )
+from facility.overpack_lid_asset import spawn_lid_stand  # noqa: E402
 
 
 DECON_BEACON_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = {
@@ -46,6 +46,13 @@ DECON_BEACON_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, fl
     "AIR_DRY": ((0.96, 0.68, 0.10), (0.50, 0.32, 0.03)),
     "RPM_VERIFY": ((0.12, 0.86, 0.38), (0.05, 0.45, 0.16)),
     "PASS": ((0.12, 0.86, 0.38), (0.05, 0.45, 0.16)),
+}
+
+CONVEYOR_SENSOR_COLORS: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = {
+    "CLEAR": ((0.14, 0.80, 0.34), (0.04, 0.36, 0.12)),
+    "HOLD": ((0.95, 0.64, 0.10), (0.46, 0.28, 0.03)),
+    "OCCUPIED": ((0.90, 0.20, 0.18), (0.45, 0.06, 0.05)),
+    "OFF": ((0.24, 0.26, 0.30), (0.01, 0.01, 0.02)),
 }
 
 
@@ -764,7 +771,7 @@ def build_facility_scene(
     include_decor: bool = True,
 ) -> Dict[str, object]:
     """Build the 70+ FPS matte industrial 36.0m x 20.0m Nuclear Waste Facility USD scene on `stage`."""
-    from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
+    from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
     if cfg is None:
         cfg = load_facility_config()
@@ -864,7 +871,15 @@ def build_facility_scene(
     _add_floor_marking_square(stage, root_path, "LoadB_5oclock", tuple(pz["load_b"]["center_xy"]), psize, mats["stencil_load"], mats["scanner_yellow"])
     _add_floor_marking_square(stage, root_path, "BufferA_South", tuple(pz["buffer_a"]["center_xy"]), psize, mats["stencil_buffer"], mats["scanner_yellow"])
     _add_floor_marking_square(stage, root_path, "BufferB_South", tuple(pz["buffer_b"]["center_xy"]), psize, mats["stencil_buffer"], mats["scanner_yellow"])
-    _add_floor_marking_square(stage, root_path, "EmptyPalletStack", tuple(pz["empty_pallet_stack"]["center_xy"]), psize, mats["stencil_empty"], mats["scanner_yellow"])
+    _add_floor_marking_square(
+        stage,
+        root_path,
+        "EmptyPalletStack",
+        tuple(pz["empty_pallet_stack"].get("dispense_xy", pz["empty_pallet_stack"]["center_xy"])),
+        psize,
+        mats["stencil_empty"],
+        mats["scanner_yellow"],
+    )
 
     cl_lane = cfg["lanes"]["clean_lane"]
     ql_lane = cfg["lanes"]["quarantine_lane"]
@@ -1339,29 +1354,51 @@ def build_facility_scene(
     _conv_seg("Bypass_East", by_x0 + bw / 2.0, by_y1, hc_west_outer, by_y1, mats["safety_red"], enclosed=True)
     _conv_seg("Bypass_HotCellInfeed", hc_west_outer, by_y1, by_x2 + 0.15, by_y1, mats["safety_red"], enclosed=False)
 
-    # [Branch 2] Decon Conveyor Loop (exterior feed/return links only when Decon is in Black-Box mode)
+    # [Branch 2] Decon Conveyor Loop (powered OFF & locked out when `conveyors.decon_enabled: false`)
     db_north_y = float(db_rect[3])
     db_east_x = float(db_rect[2])
+    decon_conv_enabled = bool(cfg.get("conveyors", {}).get("decon_enabled", False))
+    mat_di = mats["safety_blue"] if decon_conv_enabled else mats["steel_carbon"]
+    mat_dp = mats["safety_green"] if decon_conv_enabled else mats["steel_carbon"]
+    mat_df = mats["safety_red"] if decon_conv_enabled else mats["steel_carbon"]
     if is_decon_blackbox:
-        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, db_north_y, mats["safety_blue"])
-        _conv_seg("Decon_PassReturn", dp_x, db_north_y, dp_x, mainline_south_edge, mats["safety_green"])
-        _conv_seg("Decon_FailDirect", db_east_x, df_y, df_end_x + 0.15, df_y, mats["safety_red"])
+        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, db_north_y, mat_di)
+        _conv_seg("Decon_PassReturn", dp_x, db_north_y, dp_x, mainline_south_edge, mat_dp)
+        _conv_seg("Decon_FailDirect", db_east_x, df_y, df_end_x + 0.15, df_y, mat_df)
     else:
         r_tt = 0.56
-        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, tt_y + r_tt, mats["safety_blue"])
+        _conv_seg("Decon_Intake", di_x, mainline_south_edge, di_x, tt_y + r_tt, mat_di)
         _build_powered_roller_turntable("Decon_RollerTurntable", tt_x, tt_y)
-        _conv_seg("Decon_TurntableToDiverter", tt_x + r_tt, df_y, dp_x - bw / 2.0, df_y, mats["safety_blue"])
+        _conv_seg("Decon_TurntableToDiverter", tt_x + r_tt, df_y, dp_x - bw / 2.0, df_y, mat_di)
         _conv_corner_90(
             "Decon_PopupDiverter",
             dp_x,
             df_y,
             open_dirs=("W", "N", "E"),
-            accent_mat=mats["safety_amber"],
+            accent_mat=mats["safety_amber"] if decon_conv_enabled else mats["steel_carbon"],
             enclosed=False,
             popup_transfer=True,
         )
-        _conv_seg("Decon_PassReturn", dp_x, df_y + bw / 2.0, dp_x, mainline_south_edge, mats["safety_green"])
-        _conv_seg("Decon_FailDirect", dp_x + bw / 2.0, df_y, df_end_x + 0.15, df_y, mats["safety_red"])
+        _conv_seg("Decon_PassReturn", dp_x, df_y + bw / 2.0, dp_x, mainline_south_edge, mat_dp)
+        _conv_seg("Decon_FailDirect", dp_x + bw / 2.0, df_y, df_end_x + 0.15, df_y, mat_df)
+    if not decon_conv_enabled:
+        # Physical lockout safety bar across disabled Decon Intake & PassReturn junctions (visual-only)
+        _add_box(
+            stage,
+            f"{root_path}/Conveyors/Decon_LockoutBar_Intake",
+            (di_x, mainline_south_edge - 0.10, cz + 0.22),
+            (bw + 0.08, 0.08, 0.12),
+            mats["safety_red"],
+            collide=False,
+        )
+        _add_box(
+            stage,
+            f"{root_path}/Conveyors/Decon_LockoutBar_Return",
+            (dp_x, mainline_south_edge - 0.10, cz + 0.22),
+            (bw + 0.08, 0.08, 0.12),
+            mats["steel_carbon"],
+            collide=False,
+        )
 
     # Heavy 320L Overpack Pallet Roller Beds with Seamless 90-deg L-Corner at `(so_load_x, so_load_y)`
     op_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"])
@@ -1397,16 +1434,26 @@ def build_facility_scene(
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_SideW", (so_load_x - op_w / 2.0 + 0.06, so_load_y, op_z / 2.0), (0.12, op_w, op_z), mats["steel_carbon"], collide=False)
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_SideN", (so_load_x, so_load_y + op_w / 2.0 - 0.06, op_z / 2.0), (op_w, 0.12, op_z), mats["steel_carbon"], collide=False)
     _add_cyl(stage, f"{root_path}/Conveyors/OverpackCorner_TurnPlate", (so_load_x, so_load_y, op_z - 0.015), op_w * 0.42, 0.03, mats["steel_stainless"], collide=False)
-    # Only the exterior ExitDock roller bed needs a physics support collider for the dynamic 320L Overpack pallet!
-    _heavy_roller_bed("HotCell_ExitDock", so_load_x + op_w / 2.0, so_exit_y, so_exit_x + 0.70, so_exit_y, collide=True)
+    # Support the pallet under its centre while leaving an east-side overhang.
+    # At full insertion the F702 front rollers reach x=16.40 m; a bed extending
+    # past that point blocks the chassis before the forks reach the pocket.
+    _heavy_roller_bed("HotCell_ExitDock", so_load_x + op_w / 2.0, so_exit_y, so_exit_x + 0.36, so_exit_y, collide=True)
 
     # 6. Equipment, Lid Magazine & Mockup Pallets (Decon tanks/piping skipped in Black-Box mode)
     UsdGeom.Xform.Define(stage, f"{root_path}/Equipment")
     if not is_decon_blackbox:
         _build_decon_tanks_and_nozzle_piping(stage, root_path, cfg, mats)
 
-    lid_xy = cfg["enclosures"]["overpack_hot_cell"]["lid_magazine_xy"]
-    spawn_lid_magazine(stage, f"{root_path}/Equipment/LidMagazine320L", (lid_xy[0], lid_xy[1]), count=6)
+    # 320L lid stand inside ARM #2 reach: stack of team `overpack_320L.usd` lids (+ grapple collar) -> ARM #2 places lids
+    hc_cfg = cfg["enclosures"]["overpack_hot_cell"]
+    lid_xy = hc_cfg["lid_magazine_xy"]
+    spawn_lid_stand(
+        stage,
+        f"{root_path}/Equipment/LidStand320L",
+        (float(lid_xy[0]), float(lid_xy[1])),
+        count=int(hc_cfg.get("lid_stand_count", 6)),
+        stand_top_z=float(hc_cfg.get("lid_stand_top_z_m", 0.90)),
+    )
 
     la_xy = pz["load_a"]["center_xy"]
     lb_xy = pz["load_b"]["center_xy"]
@@ -1521,6 +1568,33 @@ def build_facility_scene(
                 collide=False,
             )
 
+    # 8b. ZPA Virtual Photo-Eye Conveyor Sensor Posts & Signal LEDs (`collide=False`, 0% physics/RTX overhead!)
+    sensor_ops: Dict[str, Dict] = {}
+    zpa_stations = cfg.get("conveyors", {}).get("zpa_photo_sensors", {}).get("stations", {})
+    if zpa_stations:
+        UsdGeom.Xform.Define(stage, f"{root_path}/ConveyorSensors")
+        conv_z = float(cfg["conveyors"]["surface_z_m"])
+        decon_on = bool(cfg["conveyors"].get("decon_enabled", False))
+        for pe_id, pe_spec in zpa_stations.items():
+            sx, sy = float(pe_spec["xy"][0]), float(pe_spec["xy"][1])
+            mo = pe_spec.get("mount_offset_xy", [0.0, 0.54])
+            mx, my = sx + float(mo[0]), sy + float(mo[1])
+            pe_root = f"{root_path}/ConveyorSensors/{pe_id}"
+            _add_cyl(stage, f"{pe_root}/Post", (mx, my, (conv_z + 0.28) / 2.0), 0.022, conv_z + 0.28, mats["plinth_dark"], collide=False)
+            init_key = "OFF" if ((not decon_on) and pe_id in ("pe4_decon_booth", "pe5_merge_yield")) else "CLEAR"
+            init_diff, init_em = CONVEYOR_SENSOR_COLORS[init_key]
+            b_mat_path = f"{looks}/SensorBeacon_{pe_id}"
+            b_mat = UsdShade.Material.Define(stage, b_mat_path)
+            b_sh = UsdShade.Shader.Define(stage, f"{b_mat_path}/Shader")
+            b_sh.CreateIdAttr("UsdPreviewSurface")
+            b_sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*init_diff))
+            b_sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*init_em))
+            b_sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.42)
+            b_sh.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+            b_mat.CreateSurfaceOutput().ConnectToSource(b_sh.ConnectableAPI(), "surface")
+            _add_cyl(stage, f"{pe_root}/SignalLED", (mx, my, conv_z + 0.30), 0.038, 0.048, b_mat, collide=False)
+            sensor_ops[pe_id] = {"shader": b_sh, "xy": (sx, sy)}
+
     # 9. Teammate Robot Visual Placeholders (ARM #1, ARM #2, ARM #3 Kawasaki RS080N, Forklift B)
     if include_teammate_robots:
         UsdGeom.Xform.Define(stage, f"{root_path}/TeammateRobots")
@@ -1557,6 +1631,7 @@ def build_facility_scene(
     return {
         "root_path": root_path,
         "door_ops": door_ops,
+        "sensor_ops": sensor_ops,
         "config": cfg,
         "metrics": metrics,
         "instancer_stats": instancer_stats,
@@ -1597,3 +1672,20 @@ def apply_door_open_fractions(
             bshader = info["beacon_shader"]
             bshader.GetInput("diffuseColor").Set(Gf.Vec3f(*diff_rgb))
             bshader.GetInput("emissiveColor").Set(Gf.Vec3f(*em_rgb))
+
+
+def apply_conveyor_sensor_states(
+    sensor_ops: Dict[str, Dict],
+    sensor_states: Dict[str, str],
+) -> None:
+    """Differentially update ZPA photo-eye signal LED colors (`CLEAR` green, `HOLD` amber, `OCCUPIED` red, `OFF` gray)."""
+    from pxr import Gf
+
+    for pe_id, st in sensor_states.items():
+        info = sensor_ops.get(pe_id)
+        if not info or "shader" not in info:
+            continue
+        diff_rgb, em_rgb = CONVEYOR_SENSOR_COLORS.get(st, CONVEYOR_SENSOR_COLORS["CLEAR"])
+        sh = info["shader"]
+        sh.GetInput("diffuseColor").Set(Gf.Vec3f(*diff_rgb))
+        sh.GetInput("emissiveColor").Set(Gf.Vec3f(*em_rgb))

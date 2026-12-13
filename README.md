@@ -23,7 +23,8 @@ rokey_isaacsim_project/
 └── src/                      ROS 2 패키지 (colcon 워크스페이스의 src)
     ├── nuclear_interfaces/   공용 msg · srv · action
     ├── nuclear_fleet_nav/    Nova Carter Nav2 순찰 및 MCR 비상 원격제어
-    └── nuclear_manager/      시설 오케스트레이션, 규정 검증, 웹 관제 대시보드
+    ├── nuclear_manager/      시설 오케스트레이션, 규정 검증, 웹 관제 대시보드
+    └── nuclear_vision/       Cam1 영상의 ROS 2 분류 판정 노드
 ```
 
 | 경로 | 내용 | 문서 |
@@ -31,7 +32,7 @@ rokey_isaacsim_project/
 | `isaacsim/scene` | v3 200L 밴드 드럼(중준위·저준위 Code128 바코드·10자리 일련번호·런타임 파손), 320L 차폐 오버팩(`"재검출 필요"` 스티커 + 분리형 덮개), 팔레트·시설 공용 PBR 텍스처, USD 미리보기 렌더러, 방사선 필드 표시 데모(필드 노이즈, GM 계수관 계측기 모델) | [README](isaacsim/scene/README.md) |
 | `isaacsim/scene/assets/overpack_320l_flange`, `isaacsim/scene/flange_closure` | 플랜지 볼트 체결형 320L 오버팩(본체 + 뚜껑 + M16 볼트 8개, SDF 나사산)과 그 충돌 그룹 · NVIDIA 에셋 캐시 스크립트. 시설 씬에는 아직 쓰이지 않음 | [README](isaacsim/scene/README.md) |
 | `isaacsim/scene/drum_decon`, `isaacsim/scene/assets/drum_200l` | 200L 드럼 표면 오염 · 분사 세척 시뮬레이션: UV 오염 맵과 제거 법칙, 분사 커버리지, 세척 스테이션 씬(배수조 · 부스 · 물 입자), 세척 경로 플래너(Lula), 오염을 방사선원으로 보는 감시 계측기. 시설 씬에는 아직 쓰이지 않음 | [README](isaacsim/scene/drum_decon/README.md) |
-| `isaacsim/scene/facility` | 36 m × 20 m 차폐 시설 씬 빌더와 실행기(`sim_runner.py`, `--fast-dev` 지원). 블랙박스 제염부스, 확장 오버팩 핫셀, `2안 보완` 저고도 근접 카메라 2대 + 팔레트 L자 가이드/안착 센서, 랜덤 드럼 반입 + 남측 오버팩 자동 공급, 16슬롯 저장고 | [README](isaacsim/scene/facility/README.md) |
+| `isaacsim/scene/facility` | 36 m × 20 m 차폐 시설 씬 빌더와 실행기(`sim_runner.py`, `--fast-dev` 지원). Cam1 분류와 Cam2 픽업·Cam3 뚜껑 안착 검사, 로봇팔·지게차 공정, 16슬롯 저장고 | [README](isaacsim/scene/facility/README.md) |
 | `isaacsim/nova_carter` | Isaac Sim 내장 Nova Carter를 시설 씬에 올릴 때 쓰는 설정 모듈. 미사용 센서 끄기(2D LiDAR 단독 유지), `/nova_carter` ROS 2 네임스페이스, On-Demand 스냅샷 카메라 | [README](isaacsim/nova_carter/README.md) |
 | `isaacsim/forklift_b` | ABB Flexley F702 무인 지게차 무센서 자율 주행 · 안전 감독기, 무진동 1.36 m 슬랫형 물리 팔레트, 3단계 바퀴 제염 인터록 (수동 원격제어 제외) | [README](isaacsim/forklift_b/README.md) |
 | `isaacsim/fanuc_m900ib700e` | FANUC M-900iB/700E 로봇 USD, FANUC 옐로우/블랙 동기화 방사상 4갈고리 그리퍼, 고공 무충돌 기구학 플래너(`ARM #1`, `ARM #2`), Isaac Sim 시험 스크립트 | [README](isaacsim/fanuc_m900ib700e/README.md) |
@@ -41,6 +42,7 @@ rokey_isaacsim_project/
 | `src/nuclear_interfaces` | 프로젝트 공용 인터페이스. msg 5개, srv 2개, action 4개 (`ament_cmake`) | 없음 |
 | `src/nuclear_fleet_nav` | Nova Carter Nav2 자율 순찰 노드, 시설 정적 맵, 방사선 안전 대피 및 MCR 비상 원격제어 오버라이드 (`ament_python`) | 없음 |
 | `src/nuclear_manager` | NSSC/KORAD 규정 검증기, 지게차·순찰 오케스트레이터, 실시간 관제 대시보드 (`ament_python`) | 없음 |
+| `src/nuclear_vision` | Cam1 BGR 영상을 받아 CPU YOLO로 분류하고 ROS 2 판정을 발행하는 노드 (`ament_python`) | [README](src/nuclear_vision/README.md) |
 
 `isaacsim/` 아래 각 디렉토리가 지금 무엇을 담고 있는지는 [isaacsim/README.md](isaacsim/README.md)에 한 단계 더 자세히 적었습니다.
 

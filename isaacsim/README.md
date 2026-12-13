@@ -10,6 +10,7 @@ Isaac Sim에서 쓰는 에셋, USD, 시뮬레이션 코드입니다. `scene`은 
 
 ```
 scene/
+├── facility/                     통합 시설 실행기, 공정 이벤트 기반 Cam1·Cam2·Cam3 검사
 ├── assets/                       개별 에셋, 폴더 하나가 에셋 하나
 │   ├── drum_200l/                제염 시뮬레이션용 200L 드럼 (옆면 · 윗면이 서브셋 · UV · PBR 텍스처로 나뉨)
 │   ├── drum_overpack_band/       v3 200L 밴드 드럼(중준위·저준위 Code128 바코드·런타임 파손) + 320L 오버팩 USD 에셋
