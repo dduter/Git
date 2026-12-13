@@ -90,6 +90,7 @@ def _preview_mat(
     metallic: float = 0.0,
     roughness: float = 0.88,
     opacity: float = 1.0,
+    emissive: Optional[Tuple[float, float, float]] = None,
 ):
     """Fast minimal 3-input UsdPreviewSurface (no dual-lobe specularColor overhead)."""
     from pxr import Gf, Sdf, UsdShade
@@ -105,6 +106,8 @@ def _preview_mat(
     shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(float(roughness))
     if opacity < 0.999:
         shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(float(opacity))
+    if emissive is not None:
+        shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*emissive))
     mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
     return mat
 
@@ -831,7 +834,9 @@ def build_facility_scene(
         "safety_red": _preview_mat(stage, f"{looks}/SafetyRed", (0.70, 0.17, 0.17), metallic=0.0, roughness=0.88),
         "scanner_yellow": _preview_mat(stage, f"{looks}/ScannerYellow", (0.86, 0.63, 0.10), metallic=0.0, roughness=0.86),
         "ceiling_paint": _preview_mat(stage, f"{looks}/CeilingPaint", (0.72, 0.74, 0.75), metallic=0.0, roughness=0.94),
-        "light_diffuser": _preview_mat(stage, f"{looks}/LightDiffuser", (0.91, 0.93, 0.90), metallic=0.0, roughness=0.85),
+        "light_diffuser": _preview_mat(
+            stage, f"{looks}/LightDiffuser", (0.91, 0.93, 0.90), metallic=0.0, roughness=0.85, emissive=(0.95, 0.97, 1.0)
+        ),
     }
 
     # 1. Matte Epoxy Concrete Floors
@@ -1666,12 +1671,18 @@ def build_facility_scene(
             _add_box(stage, f"{base}/Housing", (x, y, z + 0.12), (1.70, 0.42, 0.12), mats["steel_carbon"], collide=False)
             _add_box(stage, f"{base}/Diffuser", (x, y, z + 0.05), (1.50, 0.32, 0.035), mats["light_diffuser"], collide=False)
             light = UsdLux.RectLight.Define(stage, f"{base}/Lamp")
-            light.CreateWidthAttr(1.50)
-            light.CreateHeightAttr(0.32)
-            light.CreateIntensityAttr(1200.0)
+            light.CreateWidthAttr(2.20)
+            light.CreateHeightAttr(0.50)
+            light.CreateIntensityAttr(180000.0)
             light.CreateColorAttr(Gf.Vec3f(0.93, 0.96, 1.0))
             UsdGeom.Xformable(light).AddTranslateOp().Set(Gf.Vec3d(x, y, z))
-            UsdGeom.Xformable(light).AddRotateXYZOp().Set(Gf.Vec3f(180.0, 0.0, 0.0))
+            sphere_cls = getattr(UsdLux, "SphereLight", None)
+            if sphere_cls is not None:
+                bounce = sphere_cls.Define(stage, f"{base}/Bounce")
+                bounce.CreateRadiusAttr(1.8)
+                bounce.CreateIntensityAttr(25000.0)
+                bounce.CreateColorAttr(Gf.Vec3f(0.93, 0.96, 1.0))
+                UsdGeom.Xformable(bounce).AddTranslateOp().Set(Gf.Vec3d(x, y, z - 0.65))
 
     return {
         "root_path": root_path,

@@ -17,8 +17,8 @@ facility:
     x_max: 36.0
     y_min: 0.0
     y_max: 20.0
-  wall_height_m: 4.4
-  shielding_wall_height_m: 4.4
+  wall_height_m: 6.5
+  shielding_wall_height_m: 6.5
   shielding_wall_thickness_m: 0.80        # Outer reinforced concrete shielding thickness
   central_wall_thickness_m: 1.00          # Primary heavy-concrete wall between Hall & Storage
   storage_divider_thickness_m: 1.00       # Heavy-concrete divider between Clean & Quarantine Storage

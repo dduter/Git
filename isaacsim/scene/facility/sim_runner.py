@@ -640,13 +640,13 @@ def main() -> int:
         stage, "/World/Facility/Cameras/TopOverview", (18.0, 10.0, 42.0), (18.0, 10.0, 0.0), focal_length=18.0
     )
     iso_cam = _create_camera_prim(
-        stage, "/World/Facility/Cameras/IsoPerspective", (3.0, -16.5, 23.5), (18.5, 10.0, 1.0), focal_length=20.0
+        stage, "/World/Facility/Cameras/IsoPerspective", (-8.0, -24.0, 28.0), (18.0, 10.0, 2.0), focal_length=18.0
     )
     hotcell_cam = _create_camera_prim(
         stage, "/World/Facility/Cameras/HotCellCloseUp", (9.2, 8.8, 2.8), (12.3, 5.7, 1.35), focal_length=24.0
     )
     hall_cam = _create_camera_prim(
-        stage, "/World/Facility/Cameras/HallActionCam", (19.0, 10.0, 3.2), (14.2, 14.5, 1.2), focal_length=22.0
+        stage, "/World/Facility/Cameras/HallActionCam", (21.8, 18.2, 5.2), (10.0, 9.0, 1.0), focal_length=15.0
     )
     if not args.headless:
         from omni.kit.viewport.utility import get_active_viewport
