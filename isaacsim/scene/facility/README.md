@@ -91,11 +91,11 @@ ROS_DOMAIN_ID=59 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
 
 ## 천장과 실내 조명
 
-기본 실행에는 높이 4.4 m의 콘크리트 지붕 패널과 하부 보, 높이 3.5 m의
+기본 실행에는 높이 6.5 m의 콘크리트 지붕 패널과 하부 보, 높이 3.5 m의
 핫셀 차폐 덮개가 배치됩니다. 제염부스에는 기존 밀폐 지붕을 유지합니다.
 작업장·핫셀·제염부스·청정 및 격리 저장 구역에 고정형 등기구 6개를 배치하며,
 외부용 DomeLight와 DistantLight는 낮은 세기로 유지합니다.
-GUI의 기본 시점은 지붕 아래 작업장 카메라입니다. `--cutaway-roof`는 외부에서
+GUI의 기본 시점은 지붕 아래 작업장 전체를 조망하는 실내 카메라(`HallActionCam`)입니다. `--cutaway-roof`는 외부에서
 내부 배치를 점검할 때 지붕만 화면에서 숨깁니다. 이 옵션에서도 지붕의 물리
 충돌체는 유지됩니다. `--capture-views`는 외부 Top·Iso와 실내 Hall·HotCell
 이미지를 별도로 저장합니다.
