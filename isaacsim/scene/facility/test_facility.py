@@ -331,6 +331,7 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     pxr.UsdLux = types.SimpleNamespace(
         DomeLight=_define_cls("DomeLight"),
         DistantLight=_define_cls("DistantLight"),
+        RectLight=_define_cls("RectLight"),
     )
     monkeypatch.setitem(sys.modules, "pxr", pxr)
 
@@ -346,6 +347,10 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     assert not any(p.endswith("/ORM") or p.endswith("/Normal") for p in stage.prims)
     # Verify opaque Black-Box Decon mode (roof present, liquid tanks/pipes/UR10/turntable skipped for fast FPS)
     assert "/World/Facility/WallDetails/DeconBlackBox_Roof" in stage.prims
+    assert "/World/Facility/Roof/Slab_0_0" in stage.prims
+    assert "/World/Facility/Roof/Slab_5_1" in stage.prims
+    assert "/World/Facility/Roof/HotCell_Lid" in stage.prims
+    assert len([p for p in stage.prims if p.endswith("/Lamp") and "/Lighting/" in p]) == 6
     assert "/World/Facility/Equipment/DeconSupplySystem/DeconTank_1/TopDome" not in stage.prims
     assert "/World/Facility/Conveyors/Decon_RollerTurntable/TurntableDeck" not in stage.prims
     # Verify seamless 90-deg L-corners, open-ended hollow 1st-branch tunnel, & background collider stripping
@@ -382,7 +387,7 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
         built["sensor_ops"],
         {"pe6_clean_buffer": "HOLD", "pe7_clean_pickup": "OCCUPIED", "pe4_decon_booth": "OFF"},
     )
-    assert len(stage.prims) <= 840, f"Keep scene prim budget lean for 70+ FPS (got {len(stage.prims)})"
+    assert len(stage.prims) <= 890, f"Keep enclosed scene prim budget bounded (got {len(stage.prims)})"
     assert "/World/Facility/WallDetails/HotCell_North_LeadGlass_Bezel_Header" in stage.prims
     assert "/World/Facility/WallDetails/HotCell_HEPA" in stage.prims
     assert "/World/Facility/Doors/CleanAutoDoor/FrameHeader" in stage.prims

@@ -39,6 +39,7 @@ for _p in (SCENE_DIR, ISAACSIM_ROOT):
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="36.0m x 20.0m Nuclear Waste Facility Isaac Sim 5.1.0 Runner")
     ap.add_argument("--headless", action="store_true", help="Run Isaac Sim headless")
+    ap.add_argument("--cutaway-roof", action="store_true", help="Hide roof geometry for overhead inspection; roof colliders remain")
     ap.add_argument(
         "--fast-dev",
         action="store_true",
@@ -282,6 +283,7 @@ def main() -> int:
         include_teammate_robots=(not args.no_teammate_robots) and (not enable_arm1) and (not enable_arm2),
         include_storage_mockups=include_storage,
         add_lighting=True,
+        show_roof=not args.cutaway_roof,
         spawn_forklift_placeholder=not want_live_forklift,
         fast_dev=bool(args.fast_dev),
         include_decor=include_decor,
@@ -641,11 +643,16 @@ def main() -> int:
         stage, "/World/Facility/Cameras/IsoPerspective", (3.0, -16.5, 23.5), (18.5, 10.0, 1.0), focal_length=20.0
     )
     hotcell_cam = _create_camera_prim(
-        stage, "/World/Facility/Cameras/HotCellCloseUp", (9.2, 8.8, 3.6), (12.3, 5.7, 1.35), focal_length=24.0
+        stage, "/World/Facility/Cameras/HotCellCloseUp", (9.2, 8.8, 2.8), (12.3, 5.7, 1.35), focal_length=24.0
     )
     hall_cam = _create_camera_prim(
-        stage, "/World/Facility/Cameras/HallActionCam", (16.5, 8.5, 6.2), (14.2, 14.5, 1.2), focal_length=22.0
+        stage, "/World/Facility/Cameras/HallActionCam", (19.0, 10.0, 3.2), (14.2, 14.5, 1.2), focal_length=22.0
     )
+    if not args.headless:
+        from omni.kit.viewport.utility import get_active_viewport
+        viewport = get_active_viewport()
+        if viewport is not None:
+            viewport.set_active_camera(hall_cam)
 
     depth_aperture = 20.955
     depth_focal = 24.0
@@ -787,6 +794,8 @@ def main() -> int:
 
         ok_top = _capture_camera_png(sim_app, top_cam, vdir / "facility_3d_top.png", (1440, 960))
         ok_iso = _capture_camera_png(sim_app, iso_cam, vdir / "facility_3d_iso.png", (1440, 960))
+        ok_hall = _capture_camera_png(sim_app, hall_cam, vdir / "facility_hall_interior.png", (960, 540))
+        ok_hotcell = _capture_camera_png(sim_app, hotcell_cam, vdir / "facility_hotcell_interior.png", (960, 540))
         ok_cam1 = False
         cam1_path = cfg.get("vision_cameras", {}).get("cam_1_intake_scanner", {}).get("prim_path")
         if cam1_path:
@@ -799,7 +808,7 @@ def main() -> int:
         if carter_cam_path:
             ok_snap = _capture_camera_png(sim_app, carter_cam_path, vdir / "nova_carter_snapshot.png", (960, 540))
         print(
-            f"[sim_runner] Captured views: top={ok_top}, iso={ok_iso}, cam1={ok_cam1}, cam2={ok_cam2}, carter_snapshot={ok_snap} -> {vdir}"
+            f"[sim_runner] Captured views: top={ok_top}, iso={ok_iso}, hall={ok_hall}, hotcell={ok_hotcell}, cam1={ok_cam1}, cam2={ok_cam2}, carter_snapshot={ok_snap} -> {vdir}"
         )
         door_ctrl.request_close("clean_auto_door", "visual_check")
         door_ctrl.request_close("patrol_airlock_north", "visual_check")
