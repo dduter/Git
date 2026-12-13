@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!-- Doosan P3020 with the bolt runner, for the doosan-robot2 driver: everything Doosan's own
+     p3020.urdf.xacro defines (robot, ros2_control, its arguments) plus the tool on link_6.
+     tool_joints:=fixed (default) for the real robot, tool_joints:=active when something publishes
+     bolt_runner_slide and bolt_runner_spindle.
+     camera_optical_frames:=false when the realsense2_camera node publishes its own frames under camera_link. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="p3020">
+  <xacro:arg name="tool_joints" default="fixed"/>
+  <xacro:arg name="camera_optical_frames" default="true"/>
+  <xacro:include filename="$(find dsr_description2)/xacro/p3020.urdf.xacro"/>
+  <xacro:include filename="$(find p3020_bolt_runner_description)/xacro/bolt_runner.xacro"/>
+  <xacro:bolt_runner parent="link_6" fixed="${'$(arg tool_joints)' == 'fixed'}"
+                     optical_frames="$(arg camera_optical_frames)"/>
+</robot>

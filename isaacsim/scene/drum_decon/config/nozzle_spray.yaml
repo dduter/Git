@@ -1,0 +1,49 @@
+# Wash station (scene/drum_decon/nozzle_scene.py): drain basin, water (PBD) system and nozzle defaults.
+# Metres, kilograms, seconds, degrees. The robot, its mount and the nozzle mount come from the cell config
+# (e.g. doosan_h2515/drum_wash/config/*.yaml), which overrides end_effector_link, mount_*, nozzle_length.
+wash_basin: {center_xy: [-12.0, -12.0], size_xy: [2.6, 2.6]}   # drain basin under the grating (top z 0.33)
+end_effector_link: link_6
+# 180 Hz plus the contact margin below passes the 12 m/s thin-grate phase sweep.
+# 120 Hz with the original small contact margin failed that sweep.
+# Use --physics-hz 240 to compare with the original high-frequency setting.
+physics_hz: 180
+physics_worker_threads: 0  # Run CPU rigid-body tasks on the calling thread; fluids remain on GPU.
+render_hz: 30  # Keep physics at 180 Hz while reducing render synchronization.
+spray_enabled: false
+spray_velocity: 10.0
+spray_angle: 15.0  # Full cone angle; half angle = 7.5 degrees.
+particle_spacing: 0.005
+# Predictive particle/collider contact margin, independent of fluid spacing and
+# resting distance. A larger margin prevents fast particles missing thin bars.
+collision_contact_offset: 0.04
+# Water passes through the robot carrying the nozzle. With collision on, any
+# particle touching a robot link made each physics step 4-5x slower
+# in the measurement on the source branch.
+robot_particle_collision: false
+emission_rate: 2000.0
+max_particles: 10000
+fluid_density: 1000.0
+particle_lifetime: 5.0
+nozzle_radius: 0.012
+nozzle_length: 0.20
+mount_translation: [0.20, 0.0, 0.0]
+mount_rotation_xyz_deg: [0.0, 60.0, 0.0]
+local_spray_axis: [1.0, 0.0, 0.0]
+# Values from installed particleUtils.AddPBDMaterialWater (metres).
+viscosity: 0.0000017
+cohesion: 0.01
+surface_tension: 0.0074
+friction: 0.1
+damping: 0.0
+solver_position_iterations: 8
+max_neighborhood: 96
+smoothing: false
+anisotropy: false
+isosurface: false
+isosurface_max_vertices: 100000
+isosurface_max_triangles: 200000
+isosurface_max_subgrids: 4096
+basin_wall_thickness: 0.05
+drain_height_range: [0.055, 0.16]
+world_bounds: [[-16.0, -16.0, -0.5], [-3.0, -7.0, 6.0]]
+random_seed: 42

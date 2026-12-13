@@ -2,7 +2,7 @@
 import unittest
 import numpy as np
 from pxr import Gf, Usd, UsdGeom
-from runtime.radiation_sources import source_center
+from runtime.radiation_sources import prim_position, source_center
 
 
 class RadiationSourceTests(unittest.TestCase):
@@ -30,6 +30,15 @@ class RadiationSourceTests(unittest.TestCase):
     def test_missing_source_is_explicit(self):
         with self.assertRaises(ValueError):
             source_center(self.stage, '/Missing', self.center)
+
+    def test_probe_position_follows_any_xformable(self):
+        probe = UsdGeom.Xform.Define(self.stage, '/Drum/Probe')
+        probe.AddTranslateOp().Set(Gf.Vec3d(1, 0, .5))
+        self.root.AddRotateZOp().Set(90)
+        np.testing.assert_allclose(prim_position(self.stage, '/Drum/Probe'), [0, 1, .5], atol=1e-8)
+        np.testing.assert_allclose(prim_position(self.stage, '/Drum/Probe', [0, 0, .1]), [0, 1, .6], atol=1e-8)
+        with self.assertRaises(ValueError):
+            prim_position(self.stage, '/Missing')
 
 
 if __name__ == '__main__':

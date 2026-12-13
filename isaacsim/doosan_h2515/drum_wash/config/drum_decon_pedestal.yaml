@@ -1,0 +1,180 @@
+# Earlier cell (2026-12-11): Doosan H2515 on a pedestal beside the drum, 0.5 m tube lance, 15 degree cone.
+# The drum does not turn; the arm reaches round it. Validated on the source branch (wonjun) before the
+# port: decontamination rate 97.9 %. Paths are relative to isaacsim/.
+# bash isaacsim/doosan_h2515/sim/drum_decon.sh --pedestal            (GUI)
+# bash isaacsim/doosan_h2515/sim/drum_decon.sh --pedestal --headless --validate
+nozzle_config: scene/drum_decon/config/nozzle_spray.yaml
+# Runtime nozzle settings only (spray_velocity, spray_angle, emission_rate, particle_lifetime).
+nozzle_overrides:
+  particle_lifetime: 2.0         # s (nozzle_spray: 5). Water resting on the lid is the main particle load
+
+drum:
+  asset: scene/assets/drum_200l/Drum200L_Radioactive.usda
+  static: true                   # same collider, rigid body disabled: the drum cannot be pushed
+  prim: /World/Drum
+  mesh: /World/Drum/geom
+  position: [-12.0, -12.0, 0.332]   # bottom centre on the wash grate (top z 0.33)
+  mass_kg: 250.0                    # a filled drum; the asset says 20 kg (empty)
+  body_radius: 0.2835               # washed side radius (ring path)
+  height: 0.884
+  clearance_radius: 0.32            # robot keep-out cylinder (rings and lugs included)
+
+contamination:
+  subsets: [side, top]              # the outside only; interior/bottom still occlude
+  resolution: {side: [1024, 1024], top: [1024, 1024]}   # [H, W] map texels per subset
+  wrap: {side: [true, false]}       # the side UV wraps around the drum in u
+  initial:                          # contamination_model.generate_initial (object space)
+    mode: random                    # uniform | random | patches
+    seed: 3
+    coverage: 0.65                  # contaminated (> Clean) area fraction
+    scale: 0.22                     # m, blotch size
+    detail_scale: 0.05
+    level: [0.55, 1.0]
+    edge: 0.06
+  classes:                          # upper-inclusive bounds; the first is "clean"
+    - {name: Clean, max: 0.05}
+    - {name: Low, max: 0.25}
+    - {name: Moderate, max: 0.50}
+    - {name: High, max: 0.75}
+    - {name: Severe, max: 1.00}
+  params:                           # contamination_model.DeconParams
+    reference_clean_time: 0.5       # s for C 1 -> 0 at I = 1 (k = 1 / this). Calibration, not physics:
+                                    # one pass at 0.15 m/s gives >= ~0.7 s*I everywhere it reaches
+    d_ref: 0.35
+    d_max: 1.5
+    distance_exponent: 2.0
+    angle_exponent: 1.0
+    max_incidence_deg: 80.0
+    v_ref: 10.0
+    velocity_exponent: 1.0
+    angle_ref_deg: 15.0
+    cone_normalization: true
+    max_cone_factor: 4.0
+    edge_softness: 0.15
+    gravity_compensation: true
+    visibility_tolerance: 0.0025
+  backend: auto                     # warp (GPU BVH) | numpy | auto
+  coverage_hz: 30                   # coverage + decontamination updates (physics stays 180 Hz)
+
+radiation:                          # the contamination is the only radiation source in this scene
+  emission:                         # contamination_emission.EmissionParams
+    surface_activity_bq_cm2: 4000.0 # at C = 1: heavy contamination, 1000x the 4 Bq/cm2 transport limit
+    gamma_constant_usv_m2_h_mbq: 0.09   # Cs-137, approximate
+    exaggeration: 3.0               # deliberately above reality, so contamination reads as a problem
+    block: 8                        # texels per source block edge
+    min_distance: 0.02
+  update_hz: 5                      # field at the detector + pulse counting
+  seed: 11                          # detector random numbers (null: different every run)
+  detector:                         # radiation_sensor.DetectorConfig + where it stands
+    prim: /World/RadiationMonitor
+    position: [-12.0, -13.4, 0.774] # 1.4 m from the drum axis at mid-height, opposite the robot
+    usv_h_per_unit: 1.0             # the emission is already in uSv/h
+    background_usv_h: 0.15
+    sensitivity_cps_per_usv_h: 2.9
+    intrinsic_cps: 0.2
+    dead_time_s: 0.00019
+    dead_time_correction: true
+    time_constant_s: 3.0
+    report_period_s: 1.0
+    gain_sigma: 0.05
+    drift_sigma: 0.01
+    drift_time_s: 60.0
+    resolution_usv_h: 0.01
+    max_usv_h: 1000.0
+    alarm_usv_h: 1.0                # contaminated drum reads about 2.3 here, washed about 0.2
+
+render:
+  texture_hz: 10                    # material refresh, decoupled from physics
+  mode: blend                       # blend (C * Dirty + (1 - C) * Clean) | classes (heat map)
+  display: {side: [1024, 2048], top: [1024, 1024]}       # [H, W] on-screen texture
+  dirty: {seed: 7, scale: 6.0, dark: [0.16, 0.12, 0.07], light: [0.42, 0.36, 0.20], darken: 0.45, opacity: 0.75}
+
+scene:                              # robot cell; nozzle_scene.build writes `output` on every run
+  output: scene/usd/drum_decon_h2515_pedestal.usda
+  robot:
+    asset: doosan_h2515/usd/h2515/H2515.usd   # doosan_h2515/drum_wash/import_h2515.py
+    yaw_deg: 0.0
+    end_effector_link: link_6
+  # Steel column on the basin floor, through the grating; its top is the robot base (workspace.chosen.base_z).
+  pedestal: {radius: 0.14, plate_radius: 0.16, plate_thickness: 0.02}
+
+robot:                              # Doosan H2515 (doosan_h2515/usd/h2515, drum_wash/import_h2515.py)
+  joints: [/World/RobotArm/joints/joint_1, /World/RobotArm/joints/joint_2, /World/RobotArm/joints/joint_3,
+           /World/RobotArm/joints/joint_4, /World/RobotArm/joints/joint_5, /World/RobotArm/joints/joint_6]
+  tool: /World/RobotArm/link_6/Nozzle/EmitterOrigin
+  tool_axis: [1.0, 0.0, 0.0]        # spray axis in the emitter frame
+  articulation: /World/RobotArm/root_joint
+  acceleration_limits: [4.0, 4.0, 4.0, 8.0, 8.0, 10.0]   # rad/s^2, Lula spline check
+  velocity_fraction: 0.5            # of each joint's maxJointVelocity
+  floor_z: 0.33                     # wash grate top
+  home_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # straight up
+  # Collision proxy (link-local capsules, measured from the collision meshes + 2 cm).
+  # link: frame index in the chain (0 base, 1..6 link_1..link_6) or 'tool'.
+  capsules:
+    - {name: shoulder, link_a: 2, point_a: [0, 0, 0], link_b: 2, point_b: [0, 0, 0.26], radius: 0.14, check_floor: false}
+    - {name: upper_arm, link_a: 2, point_a: [0, 0, 0.24], link_b: 2, point_b: [0.7595, 0, 0.24], radius: 0.13}
+    - {name: elbow, link_a: 3, point_a: [0, 0, -0.03], link_b: 3, point_b: [0, 0, 0.09], radius: 0.135}
+    - {name: forearm, link_a: 4, point_a: [0, 0, -0.536], link_b: 4, point_b: [0, 0.20, -0.13], radius: 0.10}
+    - {name: wrist_housing, link_a: 4, point_a: [0, 0.21, -0.09], link_b: 4, point_b: [0, 0.21, 0.0], radius: 0.12}
+    - {name: wrist, link_a: 5, point_a: [0, 0.025, 0.03], link_b: 5, point_b: [0, 0.025, 0.03], radius: 0.12}
+    - {name: flange, link_a: 6, point_a: [0, 0, -0.06], link_b: 6, point_b: [0, 0, 0], radius: 0.07}
+    - {name: nozzle, link_a: 6, point_a: [0, 0, 0], link_b: tool, point_b: [0, 0, 0], radius: 0.035}
+
+workspace:                          # drum_wash/wash_workspace.py: where the arm stands, how the nozzle is mounted
+  urdf: doosan_h2515/assets/doosan_robot2/dsr_description2/urdf/h2515.white.urdf
+  robot_side: [0.0, 1.0]            # world xy direction from the drum to the robot
+  # The pedestal with the robot base and shoulder on it, as an obstacle for the forearm, wrist and nozzle.
+  column: {radius: 0.16, above_base: 0.45, ignore_capsules: [0, 1]}
+  grid:                             # --coarse scans every combination
+    distance: [0.55, 0.60, 0.65, 0.70, 0.75, 0.80]   # drum axis to robot axis, m
+    base_z: [0.55, 0.65, 0.75, 0.85, 0.95, 1.05]     # robot base height = pedestal top, m
+    mount_angle_deg: [60.0, 90.0, 120.0]             # nozzle from the flange axis
+    nozzle_length: [0.2, 0.35, 0.5]
+    normal_arc_deg: [60.0, 90.0]
+    front: [[40.0, 55.0], [60.0, 65.0]]              # [front_arc_deg, front_approach_deg]
+  chosen: {distance: 0.60, base_z: 0.75, mount_angle_deg: 60.0, nozzle_length: 0.5, normal_arc_deg: 60.0, front: [40.0, 55.0]}
+
+trajectory:                         # wash_trajectory.DrumWashSpec (+ planner settings)
+  standoff: 0.35                    # nozzle to surface along the spray axis
+  tilt_deg: 10.0
+  low_tilt_deg: 25.0
+  low_tilt_below: 0.30
+  ring_step: 0.10
+  ring_margin: 0.04
+  normal_arc_deg: 60.0              # straight-on spraying up to this angle from the robot side
+  oblique_arc_deg: 180.0            # far side: reached with oblique spraying (planner finds +-177..179)
+  oblique_approach_deg: 75.0
+  angular_step_deg: 3.0
+  front_arc_deg: 40.0               # in front of the robot the nozzle swings sideways: there is no room
+  front_approach_deg: 55.0          # for it straight between the pedestal and the drum
+  split_front: true                 # each ring is two arcs, one from either side, meeting in front
+  top_radius: 0.25
+  top_standoff: 0.35
+  top_line_spacing: 0.07            # < footprint diameter (0.117 m at 0.35 m)
+  top_tilt_deg: -30.0               # lid spray pushes the water off toward +x, the long side of the basin.
+                                    # Straight down (0) leaves a resting particle layer on the flat lid collider
+  rim_radius: 0.26                  # lid edge circle (aim radius); 0 disables
+  rim_tilt_deg: 30.0
+  rim_arc_deg: 360.0
+  surface_speed: 0.15               # m/s of the aim point while washing
+  transit_speed: 0.35
+  retreat_distance: 0.10            # approach/departure line; a longer one leaves the reach at the far ends
+  transit_step: 0.03
+  max_point_spacing: 0.02
+  planner:                          # lula_robot.RollPlanner
+    min_clearance: 0.03
+    soft_clearance: 0.12
+    clearance_weight: 1.0
+    max_joint_step_deg: [6, 6, 6, 15, 12, 20]
+    roll_step_deg: 10.0
+    roll_window: 2
+    roll_smoothing: 6.0
+    # IK seeds for the first point of a path (degrees per joint index, combined as a grid):
+    # the home pose is straight up and Lula's descent is local.
+    start_seeds: {0: [-90, 0, 90, 180], 1: [-60, -20, 20, 60], 2: [-120, -60, 60, 120], 4: [-90, 90]}
+
+camera:
+  path: /World/DeconCamera
+  eye: [-10.6, -13.7, 1.9]
+  target: [-12.0, -12.0, 0.75]
+  focal_length: 24.0

@@ -47,3 +47,54 @@ def sample_grid(radius=3.0, spacing=0.2):
     xyz = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), axis=-1).reshape(-1, 3)
     distance = np.linalg.norm(xyz, axis=1)
     return xyz[(distance <= radius) & (distance >= 0.55)]
+
+
+class FieldNoise:
+    """Gaussian fluctuation layered on the deterministic field.
+
+    source_sigma: relative emission fluctuation per source. It is time-correlated
+        (Ornstein-Uhlenbeck with correlation_time), so every point around a source
+        rises and falls together and a detector cannot average it away at once.
+    sample_sigma: independent relative scatter per evaluated sample and per call
+        (unmodelled scattering and uneven activity inside the drum).
+    Both default to zero, which reproduces evaluate() exactly.
+    """
+
+    def __init__(self, source_sigma=0.0, sample_sigma=0.0, correlation_time=2.0, seed=None):
+        values = [source_sigma, sample_sigma, correlation_time]
+        if not np.isfinite(values).all() or min(source_sigma, sample_sigma) < 0 or correlation_time <= 0:
+            raise ValueError('Noise sigmas must be nonnegative and correlation_time positive')
+        self.source_sigma, self.sample_sigma = float(source_sigma), float(sample_sigma)
+        self.correlation_time = float(correlation_time)
+        self._rng = np.random.default_rng(seed)
+        self._deviation = np.zeros(0)
+
+    def _deviations(self, count):
+        """One stationary deviation per source; new sources start in equilibrium."""
+        missing = count - len(self._deviation)
+        if missing > 0:
+            fresh = self.source_sigma * self._rng.standard_normal(missing)
+            self._deviation = np.concatenate((self._deviation, fresh))
+        return self._deviation[:count]
+
+    def step(self, dt):
+        """Advance the source fluctuation by dt seconds (exact OU update)."""
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError('dt must be finite and positive')
+        keep = np.exp(-dt / self.correlation_time)
+        kick = self.source_sigma * np.sqrt(1 - keep ** 2)
+        self._deviation = self._deviation * keep + kick * self._rng.standard_normal(len(self._deviation))
+
+    def source_multipliers(self, count):
+        return np.maximum(1 + self._deviations(count), 0)
+
+    def evaluate(self, points, centers, strengths, *, background=0.0, min_radius=0.3):
+        """Noisy counterpart of evaluate(); the background itself is not perturbed."""
+        strengths = np.asarray(strengths, dtype=float)
+        scaled = strengths * self.source_multipliers(len(strengths))
+        values = evaluate(points, centers, scaled, background=0.0, min_radius=min_radius)
+        if self.sample_sigma:
+            values *= np.maximum(1 + self.sample_sigma * self._rng.standard_normal(len(values)), 0)
+        if not np.isfinite(background) or background < 0:
+            raise ValueError('A finite nonnegative background is required')
+        return values + background

@@ -1,6 +1,6 @@
 """로봇 + 그리퍼 조립 공통 코드 (Isaac Sim 5.1). G 시험 스크립트들이 같이 쓴다.
 
-- import_gripper(): usd/radial_gripper/radial_gripper.usd 가 없거나 환경변수 REIMPORT_GRIPPER=1 일 때만 radial_gripper.urdf 에서 다시 만든다
+- import_gripper(): usd/<그리퍼>/<그리퍼>.usd (GRIPPER_VERSION 에 따라 radial_gripper 또는 radial_gripper_v2) 가 없거나 환경변수 REIMPORT_GRIPPER=1 일 때만 radial_gripper.urdf 에서 다시 만든다
   (git checkout 뒤 mtime 은 임의라 mtime 비교는 하지 않는다). SimulationApp 생성 후, World 생성 전에 부른다.
 - build(world): 로봇(fanuc_asset 기본 700E)을 넣고, 그리퍼를 ee_link 위치에 놓아 J6_link 에 고정 관절로 붙인다.
   그리퍼 쪽 ArticulationRoot 를 지워서 그리퍼 관절 4개가 로봇 articulation 에 들어가게 한다 (Robot Assembler 방식).
@@ -24,10 +24,15 @@ ROOT = ROBOT_DIR
 ISAACSIM_DIR = ROBOT_DIR.parent              # isaacsim/
 MOTION_DIR = ROBOT_DIR / "motion"            # kinematics.py (sys.path 에 넣어 `import kinematics`)
 ART_DIR = ROBOT_DIR / "artifacts"            # 시험 로그
-G_DIR = ROBOT_DIR / "assets/radial_gripper"
-URDF = G_DIR / "radial_gripper.urdf"
-SPEC = json.loads((G_DIR / "radial_gripper.json").read_text())
-GRIPPER_USD = ROBOT_DIR / "usd/radial_gripper/radial_gripper.usd"
+# 그리퍼 버전: 환경변수 GRIPPER_VERSION = "v1" (기본, 허브 + 상자 막대) / "v2" (산업용 형상: 낮은 캐리어 · 보강판 · 로봇 색, assets/radial_gripper_v2)
+GRIPPER_VERSION = os.environ.get("GRIPPER_VERSION", "v1")
+if GRIPPER_VERSION not in ("v1", "v2"):
+    raise ValueError(f"GRIPPER_VERSION must be v1 or v2, got {GRIPPER_VERSION!r}")
+_GNAME = "radial_gripper" if GRIPPER_VERSION == "v1" else "radial_gripper_v2"
+G_DIR = ROBOT_DIR / f"assets/{_GNAME}"
+URDF = G_DIR / f"{_GNAME}.urdf"
+SPEC = json.loads((G_DIR / f"{_GNAME}.json").read_text())
+GRIPPER_USD = ROBOT_DIR / f"usd/{_GNAME}/{_GNAME}.usd"
 DEFAULT_DRUM_DIR = ISAACSIM_DIR / "scene/assets/drum_overpack_band"
 HOOKS = [f"hook_{i}_joint" for i in range(1, 5)]
 TARGETS = SPEC["joint_targets_m"]          # grip 0 / release_in_overpack / open
