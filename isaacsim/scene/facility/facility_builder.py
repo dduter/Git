@@ -1,8 +1,8 @@
 """Isaac Sim 5.1.0 Modular USD Builder for Realistic Mid-Scale 36.0m x 20.0m Nuclear Waste Facility.
 
 Pure Isaac Sim builder (zero ROS 2 imports, CPU import-safe with lazy pxr imports):
-- 70+ FPS Matte Industrial Rendering:
-  * Single-ray directional SunLight (default 0.53-deg hard shadow, NO multi-sample area penumbra overhead)
+- Matte Industrial Rendering:
+  * Enclosed reinforced-concrete roof and six indoor light sources
   * Sharp 1-ray translucent glass (`roughness=0.08, metallic=0.0`) on Decon Booth & Lead-Glass windows
   * Albedo-only matte UsdPreviewSurface (`roughness 0.84~0.94, metallic 0.0~0.08`) on all opaque walls,
     floors, doors, conveyors, and mockup drums/overpacks (zero specular glare, 66% fewer texture fetches)
@@ -766,11 +766,12 @@ def build_facility_scene(
     include_teammate_robots: bool = True,
     include_storage_mockups: bool = True,
     add_lighting: bool = True,
+    show_roof: bool = True,
     spawn_forklift_placeholder: bool = True,
     fast_dev: bool = False,
     include_decor: bool = True,
 ) -> Dict[str, object]:
-    """Build the 70+ FPS matte industrial 36.0m x 20.0m Nuclear Waste Facility USD scene on `stage`."""
+    """Build the enclosed 36.0m x 20.0m Nuclear Waste Facility USD scene on `stage`."""
     from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
     if cfg is None:
@@ -829,6 +830,8 @@ def build_facility_scene(
         "safety_blue": _preview_mat(stage, f"{looks}/SafetyBlue", (0.15, 0.42, 0.68), metallic=0.0, roughness=0.88),
         "safety_red": _preview_mat(stage, f"{looks}/SafetyRed", (0.70, 0.17, 0.17), metallic=0.0, roughness=0.88),
         "scanner_yellow": _preview_mat(stage, f"{looks}/ScannerYellow", (0.86, 0.63, 0.10), metallic=0.0, roughness=0.86),
+        "ceiling_paint": _preview_mat(stage, f"{looks}/CeilingPaint", (0.72, 0.74, 0.75), metallic=0.0, roughness=0.94),
+        "light_diffuser": _preview_mat(stage, f"{looks}/LightDiffuser", (0.91, 0.93, 0.90), metallic=0.0, roughness=0.85),
     }
 
     # 1. Matte Epoxy Concrete Floors
@@ -1618,15 +1621,57 @@ def build_facility_scene(
             if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
                 _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)
 
-    # 10. 70+ FPS Overhead Facility Lighting (1 DomeLight + 1 Hard-Ray DistantLight -> NO CreateAngleAttr soft penumbra!)
+    # 10. Closed concrete roof and a lower sealed hot-cell lid. Keep render visibility
+    # separate from collision so an overhead diagnostic cutaway does not open the cell.
+    roof_path = f"{root_path}/Roof"
+    roof = UsdGeom.Xform.Define(stage, roof_path)
+    roof_z = float(cfg["facility"]["wall_height_m"])
+    for ix in range(6):
+        for iy in range(2):
+            _add_box(
+                stage, f"{roof_path}/Slab_{ix}_{iy}",
+                (3.0 + 6.0 * ix, 5.0 + 10.0 * iy, roof_z + 0.16),
+                (6.0, 10.0, 0.32), mats["ceiling_paint"], collide=True,
+            )
+    for ix in range(1, 6):
+        _add_box(stage, f"{roof_path}/CrossBeam_{ix}", (6.0 * ix, 10.0, roof_z - 0.12),
+                 (0.22, 19.2, 0.24), mats["steel_carbon"], collide=False)
+    _add_box(stage, f"{roof_path}/HotCell_Lid", (sum(hc_rect[::2]) / 2.0, sum(hc_rect[1::2]) / 2.0, hc_h + 0.10),
+             (hc_rect[2] - hc_rect[0] + hc_t, hc_rect[3] - hc_rect[1] + hc_t, 0.20),
+             mats["concrete_heavy"], collide=True)
+    if not show_roof:
+        UsdGeom.Imageable(roof.GetPrim()).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
+
+    # Fixed industrial luminaires below the slab. The exterior dome and sun light
+    # the outside only; six indoor sources limit the RTX cost of the enclosed scene.
     if add_lighting:
+        UsdGeom.Xform.Define(stage, f"{root_path}/Lighting")
         if not stage.GetPrimAtPath("/World/DomeLight").IsValid():
             dome = UsdLux.DomeLight.Define(stage, "/World/DomeLight")
-            dome.CreateIntensityAttr(650.0)
+            dome.CreateIntensityAttr(350.0)
         if not stage.GetPrimAtPath("/World/SunLight").IsValid():
             sun = UsdLux.DistantLight.Define(stage, "/World/SunLight")
-            sun.CreateIntensityAttr(950.0)
+            sun.CreateIntensityAttr(650.0)
             UsdGeom.Xformable(sun).AddRotateXYZOp().Set(Gf.Vec3f(48.0, 22.0, -35.0))
+        fixtures = (
+            ("HallWest", 6.0, 13.3, roof_z - 0.27),
+            ("HallEast", 18.0, 13.3, roof_z - 0.27),
+            ("HotCell", 11.0, 5.2, hc_h - 0.27),
+            ("Decon", 5.5, 6.5, db_h - 0.27),
+            ("CleanStore", 29.2, 14.1, roof_z - 0.27),
+            ("QuarantineStore", 29.2, 5.2, roof_z - 0.27),
+        )
+        for name, x, y, z in fixtures:
+            base = f"{root_path}/Lighting/{name}"
+            _add_box(stage, f"{base}/Housing", (x, y, z + 0.12), (1.70, 0.42, 0.12), mats["steel_carbon"], collide=False)
+            _add_box(stage, f"{base}/Diffuser", (x, y, z + 0.05), (1.50, 0.32, 0.035), mats["light_diffuser"], collide=False)
+            light = UsdLux.RectLight.Define(stage, f"{base}/Lamp")
+            light.CreateWidthAttr(1.50)
+            light.CreateHeightAttr(0.32)
+            light.CreateIntensityAttr(1200.0)
+            light.CreateColorAttr(Gf.Vec3f(0.93, 0.96, 1.0))
+            UsdGeom.Xformable(light).AddTranslateOp().Set(Gf.Vec3d(x, y, z))
+            UsdGeom.Xformable(light).AddRotateXYZOp().Set(Gf.Vec3f(180.0, 0.0, 0.0))
 
     return {
         "root_path": root_path,
