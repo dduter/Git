@@ -88,7 +88,7 @@ def parse_args() -> argparse.Namespace:
         "--vision-backend",
         type=str,
         default="fake",
-        choices=["fake", "yolo", "ros2"],
+        choices=["fake", "yolo", "opencv", "ros2"],
         help="Conveyor Cam1 scanner vision backend: fake (default signal), yolo (best.pt on Cam1 RGB), or ros2 (external)",
     )
     ap.add_argument(
@@ -683,7 +683,7 @@ def main() -> int:
     lid_top_z = lid_rim_z + LID_SEAT_GAP_M + LID_COVER_T_M
     lid_capture, lid_camera_z = overhead_depth_camera("Cam3_OverpackSeatDepth", overpack_xy, lid_top_z)
     cam1_path = cfg["vision_cameras"]["cam_1_intake_scanner"]["prim_path"]
-    scanner_capture = TriggeredFrame(cam1_path, "rgb", (640, 480))
+    scanner_capture = TriggeredFrame(cam1_path, "rgb", (1280, 720))
     lid_observation = None
     isolated_lid_pending = False
     isolated_overpack_path = None
@@ -1773,16 +1773,30 @@ def main() -> int:
                     else:
                         ready, rgb = True, None
                     if ready:
-                        verdict = vision_pipe.inspect_drum(scan_drum.spec, rgb_image=rgb)
+                        label_db = {
+                            ad.spec.serial: ad.spec.label_variant
+                            for ad in conv_router.active_drums.values()
+                            if getattr(ad.spec, "serial", "")
+                        }
+                        verdict = vision_pipe.inspect_drum(
+                            scan_drum.spec, rgb_image=rgb, label_db=label_db
+                        )
                         measured_dose, measured_grade = scanner_meter.read_drum_dose_and_grade()
                         sig_dict = verdict.to_scanner_signal_dict()
                         sig_dict["dose_msvh"] = measured_dose
                         sig_dict["legal_grade"] = measured_grade
+                        if verdict.label_status in ("MISMATCH", "UNREGISTERED", "CODE_CONFLICT", "RECHECK"):
+                            sig_dict["damaged"] = True
                         res = conv_router.submit_scanner_signal(**sig_dict)
+                        lbl_info = (
+                            f" label={verdict.label_status}({verdict.label_serial or '-'})"
+                            if verdict.label_status
+                            else ""
+                        )
                         print(
                             f"[sim_runner][Vision:{vision_pipe.backend}+RadMeter] {verdict.drum_id} -> "
                             f"class={verdict.yolo_class} ({verdict.yolo_confidence:.2f}) "
-                            f"rad={measured_dose:.2f}mSv/h(grade={measured_grade}) "
+                            f"rad={measured_dose:.2f}mSv/h(grade={measured_grade}){lbl_info} "
                             f"route={res.get('route')} ({verdict.source})",
                             flush=True,
                         )

@@ -152,3 +152,35 @@ def test_ros2_backend_passive_and_external_payload_normalization():
         "source": "VISION_ROS2_EXTERNAL",
     }
     assert DEFAULT_YOLO_MODEL_PATH.name == "best.pt"
+    assert "opencv" in ConveyorVisionPipeline(backend="opencv").backend
+
+
+def test_opencv_label_reader_backend_detects_blank_and_synthetic_label():
+    import cv2
+    import numpy as np
+    from pathlib import Path
+    from vision.conveyor_vision import ConveyorVisionPipeline, VISION_DIR
+
+    pipe = ConveyorVisionPipeline(backend="opencv")
+    assert pipe.requires_camera_frame is True
+
+    spec = DrumSpecInput(drum_id="DRUM_OCV_01", legal_grade="A", dose_msvh=0.8, surface_bq_cm2=0.2)
+    blank_rgb = np.zeros((480, 640, 3), dtype=np.uint8)
+    v_blank = pipe.inspect_drum(spec, rgb_image=blank_rgb)
+    assert v_blank is not None
+    assert v_blank.source == "VISION_OPENCV_LABEL_READER"
+    assert v_blank.label_status == "RETAKE"
+
+    # Place a real intermediate label texture onto a dark background -> must classify kind="intermediate" ("A")
+    lbl_bgr = cv2.imread(str(VISION_DIR / "textures" / "label_base_intermediate.png"))
+    assert lbl_bgr is not None
+    canvas = np.full((600, 800, 3), 40, dtype=np.uint8)
+    lbl_resized = cv2.resize(lbl_bgr, (360, 240))
+    canvas[180:420, 220:580] = lbl_resized
+    canvas_rgb = canvas[:, :, ::-1].copy()
+
+    v_lbl = pipe.inspect_drum(spec, rgb_image=canvas_rgb, label_db={"2026000115": "intermediate"})
+    assert v_lbl is not None
+    assert v_lbl.label_kind == "intermediate"
+    assert v_lbl.legal_grade == "A"
+    assert v_lbl.yolo_class == "drum_intermediate"

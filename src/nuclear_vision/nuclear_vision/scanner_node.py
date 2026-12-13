@@ -9,7 +9,10 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
+from .label_reader import Templates as LabelTemplates, load_db as load_label_db, read_labels
+
 DRUM_GRADES = {"drum_intermediate": "A", "drum_low": "B"}
+LABEL_GRADES = {"intermediate": "A", "low": "B"}
 
 
 class ScannerNode(Node):
@@ -22,6 +25,10 @@ class ScannerNode(Node):
             if not weights.is_file():
                 raise ValueError("Set the weights parameter to the Cam1 best.pt file")
             self._model = YOLO(str(weights))
+            tex_dir = Path(__file__).resolve().parent / "textures"
+            self._label_templates = LabelTemplates(str(tex_dir)) if tex_dir.is_dir() else None
+            db_csv = str(self.declare_parameter("label_db_csv", "").value).strip()
+            self._label_db = load_label_db(db_csv) if db_csv and Path(db_csv).is_file() else {}
             self._verdict_pub = self.create_publisher(String, "/facility/scanner/verdict", 10)
             self.create_subscription(Image, "/facility/scanner/image", self._on_image, 1)
         except Exception:
@@ -51,11 +58,31 @@ class ScannerNode(Node):
             self.get_logger().error(f"Inference failed for {drum_id}: {exc}")
             return
 
+        label_res = None
+        if self._label_templates is not None:
+            try:
+                lbls = read_labels(bgr, self._label_templates, self._label_db)
+                if lbls:
+                    label_res = max(lbls, key=lambda r: (float(r.get("kind_score", 0.0)), float(r.get("label_px", 0.0))))
+            except Exception as exc:
+                self.get_logger().warning(f"OpenCV label reader failed for {drum_id}: {exc}")
+
+        lbl_status = label_res["status"] if label_res else None
+        lbl_kind = label_res.get("kind") if label_res else None
+        lbl_serial = label_res.get("serial") if label_res else None
+        lbl_bad = lbl_status in ("MISMATCH", "UNREGISTERED", "CODE_CONFLICT", "RECHECK")
+        grade = DRUM_GRADES.get(label) or LABEL_GRADES.get(str(lbl_kind))
+
         self._verdict_pub.publish(String(data=json.dumps({
             "drum_id": drum_id,
-            "legal_grade": DRUM_GRADES.get(label),
+            "legal_grade": grade,
             "yolo_class": label,
             "yolo_confidence": confidence,
+            "label_status": lbl_status,
+            "label_serial": lbl_serial,
+            "label_kind": lbl_kind,
+            "damaged": bool(lbl_bad),
+            "defect_class": "drum_label_damaged" if lbl_bad else "drum_normal",
             "source": "VISION_ROS2_BEST_PT" if label else "VISION_ROS2_SENSOR_FALLBACK",
         })))
 
