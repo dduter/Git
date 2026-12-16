@@ -1,0 +1,65 @@
+"""`rclpy` 없이 동작하는 순찰로봇 순수 파이썬 판단 패키지 (`project` 브랜치 `nuclear_intake/logic` 과 동일 규칙)."""
+
+from nuclear_fleet_nav.logic.docking import corridor_walls, find_pallet, from_frame, scan_to_points, to_frame, wrap
+from nuclear_fleet_nav.logic.inspection import (
+    Drum,
+    ManagerSlotManifestProvider,
+    SlotManifestProvider,
+    SlotRecord,
+    Viewpoint,
+    YamlSlotManifestProvider,
+    build_viewpoints,
+    database,
+    detect_unregistered_slots,
+    estimate_quarantine_zone_dose,
+    estimate_viewpoint_dose,
+    evaluate,
+    is_slot_empty_in_scan,
+    localize_hot_drum,
+    parse_patrol_targets,
+    storage_radiation_sources,
+)
+from nuclear_fleet_nav.logic.inspector import DOSE_LOCALIZE_OFFSETS_M, PatrolInspectorEngine, compute_pan_deg_for_view
+from nuclear_fleet_nav.logic.planner import PatrolPlanner, PatrolWaypoint
+from nuclear_fleet_nav.logic.safety import (
+    PATROL_DEPENDENCIES,
+    PatrolAuditLogger,
+    PatrolDependencyEngine,
+    PatrolSafetyMonitor,
+    SafetyEvent,
+)
+
+__all__ = [
+    "DOSE_LOCALIZE_OFFSETS_M",
+    "Drum",
+    "ManagerSlotManifestProvider",
+    "PATROL_DEPENDENCIES",
+    "PatrolAuditLogger",
+    "PatrolDependencyEngine",
+    "PatrolInspectorEngine",
+    "PatrolPlanner",
+    "PatrolSafetyMonitor",
+    "PatrolWaypoint",
+    "SafetyEvent",
+    "SlotManifestProvider",
+    "SlotRecord",
+    "Viewpoint",
+    "YamlSlotManifestProvider",
+    "build_viewpoints",
+    "compute_pan_deg_for_view",
+    "corridor_walls",
+    "database",
+    "detect_unregistered_slots",
+    "estimate_quarantine_zone_dose",
+    "estimate_viewpoint_dose",
+    "evaluate",
+    "find_pallet",
+    "from_frame",
+    "is_slot_empty_in_scan",
+    "localize_hot_drum",
+    "parse_patrol_targets",
+    "scan_to_points",
+    "storage_radiation_sources",
+    "to_frame",
+    "wrap",
+]

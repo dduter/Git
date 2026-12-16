@@ -1,0 +1,18 @@
+# 빌드 맥락(저장소 루트)에서 Dockerfile 이 COPY 하는 것만 남깁니다 (BuildKit: <Dockerfile>.dockerignore).
+**
+!docker/entrypoint.sh
+!ros2_ws/src/nuclear_interfaces
+!ros2_ws/src/nuclear_intake
+!ros2_ws/src/nuclear_intake_monitor_bridge
+!ros2_ws/src/drum_vision
+!isaacsim/scene/assets/drum_overpack_band/textures/label_base_intermediate.png
+!isaacsim/scene/assets/drum_overpack_band/textures/label_base_low.png
+!isaacsim/scene/assets/drum_overpack_band/textures/op320_sticker_albedo.png
+!isaacsim/scene/assets/drum_overpack_band/textures/label_digits.png
+
+# 그 안에서도 뺄 것: 빌드 산출물, 캐시
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/build
+**/*.egg-info

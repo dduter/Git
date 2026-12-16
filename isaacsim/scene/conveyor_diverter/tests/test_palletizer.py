@@ -1,0 +1,373 @@
+"""팔레타이저의 설정 · 자리 장부 · 등급 고르기 (Isaac Sim 없이)."""
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+SCENE_DIR = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SCENE_DIR))
+sys.path.insert(0, str(SCENE_DIR.parent))
+
+from conveyor_diverter import diverter as dv  # noqa: E402
+from conveyor_diverter import palletizer as pz  # noqa: E402
+
+
+def test_spec_follows_the_facility():
+    spec = pz.load_spec()
+    assert spec.enabled and set(spec.pallets) == set(pz.GRADES)
+    facility = yaml.safe_load(pz.FACILITY_CONFIG.read_text(encoding="utf-8"))
+    # 로봇이 집는 자리 = 끝 구간 정지가 드럼을 세우는 자리 (시설 설정의 픽업 지점)
+    line = dv.load_specs()[0]
+    stop = line.world_xy(line.end_stop.stop_center, 0.0)
+    assert stop == pytest.approx(facility["cells"]["kuka_1_sorter"]["pickup_xy"], abs=0.01)
+    assert spec.deck_top_z == pytest.approx(0.16) and spec.deck_size[2] <= spec.deck_top_z
+    assert pz.load_spec(enabled=False).enabled is False
+
+
+def test_spec_rejects_bad_values(tmp_path):
+    cfg = yaml.safe_load(pz.CONFIG.read_text(encoding="utf-8"))
+    for key, value in (("max_attempts", 0), ("min_lift_m", 0.0), ("deck_top_z_m", 0.05)):
+        bad = dict(cfg, palletizer=dict(cfg["palletizer"], **{key: value}))
+        path = tmp_path / f"{key}.yaml"
+        path.write_text(yaml.safe_dump(bad), encoding="utf-8")
+        with pytest.raises(ValueError):
+            pz.load_spec(path)
+    bad = dict(cfg, palletizer=dict(cfg["palletizer"], pallets={"A": "/World/A"}))
+    path = tmp_path / "pallets.yaml"
+    path.write_text(yaml.safe_dump(bad), encoding="utf-8")
+    with pytest.raises(ValueError):
+        pz.load_spec(path)
+
+
+def test_every_slot_is_reachable_with_the_heaviest_drum():
+    from fanuc_m900ib700e import facility_arm_controller as fac
+    from intake_inspection import drum_mix
+
+    spec, line = pz.load_spec(), dv.load_specs()[0]
+    planner = fac.DualFanucSafetyPlanner(yaml.safe_load(pz.FACILITY_CONFIG.read_text(encoding="utf-8")))
+    heaviest = max(high for _, high in drum_mix.load_mix().mass_kg.values())
+    assert heaviest <= planner.rated_drum_mass_kg
+    for grade in pz.GRADES:
+        assert sorted(planner.ordered_pallet_slots_far_to_near(grade)) == list(range(pz.SLOTS))
+        for slot in range(pz.SLOTS):
+            plan = planner.plan_arm1_palletize(grade, slot, drum_mass_kg=heaviest, pallet_surface_z_m=spec.deck_top_z,
+                                               pickup_surface_z_m=line.belt_z, transfer_sec=spec.transfer)
+            names = [segment.name for segment in plan.segments]
+            assert names[0] == "APPROACH_PICK" and names[-1] == "RETURN_STANDBY" and "TEST_LIFT_VERIFY" in names
+            assert set(pz.CARRY_PHASES) >= {n for n in names[names.index("TEST_LIFT_ASCENT"):names.index("RELEASE_HOOKS")]}
+
+
+def test_pallet_book_fills_in_order_and_exchanges():
+    book = pz.PalletBook({"A": (0, 1, 2, 3), "B": (1, 0, 3, 2)})
+    assert book.next_slot("B") == 1
+    for index, slot in enumerate((1, 0, 3, 2), start=10):
+        assert book.next_slot("B") == slot and not book.full("B")
+        book.place("B", slot, index)
+    assert book.full("B") and book.next_slot("B") is None and book.next_slot("A") == 0
+    with pytest.raises(ValueError):
+        book.place("B", 1, 99)
+    assert book.clear("B") == [10, 11, 12, 13] and book.exchanges == {"A": 0, "B": 1} and book.next_slot("B") == 1
+    with pytest.raises(ValueError):
+        pz.PalletBook({"A": (0, 1, 2), "B": (0, 1, 2, 3)})
+
+
+def test_grade_comes_from_the_label_reading_when_there_is_one():
+    info = SimpleNamespace(grade="A")
+    assert pz.grade_of(info, None) == "A"
+    assert pz.grade_of(info, dict(label=dict(kind="low"))) == "B"
+    assert pz.grade_of(info, dict(label=dict(kind="unknown"))) == "A"       # 못 읽었으면 드럼에 정해 둔 등급
+    assert pz.grade_of(info, dict(label=None)) == "A"
+
+
+def test_attach_palletizer_applies_arm1_mount_yaw(tmp_path, monkeypatch):
+    from types import ModuleType
+
+    from conveyor_diverter import palletizer_usd as pzu
+    from fanuc_m900ib700e import facility_arm_controller as fac
+
+    events = []
+    yaw_calls = []
+
+    class _Noop:
+        def __getattr__(self, _name):
+            return lambda *a, **kw: self
+
+    class _Path:
+        def __init__(self, text):
+            self.pathString = text
+
+    class _Prim:
+        def __init__(self, path, is_root=False):
+            self._path = _Path(path)
+            self._is_root = is_root
+
+        def GetReferences(self):
+            return _Noop()
+
+        def HasAPI(self, _api):
+            return self._is_root
+
+        def RemoveAPI(self, _api):
+            pass
+
+        def GetPath(self):
+            return self._path
+
+        def GetPrim(self):
+            return self
+
+        def __getattr__(self, _name):
+            return lambda *a, **kw: self
+
+    class _Mat:
+        def ExtractTranslation(self):
+            return (1.0, 2.0, 3.0)
+
+        def ExtractRotationQuat(self):
+            return (1.0, 0.0, 0.0, 0.0)
+
+        def GetInverse(self):
+            return self
+
+        def __mul__(self, _other):
+            return self
+
+    class _Stage:
+        def GetRootLayer(self):
+            return SimpleNamespace(realPath=str(tmp_path / "line.usda"))
+
+        def DefinePrim(self, path, _kind):
+            return _Prim(path, is_root=(path == spec.robot_path))
+
+        def GetPrimAtPath(self, _path):
+            return None
+
+    spec = pz.load_spec()
+    robot_usd = tmp_path / "robot.usd"
+    gripper_usd = tmp_path / "gripper.usd"
+    robot_usd.write_text("", encoding="utf-8")
+    gripper_usd.write_text("", encoding="utf-8")
+
+    fake_pxr = ModuleType("pxr")
+    fake_pxr.Gf = SimpleNamespace(
+        Vec3d=lambda *a: a[0] if len(a) == 1 else a,
+        Vec3f=lambda *a: a[0] if len(a) == 1 else a,
+        Quatd=lambda *a: a[0] if len(a) == 1 else a,
+        Quatf=lambda *a: a[0] if len(a) == 1 else a,
+        Rotation=lambda *_a: SimpleNamespace(GetQuat=lambda: (1.0, 0.0, 0.0, 0.0)),
+    )
+    fake_pxr.Usd = SimpleNamespace(PrimRange=lambda prim: [prim])
+    fake_pxr.UsdGeom = SimpleNamespace(
+        XformCommonAPI=lambda _p: SimpleNamespace(SetTranslate=lambda _v: True),
+        Xformable=lambda _p: _Noop(),
+        XformOp=SimpleNamespace(PrecisionDouble="double"),
+        XformCache=lambda: SimpleNamespace(GetLocalToWorldTransform=lambda _p: _Mat()),
+        Scope=SimpleNamespace(Define=lambda _s, path: _Prim(path)),
+        Cube=SimpleNamespace(Define=lambda _s, path: _Prim(path)),
+    )
+    fake_pxr.UsdPhysics = SimpleNamespace(
+        ArticulationRootAPI=object(),
+        RigidBodyAPI=object(),
+        FixedJoint=SimpleNamespace(Define=lambda _s, path: (events.append("mount_joint"), _Noop())[1]),
+        DriveAPI=SimpleNamespace(Apply=lambda _p, _t: _Noop()),
+        CollisionAPI=SimpleNamespace(Apply=lambda _p: None),
+    )
+    fake_pxr.PhysxSchema = SimpleNamespace(
+        PhysxArticulationAPI=SimpleNamespace(Apply=lambda _p: _Noop()),
+    )
+    fake_grig = ModuleType("gripper_rig")
+    fake_grig.fanuc_asset = SimpleNamespace(select=lambda _args: [SimpleNamespace(LOCAL_USD=robot_usd)])
+    fake_grig.GRIPPER_USD = gripper_usd
+    fake_grig.HOOKS = ()
+    fake_grig.HOOK_KP = 1.0
+    fake_grig.HOOK_KD = 0.1
+    fake_grig.SPEC = {"joints": {"effort_N": 100.0}}
+    fake_grig._shift_world_anchored_joints = lambda _s, _rp, _b: events.append("shift_joints")
+    fake_grig._find = lambda _s, root, name, _api=None: _Prim(f"{root}/{name}")
+
+    def _record_yaw(stage, robot_path, gripper_path, base_xyz, yaw_deg):
+        events.append("apply_yaw")
+        yaw_calls.append((stage, robot_path, gripper_path, base_xyz, yaw_deg))
+
+    monkeypatch.setitem(sys.modules, "pxr", fake_pxr)
+    monkeypatch.setitem(sys.modules, "gripper_rig", fake_grig)
+    monkeypatch.setattr(fac, "_apply_arm1_mount_yaw", _record_yaw)
+    monkeypatch.setattr(fac, "sync_gripper_colors_to_fanuc_arm", lambda *_a: events.append("sync_colors"))
+
+    stage = _Stage()
+    result = pzu.attach_palletizer(stage, spec=spec)
+
+    planner = fac.DualFanucSafetyPlanner(yaml.safe_load(pz.FACILITY_CONFIG.read_text(encoding="utf-8")))
+    assert planner.arm1_yaw_deg == pytest.approx(-105.0)
+    assert len(yaw_calls) == 1
+    assert yaw_calls[0] == (
+        stage,
+        spec.robot_path,
+        spec.gripper_path,
+        tuple(float(v) for v in planner.arm1_base_xyz),
+        planner.arm1_yaw_deg,
+    )
+    assert events == ["shift_joints", "mount_joint", "apply_yaw", "sync_colors"]
+    assert result["base_xyz"] == tuple(float(v) for v in planner.arm1_base_xyz)
+
+
+def test_arm1_standby_invariant_under_pickup_perturbation_and_zero_frame1_jump():
+    import numpy as np
+    from fanuc_m900ib700e import facility_arm_controller as fac
+
+    spec, line = pz.load_spec(), dv.load_specs()[0]
+    planner = fac.DualFanucSafetyPlanner(yaml.safe_load(pz.FACILITY_CONFIG.read_text(encoding="utf-8")))
+    nominal_standby = planner.arm1_standby_joints()
+
+    # Perturb clean_pickup_xy as Palletizer._begin does when a drum settles off-center
+    x0, y0 = planner.nominal_clean_pickup_xy
+    planner.clean_pickup_xy = (x0 + 0.04, y0 - 0.03)
+    perturbed_standby = planner.arm1_standby_joints()
+    assert np.allclose(perturbed_standby, nominal_standby, atol=1e-9)
+
+    plan_1 = planner.plan_arm1_palletize(
+        "A", 0, drum_mass_kg=240.0,
+        pallet_surface_z_m=spec.deck_top_z, pickup_surface_z_m=line.belt_z, transfer_sec=spec.transfer,
+    )
+    assert plan_1.segments[0].name == "APPROACH_PICK"
+    assert plan_1.segments[-1].name == "RETURN_STANDBY"
+    # Frame-1 delta_q against APPROACH_PICK start == 0
+    assert np.max(np.abs(plan_1.segments[0].joints_deg[0] - nominal_standby)) == pytest.approx(0.0, abs=1e-9)
+    assert np.max(np.abs(plan_1.segments[-1].joints_deg[-1] - nominal_standby)) == pytest.approx(0.0, abs=1e-9)
+
+    # Consecutive drum at a different settled XY still shares exact standby start/end
+    planner.clean_pickup_xy = (x0 - 0.03, y0 + 0.025)
+    plan_2 = planner.plan_arm1_palletize(
+        "B", 0, drum_mass_kg=240.0,
+        pallet_surface_z_m=spec.deck_top_z, pickup_surface_z_m=line.belt_z, transfer_sec=spec.transfer,
+    )
+    assert np.max(np.abs(plan_2.segments[0].joints_deg[0] - plan_1.segments[-1].joints_deg[-1])) == pytest.approx(
+        0.0, abs=1e-9
+    )
+
+
+def test_palletizer_initializes_at_arm1_standby_without_frame1_spike(monkeypatch):
+    import math
+    from types import ModuleType
+    import numpy as np
+    from fanuc_m900ib700e import facility_arm_controller as fac
+
+    spec, line = pz.load_spec(), dv.load_specs()[0]
+
+    class _Path:
+        def __init__(self, text):
+            self.pathString = text
+
+    class _Prim:
+        def __init__(self, path, is_root=False):
+            self._path = _Path(path)
+            self._is_root = is_root
+
+        def HasAPI(self, _api):
+            return self._is_root
+
+        def GetPath(self):
+            return self._path
+
+    from conveyor_diverter import forklift_cell as fc
+
+    no_cell = {fc.load_spec().forklift_path, fc.load_spec().pallets_path}       # 지게차 교체 셀이 없는 라인 (INTAKE_FORKLIFT=off)
+
+    class _Stage:
+        def GetPrimAtPath(self, path):
+            return None if path in no_cell else _Prim(path, is_root=True)
+
+    fake_pxr = ModuleType("pxr")
+    fake_pxr.Usd = SimpleNamespace(PrimRange=lambda prim: [prim])
+    fake_pxr.UsdPhysics = SimpleNamespace(ArticulationRootAPI=object())
+
+    dof_names = list(fac.ARM_JOINT_NAMES) + list(fac.HOOK_JOINT_NAMES)
+    applied_actions = []
+    set_positions_calls = []
+
+    class _FakeAction:
+        def __init__(self, joint_positions, joint_velocities):
+            self.joint_positions = np.array(joint_positions, dtype=float)
+            self.joint_velocities = np.array(joint_velocities, dtype=float)
+
+    class _FakeController:
+        def get_gains(self):
+            return np.zeros(len(dof_names), dtype=float), np.zeros(len(dof_names), dtype=float)
+
+        def set_gains(self, kp, kd):
+            self.kp, self.kd = kp, kd
+
+        def apply_action(self, action):
+            applied_actions.append(action)
+
+    class _FakeArticulation:
+        def __init__(self, prim_path, name):
+            self.prim_path = prim_path
+            self.name = name
+            self.dof_names = list(dof_names)
+            self._ctrl = _FakeController()
+
+        def initialize(self):
+            pass
+
+        def get_articulation_controller(self):
+            return self._ctrl
+
+        def set_joint_positions(self, pos):
+            set_positions_calls.append(np.array(pos, dtype=float))
+
+    class _FakeModel:
+        @staticmethod
+        def full_positions(names, q_rad_map):
+            return [float(q_rad_map.get(n, 0.0)) for n in names]
+
+    fake_grig = ModuleType("gripper_rig")
+    fake_grig.fanuc_asset = SimpleNamespace(select=lambda _args: [_FakeModel()])
+
+    fake_isaac = ModuleType("isaacsim")
+    fake_core = ModuleType("isaacsim.core")
+    fake_prims = ModuleType("isaacsim.core.prims")
+    fake_prims.SingleArticulation = _FakeArticulation
+    fake_utils = ModuleType("isaacsim.core.utils")
+    fake_types = ModuleType("isaacsim.core.utils.types")
+    fake_types.ArticulationAction = _FakeAction
+
+    monkeypatch.setitem(sys.modules, "pxr", fake_pxr)
+    monkeypatch.setitem(sys.modules, "gripper_rig", fake_grig)
+    monkeypatch.setitem(sys.modules, "isaacsim", fake_isaac)
+    monkeypatch.setitem(sys.modules, "isaacsim.core", fake_core)
+    monkeypatch.setitem(sys.modules, "isaacsim.core.prims", fake_prims)
+    monkeypatch.setitem(sys.modules, "isaacsim.core.utils", fake_utils)
+    monkeypatch.setitem(sys.modules, "isaacsim.core.utils.types", fake_types)
+
+    palletizer = pz.Palletizer(_Stage(), line, notify=lambda _msg: None, pose=lambda _path: None, spec=spec)
+    standby_deg = palletizer.planner.arm1_standby_joints()
+    assert np.allclose(palletizer.executor.current_q_deg, standby_deg, atol=1e-9)
+
+    palletizer._initialize()
+    expected_full = np.array(
+        [math.radians(float(v)) for v in standby_deg]
+        + [float(palletizer.executor.current_hook_m)] * len(fac.HOOK_JOINT_NAMES),
+        dtype=float,
+    )
+    assert len(set_positions_calls) == 1
+    assert np.allclose(set_positions_calls[0], expected_full, atol=1e-9)
+    assert len(applied_actions) == 1
+    assert np.allclose(applied_actions[0].joint_positions, expected_full, atol=1e-9)
+    assert np.allclose(applied_actions[0].joint_velocities, np.zeros_like(expected_full), atol=1e-12)
+    assert np.allclose(palletizer._handle["previous"], expected_full, atol=1e-9)
+
+    # First physics step after starting a drum plan must not jump from q=0
+    plan = palletizer.planner.plan_arm1_palletize(
+        "A", 0, drum_mass_kg=240.0,
+        pallet_surface_z_m=spec.deck_top_z, pickup_surface_z_m=line.belt_z, transfer_sec=spec.transfer,
+    )
+    palletizer.executor.start_plan(plan)
+    dt = 1.0 / 60.0
+    palletizer.physics_step(dt)
+    first_step_vel = applied_actions[-1].joint_velocities[:6]
+    # Smoothstep derivative near t=0 is tiny (<< 5 rad/s, vs ~103 rad/s bug before fix)
+    assert float(np.max(np.abs(first_step_vel))) < 1.0
+

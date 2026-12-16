@@ -1,0 +1,25 @@
+# 순찰로봇(Nova Carter)의 ROS 2 제어 연결 설정 (isaacsim/nova_carter/ros_control.py).
+# patrol_sim.sh --control ros (또는 PATROL_CONTROL=ros) 로 켭니다.
+# 받는 쪽은 ros2_ws/src/nuclear_fleet_nav 의 /patrol/{manager, navigator, inspector} 노드입니다.
+# 경계에서는 Isaac Sim 의 rclpy(Python 3.11)가 가진 표준 메시지만 씁니다 (std_msgs/String JSON, std_msgs/Bool).
+#
+# 토픽 (namespace 아래)
+#   Isaac Sim -> ROS
+#     layout          시설·보관 슬롯·순찰 거점 배치 1회 (transient local)
+#     state           telemetry_hz 마다: 제어 부분, run/estop/watchdog_hold, 현재 xy, 마스트 pan/pitch 각도, 지연 요약
+#     dose            telemetry_hz 마다 (dose): 하단(0.55 m)·상단(1.58 m) 2채널 선량률(mSv/h)과 xy
+#     cam/captures    촬영 완료 이벤트 (cam): 저장 PNG 경로, request_id, tier, pan/pitch, 동시 2채널 선량
+#     gates/state     telemetry_hz 마다 (gates): 순찰 에어록 북문·남문 개폐율·제염 단계·인터록 불변식
+#     gates/events    문 명령 승인/거절 이벤트 (gates)
+#   ROS -> Isaac Sim
+#     drive_cmd       {"seq": 정수, "mode": "IDLE|RUN|STOP|ESTOP", "run": bool, "estop": bool}
+#     estop           std_msgs/Bool 즉시 비상정지 래치
+#     cam/request     {"request_id", "reason", "zone_id", "viewpoint", "tier", "camera_pan_deg", "camera_pitch_deg"}
+#     gates/cmd       {"gate_id", "action": "OPEN|CLOSE", "robot_id", "from_quarantine": bool}
+namespace: "/patrol/sim"
+
+# drive_cmd 가 run=true 상태에서 이 시간(시뮬레이션 초) 넘게 끊기면 차체 바퀴를 즉시 정지(watchdog_hold)합니다.
+command_timeout_s: 1.0
+
+# dose · gates/state · state 발행 주기 (Hz)
+telemetry_hz: 2.0

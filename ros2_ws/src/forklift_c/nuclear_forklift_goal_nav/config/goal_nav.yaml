@@ -1,0 +1,11 @@
+# goal_nav 노드 파라미터 (nuclear_forklift_goal_nav/goal_nav_node.py)
+goal_nav:
+  ros__parameters:
+    namespace: "/forklift_c"                 # 액션 navigate · 서비스 stop · list_destinations · 토픽 pose · plan
+    sim_namespace: "/forklift_c/sim"         # Isaac Sim 쪽 토픽 (isaacsim/forklift_c/goal_nav/config/goal_nav.yaml 의 ros.namespace 와 같게)
+    frame_id: "map"                          # pose · plan 의 좌표계 (시설 좌표 = AMR 지도 좌표)
+    feedback_hz: 5.0                         # 액션 피드백 최대 주기 (바뀐 것만 보냄)
+    accept_timeout_s: 10.0                   # 명령을 보낸 뒤 Isaac Sim 이 accepted · queued 를 알릴 때까지
+    sim_timeout_s: 10.0                      # Isaac Sim 상태가 이만큼 오지 않으면 진행 중인 목표를 lost 로 (장면 불러오는 동안 멈출 수 있어 넉넉히)
+    unknown_grace_s: 3.0                     # Isaac Sim 상태에 목표가 없어진 뒤 끝 이벤트를 기다리는 시간
+    executor_threads: 16                     # 진행 중 · 줄 선 목표마다 스레드 하나를 씀

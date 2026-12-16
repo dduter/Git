@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>반입 라인 모니터</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="title">
+    <h1>반입 라인 모니터</h1>
+    <span id="run" class="muted"></span>
+  </div>
+  <div class="top-right">
+    <span id="conn" class="pill" role="status"><span class="dot"></span><span class="text">모니터 서버 연결 중</span></span>
+    <button id="theme" type="button" class="ghost" title="밝은 화면 / 어두운 화면">화면 밝기</button>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="공정">
+  <button type="button" class="tab" role="tab" id="tab-classify" data-tab="classify" aria-controls="panel-classify">
+    분류 <span class="sub">검사 · 게이트</span> <span class="count" data-count="classify"></span></button>
+  <button type="button" class="tab" role="tab" id="tab-pallet" data-tab="pallet" aria-controls="panel-pallet">
+    적재 <span class="sub">ARM #1 · Forklift C</span> <span class="count" data-count="pallet"></span></button>
+  <button type="button" class="tab" role="tab" id="tab-repack" data-tab="repack" aria-controls="panel-repack">
+    재포장 <span class="sub">ARM #2 · ARM #3</span> <span class="count" data-count="repack"></span></button>
+</nav>
+
+<!-- 분류: 검사 카메라 · 이상 탐지 · 라벨 판독 · 게이트 판정 -->
+<div id="panel-classify" class="panel" role="tabpanel" aria-labelledby="tab-classify">
+  <section id="tiles" class="tiles" aria-label="분류 요약"></section>
+
+  <section id="live" class="live" hidden aria-label="실시간 D455 영상">
+    <h2>실시간 D455</h2>
+    <div id="live-grid" class="live-grid"></div>
+  </section>
+
+  <main>
+    <section id="focus" class="focus" aria-live="polite"></section>
+
+    <section class="lanes" aria-label="라벨 종류별 드럼">
+      <div class="lane" data-lane="intermediate">
+        <h2><span class="kdot k-intermediate" aria-hidden="true"></span>중준위 <span class="count"></span></h2>
+        <ol class="lane-list"></ol>
+      </div>
+      <div class="lane" data-lane="low">
+        <h2><span class="kdot k-low" aria-hidden="true"></span>저준위 <span class="count"></span></h2>
+        <ol class="lane-list"></ol>
+      </div>
+      <div class="lane" data-lane="unknown">
+        <h2><span class="kdot k-unknown" aria-hidden="true"></span>판독 실패 · 대기 <span class="count"></span></h2>
+        <ol class="lane-list"></ol>
+      </div>
+    </section>
+
+    <details class="table-view">
+      <summary>표로 보기</summary>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th scope="col">드럼</th><th scope="col">라벨 종류</th><th scope="col">일련번호</th><th scope="col">판독</th>
+                <th scope="col" class="num">외형 최대 배율</th><th scope="col">외형</th><th scope="col">경로</th><th scope="col">상태</th>
+                <th scope="col">적재</th><th scope="col">재포장</th></tr>
+          </thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </div>
+    </details>
+  </main>
+</div>
+
+<!-- 적재: 직진(로봇 픽업)한 드럼을 ARM #1 이 등급별 팔레트에 놓고, 찬 팔레트를 Forklift C 가 저장 구역으로 -->
+<div id="panel-pallet" class="panel" role="tabpanel" aria-labelledby="tab-pallet" hidden>
+  <section id="tiles-pallet" class="tiles" aria-label="적재 요약"></section>
+  <section id="yard" class="yard" aria-label="팔레트 자리"></section>
+  <div class="stage-main">
+    <section id="focus-pallet" class="focus" aria-live="polite"></section>
+    <section class="stage-list" aria-label="적재 드럼">
+      <h2>적재 드럼 <span class="count" data-list-count="pallet"></span></h2>
+      <ol id="list-pallet" class="lane-list"></ol>
+    </section>
+  </div>
+</div>
+
+<!-- 재포장: 우회 터널로 간 드럼을 ARM #2 가 오버팩에 넣고 덮개를 덮고, ARM #3 가 볼트를 조임 -->
+<div id="panel-repack" class="panel" role="tabpanel" aria-labelledby="tab-repack" hidden>
+  <section id="tiles-repack" class="tiles" aria-label="재포장 요약"></section>
+  <div class="stage-main">
+    <section id="focus-repack" class="focus" aria-live="polite"></section>
+    <section class="stage-list" aria-label="재포장 드럼">
+      <h2>재포장 드럼 <span class="count" data-list-count="repack"></span></h2>
+      <ol id="list-repack" class="lane-list"></ol>
+    </section>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

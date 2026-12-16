@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>nuclear_bolt_fastening</name>
+  <version>0.1.0</version>
+  <description>ARM #3 (Doosan P3020 + 볼트 러너) 오버팩 볼트 체결 노드: 반입 라인 (Isaac Sim intake_line.sh)의 체결 정지 지점에 선 오버팩에 볼트를 대각 순서로 조이도록 작업 명령을 보내고, 다시 조이기 · 그만두기 · 체결 판정을 합니다 (IntakeArmTask 액션, task fasten).</description>
+  <maintainer email="noreply@rokey.local">wonjun</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>nuclear_interfaces</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

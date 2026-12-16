@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>nuclear_forklift_goal_nav</name>
+  <version>0.1.0</version>
+  <description>Forklift C 목적지 주행 노드: ForkliftNavigate 액션 (목적지 이름 또는 자세) 을 받아 Isaac Sim (isaacsim/forklift_c/goal_nav, goal_nav.sh --ros) 에 명령을 보내고, Isaac Sim 이 Hybrid A* 로 계획해 따라가는 진행 상황을 피드백 · 결과로 돌려줍니다. 지금 자세 · 계획 경로를 PoseStamped · Path 로 냅니다.</description>
+  <maintainer email="noreply@rokey.local">wonjun</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>nuclear_interfaces</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

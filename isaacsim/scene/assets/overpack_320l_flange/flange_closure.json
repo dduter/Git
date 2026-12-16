@@ -1,0 +1,96 @@
+{
+ "units": "m",
+ "up": "Z",
+ "origin": "bottom centre of the body",
+ "seat_z": 0.9550000000000001,
+ "flange_radius": 0.4,
+ "inner_radius": 0.34700000000000003,
+ "floor_z": 0.013000000000000001,
+ "bolt_circle_radius": 0.378,
+ "bolt_count": 8,
+ "bolt_xy": [
+  [
+   0.349226,
+   0.144654
+  ],
+  [
+   0.144654,
+   0.349226
+  ],
+  [
+   -0.144654,
+   0.349226
+  ],
+  [
+   -0.349226,
+   0.144654
+  ],
+  [
+   -0.349226,
+   -0.144654
+  ],
+  [
+   -0.144654,
+   -0.349226
+  ],
+  [
+   0.144654,
+   -0.349226
+  ],
+  [
+   0.349226,
+   -0.144654
+  ]
+ ],
+ "thread": {
+  "size": "M16",
+  "pitch": 0.002,
+  "hand": "right",
+  "depth": 0.013000000000000001,
+  "top_z": 0.9550000000000001,
+  "tighten": "clockwise seen from above"
+ },
+ "lid": {
+  "seat_local_z": 0.0,
+  "flange_thickness": 0.008,
+  "hole_radius": 0.00875,
+  "mass_kg": 31.8,
+  "spigot_radius": 0.34600000000000003,
+  "skirt": {
+   "radius": 0.34600000000000003,
+   "radial_play": 0.001,
+   "full_radius_below_seat": 0.026000000000000002,
+   "tip_radius": 0.332,
+   "tip_below_seat": 0.046
+  },
+  "grapple": {
+   "interface": "top of a 200 L drum (band), for the fanuc_m900ib700e radial hook gripper",
+   "top_local_z": 0.07,
+   "neck_radius": 0.28350000000000003,
+   "band_apex_radius": 0.3075,
+   "band_apex_local_z": 0.055,
+   "band_tip_radius": 0.28600000000000003,
+   "band_tip_local_z": 0.042
+  },
+  "carried_bolt": {
+   "origin_local_z": 0.018000000000000002,
+   "tip_below_seat": 0.021
+  },
+  "stack_pitch": 0.092
+ },
+ "bolt": {
+  "across_flats": 0.024,
+  "head_height": 0.01,
+  "thread_length": 0.025,
+  "pilot_length": 0.004,
+  "simulation_mass_kg": 0.5,
+  "frame": "asset origin is the top of the head; the asset is placed upside down (rotateX 180)",
+  "loose_origin_z": 0.99,
+  "loose_head_top_z": 0.99,
+  "seated_origin_z": 0.973,
+  "seated_head_top_z": 0.973,
+  "seated_yaw_deg": 0.0,
+  "travel": 0.017,
+  "turns": 8.5
+ }
+}

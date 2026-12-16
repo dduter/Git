@@ -1,0 +1,19 @@
+# 빌드 맥락(저장소 루트)에서 Dockerfile 이 COPY 하는 것만 남깁니다 (BuildKit: <Dockerfile>.dockerignore).
+**
+!ros2_ws/src/drum_vision
+!isaacsim/scene/intake_inspection
+!isaacsim/scene/facility/config/facility_zones.yaml
+!isaacsim/scene/assets/drum_overpack_band/textures/label_base_intermediate.png
+!isaacsim/scene/assets/drum_overpack_band/textures/label_base_low.png
+!isaacsim/scene/assets/drum_overpack_band/textures/op320_sticker_albedo.png
+!isaacsim/scene/assets/drum_overpack_band/textures/label_digits.png
+
+# 그 안에서도 뺄 것: 가중치 (4.4 GB, run.sh 가 붙임), 모델용 venv, 산출물, 캐시
+isaacsim/scene/intake_inspection/models/weights
+isaacsim/scene/intake_inspection/.venv-models
+**/artifacts
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+ros2_ws/src/drum_vision/build
+ros2_ws/src/drum_vision/*.egg-info

@@ -1,0 +1,37 @@
+# 순찰로봇 ROS 2 제어 노드의 파라미터 (launch/patrol.launch.py 가 넘김). 노드는 /patrol 네임스페이스에 뜹니다.
+# project 브랜치 ros2_ws/src/nuclear_intake/config/intake.yaml 과 동일한 구조입니다.
+/patrol/manager:
+  ros__parameters:
+    sim_namespace: "/patrol/sim"
+    navigator_status_topic: "/patrol/navigator/status"
+    navigator_events_topic: "/patrol/navigator/events"
+    inspector_status_topic: "/patrol/inspector/status"
+    inspector_verdict_topic: "/patrol/inspector/verdict"
+    auto_start: false            # true 면 하위 노드가 READY 되자마자 순찰 시작. false 면 /patrol/manager/start 로 시작
+    continuous_patrol: false     # true 면 완료 후 continuous_interval_sec 뒤 재출발
+    continuous_interval_sec: 600.0
+    default_zones: ["B", "A", "Q2", "Q1"]
+    default_laps: 1
+    offline_timeout_sec: 3.0
+    status_hz: 1.0
+
+/patrol/navigator:
+  ros__parameters:
+    sim_namespace: "/patrol/sim"
+    manager_mode_topic: "/patrol/manager/patrol_mode"
+    facility_zones_file: "facility_zones.yaml"
+    nav_timeout_sec: 120.0
+    bay_dwell_sec: 0.0
+    default_zones: ["B", "A", "Q2", "Q1"]
+    default_laps: 1
+    pallet_inspection_enabled: true
+    inspector_rpc_timeout_sec: 45.0
+    max_goal_reject_retries: 15
+    status_hz: 2.0
+
+/patrol/inspector:
+  ros__parameters:
+    sim_namespace: "/patrol/sim"
+    facility_zones_file: "facility_zones.yaml"
+    capture_timeout_sec: 25.0
+    status_hz: 1.0

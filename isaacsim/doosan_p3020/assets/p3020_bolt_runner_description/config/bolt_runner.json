@@ -1,0 +1,123 @@
+{
+ "units": "m, kg",
+ "flange_link": "link_6",
+ "tool_frame": "origin on the flange face, +Z out of the flange",
+ "tcp": {
+  "link": "bolt_runner_tcp",
+  "xyz_m": [
+   0.0,
+   0.0,
+   0.32
+  ],
+  "rpy_deg": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "meaning": "socket mouth with the spring relaxed",
+  "doosan_set_tcp_mm_deg": [
+   0.0,
+   0.0,
+   320.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "tool_weight_kg": 3.822,
+ "tool_cog_m": [
+  0.0029,
+  0.0028,
+  0.1068
+ ],
+ "joints": {
+  "slide": "bolt_runner_slide",
+  "spindle": "bolt_runner_spindle"
+ },
+ "slide": {
+  "stroke": 0.04,
+  "spring_n_per_m": 1000.0,
+  "damping_n_s_per_m": 20.0,
+  "socket_mouth_z_retracted": 0.28,
+  "socket_mouth_z_extended": 0.32
+ },
+ "spindle": {
+  "positive": "clockwise seen from behind the tool: tightens a right-hand bolt",
+  "max_torque_nm": 60.0,
+  "max_rpm": 300.0
+ },
+ "socket": {
+  "across_flats": 0.0246,
+  "pocket_depth": 0.009,
+  "outer_radius": 0.017,
+  "fits": "M16 hex head, 24 mm"
+ },
+ "camera": {
+  "model": "Intel RealSense D455",
+  "usd": "scene/assets/sensors/nvidia_realsense/Isaac/Sensors/Intel/RealSense/rsd455.usd",
+  "link": "d455_bracket",
+  "usd_mount": {
+   "prim": "realsense_d455",
+   "translate": [
+    0.0,
+    0.065,
+    0.044
+   ],
+   "rotateZYX_deg": [
+    -90.0,
+    0.0,
+    -90.0
+   ],
+   "note": "as on the M0609 lesson robot: RSD455 rigid body API removed, Imu_Sensor inactive"
+  },
+  "mass_kg": 0.103,
+  "bracket_and_camera_kg": 0.2217,
+  "view": "along the spindle (+Z of the tool frame); image up = +Y, image right = -X of the tool frame",
+  "field_of_view_deg": [
+   90.5,
+   64.9
+  ],
+  "frames": {
+   "camera_link": {
+    "xyz_m": [
+     0.0475,
+     0.065,
+     0.044
+    ],
+    "axes": "x forward, y left, z up",
+    "prim": "RSD455/Camera_OmniVision_OV9782_Left"
+   },
+   "camera_depth_optical_frame": {
+    "xyz_m": [
+     0.0475,
+     0.065,
+     0.044
+    ],
+    "prim": "RSD455/Camera_OmniVision_OV9782_Left"
+   },
+   "camera_color_optical_frame": {
+    "xyz_m": [
+     -0.0115,
+     0.065,
+     0.044
+    ],
+    "prim": "RSD455/Camera_OmniVision_OV9782_Color"
+   }
+  },
+  "pseudo_depth_prim": {
+   "prim": "RSD455/Camera_Pseudo_Depth",
+   "xyz_m": [
+    0.0,
+    0.065,
+    0.044
+   ],
+   "note": "body centre: 47.5 mm from camera_depth_optical_frame"
+  },
+  "color_optical_to_tcp_m": [
+   -0.0115,
+   0.065,
+   0.276
+  ],
+  "color_optical_to_tcp_meaning": "the TCP seen in camera_color_optical_frame (x right, y down, z forward)"
+ }
+}

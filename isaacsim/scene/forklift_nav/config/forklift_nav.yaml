@@ -1,0 +1,184 @@
+# Forklift B 단독 주행 (forklift.sh): 반입 라인 맵에서 로봇팔 3 대를 빼고 지게차만, AMR 지도로 Hybrid A* 경로 -> Stanley + 속도 PID 추종.
+#
+# 자세는 기준점 P (고정 축 = 앞 롤러 가운데)와 지게차 방향(포크가 향하는 쪽, +X = 0 도). forklift_b/path_tracking 과 같은 규약.
+# 자리(팔레트 · 문 · 스택)는 facility/config/facility_zones.yaml 을 읽습니다.
+
+scene:
+  line_usd: "facility/facility_intake_line.usd"   # scene/ 기준. intake_line.sh 가 만드는 재생용 USD (없으면 intake_line.sh --rebuild)
+  remove_prims:                                      # 뺄 로봇 (매니퓰레이터 3 대와 그리퍼 · 장착 조인트). 받침대는 남김
+    - "/World/Robots/ARM1_Fanuc700E"
+    - "/World/Robots/ARM1_RadialGripper"
+    - "/World/Robots/ARM1_Fanuc700E_gripper_mount"
+    - "/World/Robots/ARM2_Fanuc700E"
+    - "/World/Robots/ARM2_RadialGripper"
+    - "/World/Robots/ARM2_Fanuc700E_gripper_mount"
+    - "/World/Robots/ARM3_P3020"
+  scripted_prims:                                    # 라인을 돌리는 behavior script 를 끔 (재생해도 컨베이어 · 로봇 제어가 돌지 않게)
+    - "/World/Facility/Conveyors/IntakeLine"
+  forklift_path: "/World/Robots/ForkliftB"
+  # 리프트 링크 충돌 형상: forklift_b/assets/lift_collision 의 볼록 조각 (forklift_rig.install_lift_collision_shapes, 세션 레이어).
+  # 장면 USD 의 예전 상자(TineLeft · TineRight · LiftCarriage)는 끕니다. 그 상자들은 lift 링크의 -90 도 회전을 빼먹어 지게차
+  # 왼쪽 옆으로 나가 있었고, LiftCarriage (1.7 m3) 가 밀도 기본값으로 1.7 t 이 되어 차체를 왼쪽으로 4.3 도 기울였습니다.
+  # cab (포크 뿌리 위 운전석 틀) 을 넣으면 --insert 는 팔레트 앞면이 운전석 앞면에 닿기 직전에 멈춥니다 (dock.insert_clearance_m).
+  lift_collision_groups: ["fork_left", "fork_right", "carriage", "cab"]
+  pallet_prims:                                      # --pallets 에 없는 것은 끔
+    a: "/World/Robots/IntakePallets/LoadA"
+    b: "/World/Robots/IntakePallets/LoadB"
+  physics_hz: 60
+  stage_obstacles: true                              # 장면 충돌체(바닥 위 0.06 ~ 2.6 m)를 격자에 한 번 더 더함
+  stage_z_range_m: [0.06, 2.6]
+  stage_skip_prefix: ["/World/Robots/ForkliftB", "/World/defaultGroundPlane"]
+
+map:
+  yaml: "ros2_ws/src/nuclear_fleet_nav/maps/facility.yaml"   # 저장소 기준. Nova Carter Nav2 가 쓰는 지도 (0.05 m, 43.2 x 24 m)
+
+extra_obstacles:                                     # AMR 지도에는 비어 있지만 반입 라인 장면에는 있는 것
+  closed_doors: ["clean_auto_door", "quarantine_auto_door"]   # 문을 여는 제어기가 없어서 닫힌 채
+  pallet_stacks: ["arm1_pallet_stack", "empty_pallet_stack"]
+
+vehicle:                                             # forklift_b/path_tracking/config/tracking.yaml 과 같은 값
+  steer_axis_x_m: 0.5775
+  fixed_axle_x_m: -0.814
+  fork_center_x_m: -1.44
+  wheel_radius_m: 0.158
+  steer_limit_rad: 0.82
+  steer_rate_rad_s: 1.2
+  forward_wheel_sign: -1.0
+  body_mass_kg: 2500.0
+  spawn_z_m: 0.05
+
+footprint:                                           # 차체 외곽 (P 기준). 경로 계획이 지키는 크기
+  front_m: 1.332                                     # 포크 끝 (lift x -2.146)
+  rear_m: 1.699                                      # 차체 뒤 (body x +0.885)
+  half_width_m: 0.565                                # body y ±0.565
+  margin_m: 0.15                                     # 사방 여유
+  n_discs: 4
+
+planner:                                             # Hybrid A* (hybrid_astar.py)
+  xy_res_m: 0.25                                     # 상태 격자 크기 (= 휴리스틱 격자)
+  heading_bins: 72                                   # 5 도
+  step_m: 0.6                                        # 한 번에 가는 호 길이
+  kappa_ratio: 0.7                                   # 계획 곡률 상한 = 이 비율 x 최대 조향 곡률 (0.7 x 0.77 = 0.54 1/m, 반지름 1.85 m)
+  n_curvatures: 5
+  allow_reverse: true
+  reverse_cost: 2.0
+  switch_cost_m: 6.0
+  steer_cost: 0.4
+  steer_change_cost: 0.6
+  heuristic_weight: 1.3
+  sub_samples: 4
+  connect_dist_m: 10.0
+  connect_every: 5
+  goal_tol_m: 0.30
+  goal_tol_deg: 6.0
+  max_expansions: 200000
+  max_time_s: 60.0
+
+dock:
+  standoff_m: 0.30                                   # pre_dock: 포크 끝 ~ 팔레트 앞면
+  run_in_m: 2.0                                      # A* 목표(approach) ~ pre_dock 곧은 진입
+  run_in_speed_mps: 0.30
+  insert_speed_mps: 0.15                             # --insert: 포크를 팔레트에 끼우는 속도
+  insert_clearance_m: 0.03                           # --insert 끝: 팔레트 앞면 ~ 운전석(cab) 앞면. cab 을 안 넣으면 포크 가운데 = 팔레트 가운데
+
+start:
+  clearance_m: 0.30                                  # 무작위 출발 자세의 여유 (footprint.margin 에 더해)
+  min_goal_dist_m: 6.0
+  region: null                                       # [x0, y0, x1, y1] 로 출발 범위를 좁힘 (null 이면 지도 전체 중 닿을 수 있는 곳)
+
+speed:
+  forward_max_mps: 0.8
+  reverse_max_mps: 0.3
+  min_mps: 0.08
+  lateral_accel_mps2: 0.30
+  accel_mps2: 0.30
+  decel_mps2: 0.40
+  steer_rate_frac: 0.6                               # 기준 조향이 바뀌는 빠르기 <= 이 비율 x 조향 속도 한계 (1.2 rad/s) 가 되게 속도를 낮춤
+  steer_rate_window_m: 0.5                           # 조향 변화를 재는 길이 (원호 조각이 바뀌는 곳의 계단을 이 길이로 나눔)
+
+path_gen:
+  ds_m: 0.05
+  tangent_scale: 1.0
+  continuity: g1                                     # g2 (--smooth) 면 5 차 Hermite 로 곡률이 이어지게
+  g2_min_clearance_m: 0.10                           # g2 궤적의 차체 여유가 이보다 (또는 g1 보다) 작으면 g1 로 되돌림
+
+controllers:                                         # 조향 (횡방향). 어느 것을 쓸지는 tracking.controller 또는 --controllers
+  stanley:
+    k_cte: 1.2
+    k_heading: 1.0
+    k_soft_mps: 0.4
+    k_i_cte: 0.05                                    # 옆 오차 적분 (rad / (m s)), 0 이면 원래 Stanley
+    i_cte_limit_rad: 0.10
+  lqi:                                               # LQR + 곡률 앞먹임 + 옆 오차 거리 적분 (forklift_b/path_tracking/trackers.py)
+    max_int_m2: 0.15                                 # Bryson 가중치 = 1 / 허용 크기². 옆 오차 거리 적분 (m · m)
+    max_cte_m: 0.10                                  # 옆 오차 (m)
+    max_heading_rad: 0.15                            # 진행 방향 오차 (rad)
+    max_curv_err: 1.0                                # 실제 곡률 - 경로 곡률 (1/m)
+    max_curv_cmd: 0.20                               # 입력: 곡률 보정 (1/m)
+    steer_tau_s: 0.08                                # 모델의 조향 1 차 지연
+    speed_floor_mps: 0.15                            # 이득을 풀 최저 속도
+    speed_step_mps: 0.05                             # 이득 표의 속도 간격
+    ff_preview_s: 0.10                               # 곡률 앞먹임을 이 시간 x 속도만큼 앞에서 읽음
+    i_limit_curv: 0.15                               # 적분항이 낼 수 있는 곡률 (1/m), 조향으로 약 0.21 rad
+  mpc:                            # offset-free LTV-MPC (외란 추정 칼만 필터 + ADMM QP, trackers.py · qp.py)
+    horizon_steps: 25              # 앞 25 걸음 x 0.08 s = 2 s
+    step_s: 0.08
+    max_cte_m: 0.03               # Bryson 가중치 (호 길이 기준): 옆 오차 (0.10 이면 급한 곡선 뒤 짧은 직선에서 끝 옆 오차 2.6 cm 남음)
+    max_heading_rad: 0.15         # 방향 오차
+    max_curv_dev: 0.20            # 입력 - 정상 상태 입력 (1/m)
+    max_curv_rate_per_m: 1.0      # 곡률 변화율 (1/m²)
+    steer_tau_s: 0.08             # 모델의 조향 1 차 지연
+    speed_floor_mps: 0.15
+    kf_meas_cte_m: 0.01           # 칼만 필터 측정 잡음
+    kf_meas_heading_rad: 0.005
+    kf_meas_curv: 0.01
+    kf_proc_curv: 0.05            # 과정 잡음 (거리당)
+    kf_proc_dist: 0.02            # 외란 [옆 미끄럼, 곡률 치우침, 조향 치우침] 의 변화 (거리당)
+    disturbance_limit: 0.3
+    use_disturbance: 1.0          # 0 이면 외란 추정을 끔 (비교용)
+  dock:                           # *_dock: 구간 끝 곧은 부분에서 극좌표 자세 제어 (기준 제어기 이득은 그 이름의 것을 씀)
+    zone_m: 2.0                   # 끝에서 이 거리 안 (곧은 부분만)
+    k_alpha: 5.0                  # kappa = (k_alpha alpha + k_beta beta) / max(rho, rho_min). k_alpha > 1, k_beta < 0
+    k_beta: -4.0
+    rho_min_m: 0.25
+    line_tol_m: 0.02              # 경로가 끝 자세의 직선에서 이 거리 안 · 방향 차 line_heading_rad 안인 부분만 (곧은 진입)
+    line_heading_rad: 0.10
+    min_zone_m: 0.5               # 도킹 구역이 이보다 짧으면 자세 제어를 쓰지 않음
+    all_segments: 1.0             # 1 = 모든 구간 끝 (방향 전환 자리 포함), 0 = 마지막 구간만
+
+speed_pid:                                           # 속도 (종방향): 바퀴 선속도 = v_ref / cos(조향) + PID
+  kp: 0.6
+  ki: 0.4
+  kd: 0.02
+  i_limit: 0.3
+  out_limit: 0.5
+  d_filter_s: 0.05
+
+tracking:
+  controller: stanley                                # 조향 제어기 기본값: stanley · lqi · mpc · *_dock · pure_pursuit (--controllers 가 우선)
+  goal_tol_m: 0.05
+  stop_speed_mps: 0.03
+  align_tol_rad: 0.05
+  align_timeout_s: 3.0
+
+kinematic_model:                                     # run_cpu.py 의 구동기 지연
+  steer_time_constant_s: 0.08
+  speed_time_constant_s: 0.25
+  wheel_slip: 0.10                                   # 명령 바퀴 속도의 10 % 를 잃음 (속도 PID 가 메우는지 보려고)
+
+evaluation:
+  settle_m: 3.0
+  cte_ok_m: 0.10
+  heading_ok_deg: 3.0
+  timeout_factor: 3.0
+  timeout_extra_s: 30.0
+
+viewer:                                              # OpenCV 지도 창 (map_viewer.py, 시스템 python3 + OpenCV). 끄려면 --no-viewer
+  enabled: true
+  scale: 1.5                                         # 지도 한 칸 (0.05 m) = 1.5 픽셀 (창 1296 x 824)
+  rate_hz: 20                                        # 지게차 자세를 보내는 빈도 (시뮬레이션 시간 기준)
+  cpu_speed: 3.0                                     # --cpu 에서 창이 있을 때 실제 시간의 몇 배로 돌릴지 (0 이면 최대 속도)
+
+draw:
+  grid_step_m: 1.0                                   # 바닥에 그리는 격자 간격
+  footprint_every_m: 1.5                             # 계획 경로 위 차체 외곽을 이 간격으로

@@ -1,0 +1,145 @@
+# Forklift B 경로 추종 비교 (Pure Pursuit · Stanley) 설정.
+#
+# 기준점 P = 고정 축(앞 롤러 두 쌍) 가운데. 지게차 방향 = 포크가 향하는 월드 방향 (+X = 0 도, +Y = 90 도).
+# 경로의 웨이포인트 [x, y, 방향 도] 는 P 의 위치와 그 자리의 지게차 방향입니다.
+# 후진(reverse) 구간은 포크 반대쪽으로 갑니다 (진행 방향 = 지게차 방향 + 180 도).
+
+vehicle:                          # forklift_b.usd 에서 잰 몸체 좌표 (포크 쪽 = -X)
+  steer_axis_x_m: 0.5775          # back_wheel_swivel 축 (조향 + 구동 바퀴, 뒤)
+  fixed_axle_x_m: -0.814          # 앞 롤러 두 쌍 (x -0.910, -0.718) 의 가운데 = 고정 축. 축 거리 L = 1.39 m
+  fork_center_x_m: -1.44          # forklift_safety.FORK_CENTER_FROM_ORIGIN_M
+  wheel_radius_m: 0.158           # back_wheel 높이 0.316 m 의 절반
+  steer_limit_rad: 0.82           # USD 한계 ±60 도 (1.047). ForkliftRig 가 쓰는 0.82 rad 로 제한 -> 최소 회전 반지름 1.30 m
+  steer_rate_rad_s: 1.2           # 조향 명령 변화 한계
+  forward_wheel_sign: -1.0        # forklift_safety.ForkliftSafetySpec.forward_wheel_sign (포크 쪽 = 구동 관절 -)
+  body_mass_kg: 2500.0            # ForkliftRig 와 같게 (Isaac 실행에서만)
+  spawn_z_m: 0.05
+
+kinematic_model:                  # CPU 모델 (run_kinematic.py) 의 구동기 지연
+  steer_time_constant_s: 0.08
+  speed_time_constant_s: 0.25
+
+speed:                            # 기준 속도 프로파일 (두 제어기가 같이 씀)
+  forward_max_mps: 1.0            # 빈 포크 전진 (ForkliftSafetySpec.forward_empty_max_mps)
+  reverse_max_mps: 0.3            # 후진 (reverse_max_mps)
+  min_mps: 0.08
+  lateral_accel_mps2: 0.30
+  accel_mps2: 0.30
+  decel_mps2: 0.40
+
+controllers:
+  pure_pursuit:
+    lookahead_min_m: 1.2          # Ld = clip(min + gain x |v|, min, max)
+    lookahead_gain_s: 0.8
+    lookahead_max_m: 3.5
+  stanley:
+    k_cte: 1.2                    # atan(k e / (k_soft + |v|))
+    k_heading: 1.0
+    k_soft_mps: 0.4
+  lqi:                            # LQR + 곡률 앞먹임 + 옆 오차 거리 적분 (기준점 P, 호 길이 기준 모델, 속도별 이득)
+    max_int_m2: 0.15              # Bryson 가중치 = 1 / 허용 크기². 옆 오차 거리 적분 (m · m)
+    max_cte_m: 0.10               # 옆 오차 (m)
+    max_heading_rad: 0.15         # 진행 방향 오차 (rad)
+    max_curv_err: 1.0             # 실제 곡률 - 경로 곡률 (1/m)
+    max_curv_cmd: 0.20            # 입력: 곡률 보정 (1/m)
+    steer_tau_s: 0.08             # 모델의 조향 1 차 지연 (kinematic_model.steer_time_constant_s 와 같게)
+    speed_floor_mps: 0.15         # 이득을 풀 최저 속도 (더 느리면 이 속도의 이득)
+    speed_step_mps: 0.05          # 이득 표의 속도 간격
+    ff_preview_s: 0.10            # 곡률 앞먹임을 이 시간 x 속도만큼 앞에서 읽음 (조향 지연 보상)
+    i_limit_curv: 0.15            # 적분항이 낼 수 있는 곡률 (1/m), 조향으로 약 0.21 rad
+  mpc:                            # offset-free LTV-MPC (외란 추정 칼만 필터 + ADMM QP, trackers.py · qp.py)
+    horizon_steps: 25              # 앞 25 걸음 x 0.08 s = 2 s
+    step_s: 0.08
+    max_cte_m: 0.03               # Bryson 가중치 (호 길이 기준): 옆 오차 (0.10 이면 급한 곡선 뒤 짧은 직선에서 끝 옆 오차 2.6 cm 남음)
+    max_heading_rad: 0.15         # 방향 오차
+    max_curv_dev: 0.20            # 입력 - 정상 상태 입력 (1/m)
+    max_curv_rate_per_m: 1.0      # 곡률 변화율 (1/m²)
+    steer_tau_s: 0.08             # 모델의 조향 1 차 지연
+    speed_floor_mps: 0.15
+    kf_meas_cte_m: 0.01           # 칼만 필터 측정 잡음
+    kf_meas_heading_rad: 0.005
+    kf_meas_curv: 0.01
+    kf_proc_curv: 0.05            # 과정 잡음 (거리당)
+    kf_proc_dist: 0.02            # 외란 [옆 미끄럼, 곡률 치우침, 조향 치우침] 의 변화 (거리당)
+    disturbance_limit: 0.3
+    use_disturbance: 1.0          # 0 이면 외란 추정을 끔 (비교용)
+  dock:                           # *_dock: 구간 끝 곧은 부분에서 극좌표 자세 제어 (기준 제어기 이득은 그 이름의 것을 씀)
+    zone_m: 2.0                   # 끝에서 이 거리 안 (곧은 부분만)
+    k_alpha: 5.0                  # kappa = (k_alpha alpha + k_beta beta) / max(rho, rho_min). k_alpha > 1, k_beta < 0
+    k_beta: -4.0
+    rho_min_m: 0.25
+    line_tol_m: 0.02              # 경로가 끝 자세의 직선에서 이 거리 안 · 방향 차 line_heading_rad 안인 부분만 (곧은 진입)
+    line_heading_rad: 0.10
+    min_zone_m: 0.5               # 도킹 구역이 이보다 짧으면 자세 제어를 쓰지 않음
+    all_segments: 1.0             # 1 = 모든 구간 끝 (방향 전환 자리 포함), 0 = 마지막 구간만
+
+tracking:
+  goal_tol_m: 0.05                # 구간 끝 접선 방향으로 이만큼 앞이면 정지 시작
+  stop_speed_mps: 0.03            # 이보다 느리면 멈춘 것으로 봄
+  align_tol_rad: 0.05             # 방향 전환 뒤 출발 전 조향 맞춤 허용
+  align_timeout_s: 3.0
+
+path_gen:
+  ds_m: 0.05                      # 표본 간격
+  tangent_scale: 1.15             # Hermite 접선 크기 = 이 값 x 현 길이 (1.17 이면 4 분원에 가까움)
+  kappa_ratio_max: 0.6            # 무작위 경로 곡률 상한 = 이 비율 x 최대 조향 곡률 (0.6 x 0.77 = 0.46 1/m, 반지름 2.2 m)
+
+start_offset:                     # 출발 자세를 경로 시작에서 일부러 어긋나게 (수렴 확인)
+  lateral_m: 0.30                 # 진행 방향 왼쪽 +
+  heading_deg: 5.0
+
+evaluation:
+  settle_m: 5.0                   # 처음 이만큼은 출발 오프셋 수렴 구간으로 보고 정착 뒤 지표에서 뺌
+  cte_ok_m: 0.10
+  heading_ok_deg: 3.0
+  timeout_factor: 3.0             # 시간 상한 = 이 배수 x 기준 주행 시간 + timeout_extra_s
+  timeout_extra_s: 20.0
+
+isaac:                            # run_isaac.py 만 씀
+  physics_hz: 60
+  ground_static_friction: 0.85
+  ground_dynamic_friction: 0.75
+  drive_kd: 5.0e5                 # back_wheel_drive 속도 구동 (ForkliftRig 와 같게 kp 0)
+  speed_kp: 0.3                   # 바퀴 속도 = v_cmd / (r cos delta) + 속도 오차 PI
+  speed_ki: 0.5
+  settle_s: 0.6                   # 주행마다 자세를 옮긴 뒤 가만히 두는 시간
+  layout_gap_m: 8.0               # 경로들을 바닥 위에 겹치지 않게 y 로 늘어놓는 간격
+
+# 고정 경로. 이름: [구간, ...], 구간 = {dir: forward|reverse, poses: [[x, y, 방향 도], ...]}
+paths:
+  lane_change:                    # 3 m 차선 변경 (곡률 부호가 바뀜)
+    - {dir: forward, poses: [[0, 0, 0], [6, 0, 0], [14, 3, 0], [22, 3, 0]]}
+  s_curve:                        # 반지름 4 m 왼쪽 90 도 -> 오른쪽 90 도 (곡률이 계단처럼 뒤집힘)
+    - {dir: forward, poses: [[0, 0, 0], [6, 0, 0], [10, 4, 90], [14, 8, 0], [20, 8, 0]]}
+  loop:                           # 반지름 3 m 모서리의 닫힌 한 바퀴
+    - {dir: forward, poses: [[0, 0, 0], [10, 0, 0], [13, 3, 90], [10, 6, 180], [0, 6, 180], [-3, 3, 270], [0, 0, 360]]}
+  dock_kturn:                     # 북향 도크로 전진 진입 -> 후진으로 빠지며 서향 -> 전진으로 떠남 (방향 전환 두 번)
+    - {dir: forward, poses: [[0, 0, 0], [7, 0, 0], [10.5, 3.5, 90], [10.5, 6.5, 90]]}
+    - {dir: reverse, poses: [[10.5, 6.5, 90], [10.5, 4.5, 90], [14, 1, 180]]}
+    - {dir: forward, poses: [[14, 1, 180], [3, 1, 180]]}
+
+# 무작위 전진 경로 (같은 seed 면 같은 경로). 곡률이 path_gen.kappa_ratio_max 를 넘으면 다시 뽑음
+random_paths:
+  count: 3
+  seed: 2026
+  waypoints: 5
+  step_m: [5.0, 9.0]
+  turn_deg: [-80.0, 80.0]
+
+ilc:                              # 반복 학습 (ilc.py): ff <- Q[ff - gain * e(s + lead)]
+  gain: 1.0                       # rad/m
+  lead_m: 1.0
+  sigma_m: 0.4                    # Q 필터 (호 길이 가우시안)
+  ff_limit_rad: 0.3
+
+disturbance:                      # benchmark.py 의 외란 조건 (disturbance.py)
+  steer_tau_s: 0.15               # 참 조향 지연 (제어기 모델 0.08)
+  speed_tau_s: 0.25
+  steer_bias_rad: 0.03            # 바퀴 각 = 관절 + 0.03 rad (각도계는 모름)
+  curv_bias: 0.02                 # 방향 변화율에 v x 0.02 /m
+  lat_slip: 0.02                  # 옆 미끄럼 |v| x 2 %
+  wheel_slip: 0.10
+  noise_xy_m: 0.005
+  noise_heading_rad: 0.003
+  noise_steer_rad: 0.003
+  noise_v_mps: 0.01

@@ -1,0 +1,41 @@
+# Simulation-only Nav2 tolerances merged onto nav2_patrol.yaml when use_sim_time:=true.
+# Real-robot deployments (use_sim_time:=false) keep the strict values in nav2_patrol.yaml.
+# Note: collision_monitor.transform_tolerance is intentionally NOT relaxed (remains <= 0.8 s).
+
+amcl:
+  ros__parameters:
+    transform_tolerance: 1.5
+
+bt_navigator:
+  ros__parameters:
+    bt_loop_duration: 50
+    default_server_timeout: 2000
+    wait_for_service_timeout: 2000
+
+controller_server:
+  ros__parameters:
+    controller_frequency: 10.0
+    costmap_update_timeout: 1.0
+    failure_tolerance: 1.5
+    FollowPath:
+      transform_tolerance: 1.5
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      transform_tolerance: 1.5
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      transform_tolerance: 1.5
+
+behavior_server:
+  ros__parameters:
+    transform_tolerance: 1.5
+
+velocity_smoother:
+  ros__parameters:
+    smoothing_frequency: 10.0

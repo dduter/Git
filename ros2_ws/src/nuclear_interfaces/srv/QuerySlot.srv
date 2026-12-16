@@ -1,0 +1,9 @@
+string requested_lane      # "CLEAN" or "QUARANTINE"
+string requested_grade     # "A", "B", "C", or "Q"
+---
+bool available
+string assigned_zone       # "A", "B", "C", "Q1", "Q2", or "NONE"
+int32 slot_index           # 0..3 or -1
+geometry_msgs/Point slot_xy
+bool trigger_interlock     # True when all valid zones are full
+string message

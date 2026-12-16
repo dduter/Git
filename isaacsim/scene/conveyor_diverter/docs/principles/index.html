@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>반입 · 재포장 · 체결 라인 동작 원리</title>
+<meta name="claude:search" content="반입 라인 재포장 덮개 체결 Isaac Sim PhysX AnomalyDINO 허프 변환 RGB-D 손목 카메라 나사 관절 토크 정지 DLS 역기구학">
+<style>
+:root {
+  --bg: #f7f6f2;
+  --panel: #ffffff;
+  --panel-2: #f0eee8;
+  --ink: #1d1c1a;
+  --ink-2: #55524c;
+  --ink-3: #85817a;
+  --line: #d9d5cc;
+  --accent: #b4532a;
+  --accent-soft: #f6e3d8;
+  --cool: #2f6690;
+  --cool-soft: #dde9f2;
+  --good: #2e7d4f;
+  --good-soft: #dcefe3;
+  --warn: #9a6a00;
+  --warn-soft: #f6ebcf;
+  --code: #efece5;
+  --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.04);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171614;
+    --panel: #201f1c;
+    --panel-2: #292723;
+    --ink: #ecebe6;
+    --ink-2: #b9b5ad;
+    --ink-3: #8a867e;
+    --line: #3a3732;
+    --accent: #e08a5f;
+    --accent-soft: #3b2a21;
+    --cool: #7fb2d8;
+    --cool-soft: #1f2d38;
+    --good: #6cc08f;
+    --good-soft: #1d3127;
+    --warn: #e0b54f;
+    --warn-soft: #362d17;
+    --code: #2a2824;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.72 "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; word-break: keep-all; overflow-wrap: break-word;
+}
+.wrap { max-width: 1120px; margin: 0 auto; padding: 40px 24px 96px; display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 48px; }
+@media (max-width: 900px) { .wrap { grid-template-columns: 1fr; gap: 0; } nav.toc { display: none; } }
+nav.toc { position: sticky; top: 24px; align-self: start; font-size: 13.5px; line-height: 1.5; }
+nav.toc b { display: block; color: var(--ink-3); font-weight: 600; font-size: 12px; letter-spacing: .04em; margin-bottom: 10px; }
+nav.toc a { display: block; color: var(--ink-2); text-decoration: none; padding: 5px 0 5px 12px; border-left: 2px solid var(--line); }
+nav.toc a:hover { color: var(--accent); border-left-color: var(--accent); }
+header { margin-bottom: 36px; }
+.kicker { color: var(--accent); font-weight: 600; font-size: 13px; letter-spacing: .06em; }
+h1 { font-size: 34px; line-height: 1.25; margin: 8px 0 14px; letter-spacing: -.01em; }
+.lede { font-size: 17.5px; color: var(--ink-2); margin: 0 0 18px; }
+.meta { font-size: 13px; color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.meta code { font-size: 12.5px; }
+h2 { font-size: 24px; margin: 64px 0 6px; padding-top: 8px; letter-spacing: -.005em; scroll-margin-top: 16px; }
+h2 .num { color: var(--accent); margin-right: 10px; font-variant-numeric: tabular-nums; }
+.sub { color: var(--ink-3); margin: 0 0 20px; font-size: 14.5px; }
+h3 { font-size: 18px; margin: 34px 0 8px; }
+p { margin: 0 0 14px; }
+code { font-family: "JetBrains Mono", "D2Coding", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+.eq {
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", Georgia, serif; font-size: 17px;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--cool);
+  border-radius: 6px; padding: 12px 18px; margin: 12px 0 16px; overflow-x: auto; line-height: 1.9;
+}
+.eq .note { font-family: inherit; font-size: 13px; color: var(--ink-3); display: block; line-height: 1.5; font-family: "Pretendard", "Noto Sans KR", system-ui, sans-serif; }
+var { font-style: italic; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 22px 0 8px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow); }
+.card .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.card .k { font-size: 13px; color: var(--ink-2); line-height: 1.45; margin-top: 2px; }
+.card .s { font-size: 12px; color: var(--ink-3); margin-top: 6px; line-height: 1.4; }
+figure { margin: 20px 0 24px; }
+figure img { width: 100%; height: auto; display: block; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); }
+figure svg { width: 100%; height: auto; display: block; }
+figcaption { font-size: 13.5px; color: var(--ink-2); margin-top: 8px; line-height: 1.55; }
+figcaption b { color: var(--ink); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+@media (max-width: 700px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+.grid2 figure, .grid3 figure { margin: 0; }
+.figrow { margin: 20px 0 24px; }
+.panel-svg { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+table { width: 100%; border-collapse: collapse; margin: 14px 0 20px; font-size: 14.5px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 13px; color: var(--ink-3); font-weight: 600; background: var(--panel-2); }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.callout { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin: 16px 0 20px; }
+.callout.warn { background: var(--warn-soft); border-color: transparent; }
+.callout.good { background: var(--good-soft); border-color: transparent; }
+.callout.cool { background: var(--cool-soft); border-color: transparent; }
+.callout > b:first-child { display: block; margin-bottom: 4px; }
+ol.steps { counter-reset: s; list-style: none; padding: 0; margin: 14px 0 18px; }
+ol.steps > li { counter-increment: s; position: relative; padding: 2px 0 10px 40px; }
+ol.steps > li::before { content: counter(s); position: absolute; left: 0; top: 2px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+ul { padding-left: 20px; margin: 0 0 14px; }
+li { margin: 3px 0; }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; vertical-align: 1px; }
+.tag.ok { background: var(--good-soft); color: var(--good); }
+.tag.no { background: var(--warn-soft); color: var(--warn); }
+.tag.run { background: var(--cool-soft); color: var(--cool); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 0; }
+footer { color: var(--ink-3); font-size: 13px; margin-top: 18px; }
+svg text { font-family: "Pretendard", "Noto Sans KR", system-ui, sans-serif; }
+.svg-ink { fill: var(--ink); }
+.svg-ink2 { fill: var(--ink-2); }
+.svg-ink3 { fill: var(--ink-3); }
+.svg-box { fill: var(--panel-2); stroke: var(--line); }
+.svg-box-hot { fill: var(--accent-soft); stroke: var(--accent); }
+.svg-box-cool { fill: var(--cool-soft); stroke: var(--cool); }
+.svg-line { stroke: var(--ink-3); fill: none; }
+.svg-acc { stroke: var(--accent); fill: none; }
+.svg-coolline { stroke: var(--cool); fill: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav class="toc" aria-label="목차">
+  <b>목차</b>
+  <a href="#flow">1. 전체 흐름</a>
+  <a href="#sim">2. 시뮬레이션 바탕</a>
+  <a href="#inspect">3. 반입 검사</a>
+  <a href="#route">4. 분기 · 끝 구간 · ARM #1</a>
+  <a href="#locate">5. 받침 위치 재기</a>
+  <a href="#arm">6. 로봇 팔 경로</a>
+  <a href="#lid">7. 덮개 · 고정 관절</a>
+  <a href="#hough">8. 구멍 · 볼트 허프 변환</a>
+  <a href="#wrist">9. ARM #3 손목 카메라</a>
+  <a href="#screw">10. 나사 관절 · 토크 정지</a>
+  <a href="#perf">11. 프레임 속도</a>
+  <a href="#status">12. 검증 상태 · 한계</a>
+</nav>
+
+<main>
+<header>
+  <div class="kicker">ISAAC SIM 5.1 · 반입 라인</div>
+  <h1>반입 · 재포장 · 체결 라인은 어떻게 움직이나</h1>
+  <p class="lede">드럼이 들어와 검사를 받고, 파손 드럼은 핫셀로 우회해 320 L 오버팩에 담기고, 덮개를 덮은 뒤 볼트 8 개로 체결되기까지의 과정입니다. 단계마다 어떤 이론으로 판단하고 어떻게 구현했는지를 실제 실행 사진과 함께 정리했습니다.</p>
+  <div class="meta">
+    <span>실행 <code>bash isaacsim/scene/conveyor_diverter/intake_line.sh</code></span>
+    <span>코드 <code>isaacsim/scene/conveyor_diverter/</code> · <code>src/drum_vision/</code></span>
+    <span>2026-12-15 기준</span>
+  </div>
+  <div class="cards">
+    <div class="card"><div class="v">3 대</div><div class="k">로봇 팔<br>ARM #1 · #2 FANUC M-900iB, ARM #3 Doosan P3020</div></div>
+    <div class="card"><div class="v">0.05°</div><div class="k">몸체 구멍 위상 오차</div><div class="s">허프 변환, 실제 렌더 점검</div></div>
+    <div class="card"><div class="v">1.1–1.8 mm</div><div class="k">손목 카메라로 잰 볼트 위치 오차</div><div class="s">사용자 실행 3 회 (10:38–10:45), 8 개 중 7 개 검출</div></div>
+    <div class="card"><div class="v">24–31 FPS</div><div class="k">최근 실행의 프레임 속도</div><div class="s">11:00 로그, ROS 2 제어를 켠 실행</div></div>
+  </div>
+</header>
+
+<!-- 1 -->
+<section id="flow">
+<h2><span class="num">1</span>전체 흐름</h2>
+<p class="sub">본선은 검사 결과대로 드럼을 나누고, 핫셀 쪽은 파손 드럼을 오버팩에 담아 봉합니다.</p>
+<figure class="panel-svg">
+<svg viewBox="0 0 1000 330" role="img" aria-labelledby="flowT flowD">
+  <title id="flowT">라인 전체 흐름도</title>
+  <desc id="flowD">윗줄은 본선입니다: 투입 버퍼, 게이트 검사, 분기 1, 분기 2, 끝 구간 정지, ARM 1 팔레타이저, Load 자리. 분기 1에서 파손 또는 선량 초과 드럼은 아랫줄 핫셀로 내려갑니다: 우회 터널, 핫셀 받침, ARM 2가 오버팩에 넣기, ARM 2가 덮개 덮기, 체결 정지점, ARM 3 볼트 체결, 출구. 분기 2에서 겉면이 오염된 드럼은 제염 부스로 갑니다.</desc>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ink-3)"/></marker>
+    <marker id="ahA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+  </defs>
+  <text x="20" y="22" class="svg-ink3" font-size="12" font-weight="600">본선 (y ≈ 15.6 m, 벨트 0.32 m/s)</text>
+  <g font-size="13" text-anchor="middle">
+    <rect x="20" y="34" width="120" height="58" rx="8" class="svg-box"/><text x="80" y="58" class="svg-ink" font-weight="600">투입 버퍼</text><text x="80" y="77" class="svg-ink3" font-size="11.5">20 개 줄 서기</text>
+    <rect x="160" y="34" width="120" height="58" rx="8" class="svg-box-cool"/><text x="220" y="58" class="svg-ink" font-weight="600">게이트 검사</text><text x="220" y="77" class="svg-ink3" font-size="11.5">Cam1 · 입구 D455</text>
+    <rect x="300" y="34" width="120" height="58" rx="8" class="svg-box"/><text x="360" y="58" class="svg-ink" font-weight="600">분기 1</text><text x="360" y="77" class="svg-ink3" font-size="11.5">Bypass 스윙 암</text>
+    <rect x="440" y="34" width="120" height="58" rx="8" class="svg-box"/><text x="500" y="58" class="svg-ink" font-weight="600">분기 2</text><text x="500" y="77" class="svg-ink3" font-size="11.5">Decon 스윙 암</text>
+    <rect x="580" y="34" width="120" height="58" rx="8" class="svg-box"/><text x="640" y="58" class="svg-ink" font-weight="600">끝 구간 정지</text><text x="640" y="77" class="svg-ink3" font-size="11.5">x = 12.80 m</text>
+    <rect x="720" y="34" width="120" height="58" rx="8" class="svg-box"/><text x="780" y="58" class="svg-ink" font-weight="600">ARM #1</text><text x="780" y="77" class="svg-ink3" font-size="11.5">팔레타이저 37 s</text>
+    <rect x="860" y="34" width="120" height="58" rx="8" class="svg-box"/><text x="920" y="58" class="svg-ink" font-weight="600">Load A / B</text><text x="920" y="77" class="svg-ink3" font-size="11.5">중준위 · 저준위</text>
+  </g>
+  <g class="svg-line" stroke-width="1.6" marker-end="url(#ah)">
+    <line x1="140" y1="63" x2="158" y2="63"/><line x1="280" y1="63" x2="298" y2="63"/><line x1="420" y1="63" x2="438" y2="63"/>
+    <line x1="560" y1="63" x2="578" y2="63"/><line x1="700" y1="63" x2="718" y2="63"/><line x1="840" y1="63" x2="858" y2="63"/>
+  </g>
+  <text x="569" y="110" class="svg-ink3" font-size="11.5" text-anchor="middle">정상</text>
+  <!-- decon -->
+  <path d="M500 92 V 140" class="svg-line" stroke-width="1.6" marker-end="url(#ah)"/>
+  <rect x="440" y="142" width="120" height="40" rx="8" class="svg-box"/><text x="500" y="167" class="svg-ink" font-size="12.5" text-anchor="middle">제염 부스 (다음 공정)</text>
+  <text x="508" y="124" class="svg-ink3" font-size="11.5">겉면 오염</text>
+  <!-- bypass -->
+  <path d="M360 92 V 196 H 80 V 222" class="svg-acc" stroke-width="2" marker-end="url(#ahA)"/>
+  <text x="368" y="124" fill="var(--accent)" font-size="11.5">파손 · 선량 &gt; 2.0 mSv/h</text>
+  <text x="20" y="214" fill="var(--accent)" font-size="12" font-weight="600">핫셀 (재포장 · 덮개 · 체결)</text>
+  <g font-size="13" text-anchor="middle">
+    <rect x="20" y="226" width="120" height="58" rx="8" class="svg-box-hot"/><text x="80" y="250" class="svg-ink" font-weight="600">우회 터널</text><text x="80" y="269" class="svg-ink3" font-size="11.5">굽이 · 받침 빔</text>
+    <rect x="160" y="226" width="120" height="58" rx="8" class="svg-box-hot"/><text x="220" y="250" class="svg-ink" font-weight="600">핫셀 받침</text><text x="220" y="269" class="svg-ink3" font-size="11.5">위 RGB-D · 커튼</text>
+    <rect x="300" y="226" width="120" height="58" rx="8" class="svg-box-hot"/><text x="360" y="250" class="svg-ink" font-weight="600">ARM #2</text><text x="360" y="269" class="svg-ink3" font-size="11.5">오버팩에 넣기</text>
+    <rect x="440" y="226" width="120" height="58" rx="8" class="svg-box-hot"/><text x="500" y="250" class="svg-ink" font-weight="600">ARM #2</text><text x="500" y="269" class="svg-ink3" font-size="11.5">덮개 덮기</text>
+    <rect x="580" y="226" width="120" height="58" rx="8" class="svg-box-hot"/><text x="640" y="250" class="svg-ink" font-weight="600">체결 정지점</text><text x="640" y="269" class="svg-ink3" font-size="11.5">손목 카메라 1 장</text>
+    <rect x="720" y="226" width="120" height="58" rx="8" class="svg-box-hot"/><text x="780" y="250" class="svg-ink" font-weight="600">ARM #3</text><text x="780" y="269" class="svg-ink3" font-size="11.5">볼트 8 개 체결</text>
+    <rect x="860" y="226" width="120" height="58" rx="8" class="svg-box"/><text x="920" y="250" class="svg-ink" font-weight="600">출구</text><text x="920" y="269" class="svg-ink3" font-size="11.5">에어록 · 도크</text>
+  </g>
+  <g class="svg-acc" stroke-width="1.6" marker-end="url(#ahA)">
+    <line x1="140" y1="255" x2="158" y2="255"/><line x1="280" y1="255" x2="298" y2="255"/><line x1="420" y1="255" x2="438" y2="255"/>
+    <line x1="560" y1="255" x2="578" y2="255"/><line x1="700" y1="255" x2="718" y2="255"/><line x1="840" y1="255" x2="858" y2="255"/>
+  </g>
+  <text x="500" y="312" class="svg-ink3" font-size="11.5" text-anchor="middle">빈 오버팩은 남쪽 레인에서 올라와 적재 지점(11.95, 5.20)에 서고, 덮개를 덮은 뒤 동쪽 체결 정지점(13.41, 5.20)으로 갑니다</text>
+</svg>
+<figcaption><b>그림 1.</b> 라인 흐름. 윗줄은 본선 (투입 · 검사 · 분기 · ARM #1 적재) 이고, 아랫줄은 핫셀 구간 (오버팩에 넣기, 덮개, 볼트 체결) 입니다. 팔레트 교체와 제염 루프는 이 그림에 없습니다.</figcaption>
+</figure>
+
+<figure class="panel-svg">
+<svg viewBox="0 0 820 560" role="img" aria-labelledby="cellT cellD">
+  <title id="cellT">핫셀 배치 평면도 (위에서 본 모습, 1 m = 100 px)</title>
+  <desc id="cellD">핫셀 안의 배치입니다. 서쪽에 드럼 받침(8.85, 4.0), 가운데에 ARM 2 받침대(10.30, 5.20), 그 북쪽에 덮개 받침(10.3, 7.2), 동쪽에 오버팩 적재 지점(11.95, 5.20), 더 동쪽에 체결 정지점(13.41, 5.20)과 그 북쪽의 ARM 3(13.15, 6.45)이 있습니다. 위 카메라는 받침 옆(8.60, 3.75), 적재 지점 위, 덮개 받침 위에 있습니다. 오버팩 레인은 남쪽에서 적재 지점으로 올라온 뒤 동쪽 출구로 갑니다.</desc>
+  <!-- map: x 7.6..15.6 -> 20..820 ; y 8.4..2.8 -> 20..580 ; px = 20 + (x-7.6)*100 ; py = 20 + (8.4-y)*100 -->
+  <defs>
+    <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--cool)"/></marker>
+    <pattern id="grid" width="100" height="100" patternUnits="userSpaceOnUse" x="20" y="20"><path d="M100 0 H0 V100" fill="none" stroke="var(--line)" stroke-width="0.8"/></pattern>
+  </defs>
+  <rect x="20" y="20" width="790" height="520" fill="url(#grid)"/>
+  <g class="svg-ink3" font-size="11">
+    <text x="20" y="554">7.6</text><text x="320" y="554">10.6</text><text x="620" y="554">13.6</text><text x="760" y="554">x (m)</text>
+    <text x="0" y="24">8.4</text><text x="0" y="324">5.4</text><text x="0" y="534">3.3</text>
+  </g>
+  <!-- overpack lane: south -> load -> east -->
+  <path d="M455 540 V 340 H 800" class="svg-coolline" stroke-width="14" stroke-opacity=".18"/>
+  <path d="M455 540 V 360" class="svg-coolline" stroke-width="2" marker-end="url(#ah2)"/>
+  <path d="M480 340 H 560" class="svg-coolline" stroke-width="2" marker-end="url(#ah2)"/>
+  <path d="M700 340 H 795" class="svg-coolline" stroke-width="2" marker-end="url(#ah2)"/>
+  <text x="463" y="525" fill="var(--cool)" font-size="12">오버팩 레인 (남쪽에서)</text>
+  <text x="712" y="330" fill="var(--cool)" font-size="12">출구</text>
+  <!-- tunnel arrival -->
+  <path d="M22 460 H 175" stroke="var(--accent)" stroke-width="2" marker-end="url(#ahA)" fill="none"/>
+  <text x="26" y="452" fill="var(--accent)" font-size="12">우회 터널에서</text>
+  <!-- stand -->
+  <circle cx="145" cy="460" r="30.5" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5"/>
+  <text x="145" y="510" class="svg-ink" font-size="12.5" text-anchor="middle" font-weight="600">핫셀 받침</text>
+  <text x="145" y="526" class="svg-ink3" font-size="11" text-anchor="middle">(8.85, 4.00)</text>
+  <!-- arm2 -->
+  <polygon points="273,302 307,302 317,320 307,338 273,338 263,320" class="svg-box" stroke-width="1.5"/>
+  <text x="290" y="324" class="svg-ink" font-size="12" text-anchor="middle" font-weight="700">#2</text>
+  <text x="290" y="360" class="svg-ink3" font-size="11" text-anchor="middle">ARM #2 (10.30, 5.20)</text>
+  <!-- lid stand -->
+  <circle cx="290" cy="140" r="36" fill="var(--panel-2)" stroke="var(--ink-3)" stroke-width="1.5"/>
+  <circle cx="290" cy="140" r="30" fill="none" stroke="var(--ink-3)" stroke-dasharray="3 3"/>
+  <text x="290" y="96" class="svg-ink" font-size="12.5" text-anchor="middle" font-weight="600">덮개 받침 4 장</text>
+  <text x="290" y="194" class="svg-ink3" font-size="11" text-anchor="middle">(10.30, 7.20)</text>
+  <!-- load -->
+  <circle cx="455" cy="340" r="37" fill="var(--cool-soft)" stroke="var(--cool)" stroke-width="1.5"/>
+  <text x="455" y="300" class="svg-ink" font-size="12.5" text-anchor="middle" font-weight="600">적재 지점</text>
+  <text x="455" y="398" class="svg-ink3" font-size="11" text-anchor="middle">(11.95, 5.20)</text>
+  <!-- seal stop -->
+  <circle cx="601" cy="341" r="37" fill="var(--cool-soft)" stroke="var(--cool)" stroke-width="1.5"/>
+  <text x="601" y="398" class="svg-ink3" font-size="11" text-anchor="middle">(13.41, 5.20)</text>
+  <text x="601" y="414" class="svg-ink" font-size="12.5" text-anchor="middle" font-weight="600">체결 정지점</text>
+  <!-- arm3 -->
+  <polygon points="560,197 590,197 598,215 590,233 560,233 552,215" class="svg-box" stroke-width="1.5"/>
+  <text x="575" y="219" class="svg-ink" font-size="12" text-anchor="middle" font-weight="700">#3</text>
+  <text x="575" y="180" class="svg-ink3" font-size="11" text-anchor="middle">ARM #3 (13.15, 6.45)</text>
+  <!-- arm reach hints -->
+  <path d="M290 320 L 160 455" class="svg-line" stroke-dasharray="4 4"/>
+  <path d="M290 320 L 445 338" class="svg-line" stroke-dasharray="4 4"/>
+  <path d="M290 320 L 290 150" class="svg-line" stroke-dasharray="4 4"/>
+  <path d="M575 215 L 598 330" class="svg-line" stroke-dasharray="4 4"/>
+  <!-- cameras -->
+  <g fill="var(--good)">
+    <path d="M120 485 l12 -7 v14 z"/><rect x="108" y="480" width="12" height="10" rx="2"/>
+    <path d="M455 340 m-7 -6 h14 v12 h-14 z" opacity=".9"/>
+    <path d="M290 140 m-7 -6 h14 v12 h-14 z" opacity=".9"/>
+  </g>
+  <g font-size="11" fill="var(--good)" font-weight="600">
+    <text x="70" y="418">위 카메라 (8.60, 3.75)</text>
+    <text x="476" y="276">위 카메라</text>
+    <text x="330" y="132">위 카메라</text>
+    <text x="606" y="160">손목 카메라 (ARM #3)</text>
+  </g>
+  <!-- scale -->
+  <line x1="660" y1="500" x2="760" y2="500" stroke="var(--ink-2)" stroke-width="2"/>
+  <text x="710" y="492" class="svg-ink2" font-size="11" text-anchor="middle">1 m</text>
+</svg>
+<figcaption><b>그림 2.</b> 핫셀 배치. 축척은 맞췄고(1 칸 = 1 m), 점선은 팔이 오가는 곳입니다. 초록 표시는 카메라로, 위 RGB-D 3 대는 천장 높이 3.50 m에 브래킷으로 달려 있고 렌즈 높이는 3.35 m입니다. ARM #3의 카메라는 볼트 러너 공구에 달려 함께 움직입니다.</figcaption>
+</figure>
+</section>
+
+<!-- 2 -->
+<section id="sim">
+<h2><span class="num">2</span>시뮬레이션 바탕</h2>
+<p class="sub">물리 엔진, 벨트, 센서를 실제 설비에 가깝게 두되 30 FPS 안에 들어오도록 계산이 싼 방법을 골랐습니다.</p>
+
+<h3>물리 스텝</h3>
+<p>CPU PhysX의 TGS 솔버를 120 Hz로 돌리고, 렌더 프레임마다 물리를 두 번 진행합니다. 화면 한 프레임에 시뮬레이션 시간은 1/60 s 흐릅니다. 볼트를 실제 나사산 메시로 체결하려면 SDF 충돌이 필요하고 SDF는 GPU 다이내믹스에서만 돌아갑니다. 그런데 라인 전체를 GPU 솔버로 돌리면 너무 느려서, 라인은 CPU 그대로 두고 나사는 관절로 흉내 냈습니다(<a href="#screw">10절</a>).</p>
+
+<h3>벨트 · 센서 · 물체 상태</h3>
+<table>
+<tr><th>요소</th><th>구현</th><th>이유</th></tr>
+<tr><td>벨트</td><td><code>PhysxSurfaceVelocityAPI</code>: 벨트 표면에 접선 속도 0.32 m/s를 줌. 굽이는 회전 표면 속도</td><td>벨트를 실제로 움직이지 않고 마찰로 드럼을 나름. 물체 수가 늘지 않음</td></tr>
+<tr><td>광전 빔</td><td><code>IsaacLightBeamSensor</code> (PhysX 레이캐스트). <code>BeamGate</code>는 0.03 s보다 짧은 깜빡임을 버림</td><td>실제 투광 · 수광 센서처럼 "가렸다 / 열렸다"만 앎</td></tr>
+<tr><td>위치 커튼</td><td>여러 줄의 레이캐스트가 맞은 점들로 원을 맞춤 (<a href="#locate">5절</a>)</td><td>라이트 커튼으로 드럼 단면을 잼</td></tr>
+<tr><td>분기기</td><td>스윙 암을 kinematic <code>rotateZ</code>로 돌림</td><td>암은 정해진 각도로만 움직이면 되므로 동역학이 필요 없음</td></tr>
+<tr><td>드럼 · 오버팩</td><td>움직일 때만 dynamic, 서 있을 때나 팔이 들고 있을 때는 kinematic. 팔레트에 쌓인 드럼은 잠들게 둠</td><td>솔버가 다루는 물체 수를 줄임</td></tr>
+<tr><td>투입 버퍼</td><td>보이기만 하는 벨트 연장(약 15.6 m) 위에 kinematic 드럼 20 개를 0.75 m 간격으로 세워 두고, 투입 지점에 닿으면 dynamic으로 바꿈</td><td>줄 선 드럼이 물리 비용을 거의 쓰지 않음</td></tr>
+<tr><td>위 카메라</td><td>렌더 프로덕트를 꺼 두었다가 찍을 때만 켬. 6 프레임 데운 뒤 1 장, 깊이에 σ 2 mm 잡음</td><td>카메라 3 대가 매 프레임 렌더하지 않음</td></tr>
+</table>
+
+<p>드럼 종류는 시드로 정합니다. 12 초마다 한 개가 들어오며, 파손 21 %, 겉면 오염 10.5 %, 선량 이상치 15 % 비율로 섞입니다. 파손 종류는 <code>dents</code>, <code>dent_side</code>, <code>crushed_top</code>, <code>buckled</code>, <code>squashed</code> 다섯 가지이고, 찌그러진 모양 그대로 볼록 조각들로 충돌체를 만듭니다.</p>
+
+<figure>
+<img src="img/line_junctions.jpg" alt="본선의 분기 두 곳과 광전 빔, 우회 터널 입구가 보이는 렌더" loading="lazy" width="1280" height="720">
+<figcaption><b>그림 3.</b> 본선의 두 분기점 (재생용 USD 렌더). 노란 막대가 스윙 암이고, 벨트를 가로지르는 가는 빨간 선이 광전 빔입니다. 벨트 옆의 어두운 입구는 옆 벨트로 갈라진 드럼이 들어가는 통로입니다.</figcaption>
+</figure>
+</section>
+
+<!-- 3 -->
+<section id="inspect">
+<h2><span class="num">3</span>반입 검사: 정상만 배운 이상 탐지</h2>
+<p class="sub">파손 · 오염 사진을 모으기 어려워서, 정상 드럼만으로 기준을 세우고 기준에서 벗어나는 정도를 잽니다.</p>
+
+<h3>AnomalyDINO 점수</h3>
+<p>사전 학습된 DINOv2 ViT-S/14에 448 px 영상을 넣으면 14 px 패치마다 특징 벡터가 하나씩 나와, 32 × 32 = 1024 개가 됩니다. 정상 드럼 사진들의 패치 특징을 모두 모아 메모리 뱅크 <var>M</var>을 만들고, 새 사진의 패치마다 가장 가까운 정상 패치와의 코사인 거리를 잽니다. 학습하는 가중치는 없습니다.</p>
+<div class="eq">
+  <var>d<sub>i</sub></var> = 1 − mean<sub>top-k</sub> ( <var>f<sub>i</sub></var> · <var>m</var> ), <var>m</var> ∈ <var>M</var>  (특징은 단위 벡터)<br>
+  점수 <var>S</var> = 상위 1 % 패치의 <var>d<sub>i</sub></var> 평균,  이상 맵 = 패치 거리를 원래 해상도로 키운 뒤 가우시안 σ = 4
+  <span class="note">작은 흠 하나도 점수에 드러나도록 전체 평균 대신 상위 1 %를 씁니다.</span>
+</div>
+<p>임계값은 기준에 넣지 않은 정상 사진들의 점수 분포에서 정합니다. 평균에서 표준편차 4 배 떨어진 값과 최댓값의 1.05 배 가운데 큰 쪽입니다. 기준과 임계값은 Isaac Sim에서 찍은 드럼 120 개로 맞췄습니다.</p>
+<div class="eq"><var>τ</var> = max( <var>μ</var> + 4<var>σ</var>,  1.05 · max <var>S</var><sub>정상</sub> )</div>
+
+<h3>모양 채널: 깊이 영상도 같은 모델에</h3>
+<p>색 영상만 보면 그림자나 얼룩이 찌그러짐처럼 보입니다. 그래서 RGB-D의 깊이 영상을 영상으로 바꿔 같은 AnomalyDINO에 따로 넣습니다. 이것이 모양 채널이며 색과 조명에 영향을 받지 않습니다. 판정은 두 채널을 이렇게 나눠 씁니다.</p>
+<table>
+<tr><th>모양 채널</th><th>색 채널</th><th>판정</th><th>가는 곳</th></tr>
+<tr><td>이상</td><td>상관없음</td><td>파손</td><td>분기 1 → 우회 터널 → 재포장</td></tr>
+<tr><td>정상</td><td>이상</td><td>겉면 오염</td><td>분기 2 → 제염 부스</td></tr>
+<tr><td>정상</td><td>정상</td><td>선량 &gt; 2.0 mSv/h면 우회, 아니면 정상</td><td>우회 터널 또는 끝 구간 → ARM #1</td></tr>
+</table>
+
+<div class="figrow grid3">
+<figure><img src="img/insp_entrance_map.jpg" alt="입구 D455 깊이로 만든 모양 채널 이상 맵, 구겨진 드럼 윗부분이 빨갛게 표시됨" loading="lazy" width="549" height="640"><figcaption><b>그림 4a.</b> 드럼 #6 (buckled), 입구 D455. 위쪽 글자는 임계값 대비 배수로, 색 7.58 배, 모양 184 배입니다.</figcaption></figure>
+<figure><img src="img/insp_buckled_map.jpg" alt="Cam1 옆면 사진의 이상 맵, 구겨진 허리 부분이 빨갛게 표시됨" loading="lazy" width="865" height="800"><figcaption><b>그림 4b.</b> 같은 드럼을 Cam1로 본 옆면. 허리가 접힌 곳에 이상이 모입니다.</figcaption></figure>
+<figure><img src="img/insp_contam_map.jpg" alt="겉면 오염 드럼의 이상 맵, 흘러내린 얼룩을 따라 빨갛게 표시됨" loading="lazy" width="865" height="800"><figcaption><b>그림 4c.</b> 드럼 #12 (겉면 오염). 색 채널은 흘러내린 얼룩을 짚고, 모양 채널은 정상이라 오염으로 판정합니다.</figcaption></figure>
+</div>
+
+<h3>라벨 판독</h3>
+<p>라벨은 OpenCV로 읽습니다. 라벨 사각형을 찾아 원근을 펴고, 기준 그림과 맞춰 등급(중준위 · 저준위)을 정하고, 바코드(zxing)와 숫자 일련번호를 읽어 DB와 비교합니다. 숫자는 원통 펴기와 평면 펴기 두 방법으로 읽어 <b>둘이 같을 때만</b> 믿고, 애매하면 추측하지 않고 <code>RETAKE</code>를 냅니다. 결과는 <code>PASS</code>, <code>MISMATCH</code>(종류가 다름), <code>UNREGISTERED</code>(DB에 없음), <code>CODE_CONFLICT</code>(바코드와 숫자가 다름), <code>RETAKE</code> 가운데 하나입니다. 라인에서는 라벨을 세 장(<code>label_065</code> · <code>075</code> · <code>085</code>) 찍고, DB와 맞은 결과, 어긋난 결과, 다시 찍기 순으로 하나를 고릅니다.</p>
+<div class="figrow grid2">
+<figure><img src="img/insp_buckled.jpg" alt="Cam1이 찍은 구겨진 드럼 옆면과 라벨" loading="lazy" width="900" height="562"><figcaption><b>그림 5a.</b> Cam1 원본 (드럼 #6). 라벨이 구겨진 면에 붙어 있습니다.</figcaption></figure>
+<figure><img src="img/insp_label.jpg" alt="라벨 판독 결과, 초록 사각형으로 라벨을 찾음" loading="lazy" width="900" height="562"><figcaption><b>그림 5b.</b> 드럼 #2 판독. 초록 상자는 DB와 맞은 라벨입니다 (중준위, 2026001002, PASS).</figcaption></figure>
+</div>
+</section>
+
+<!-- 4 -->
+<section id="route">
+<h2><span class="num">4</span>분기 · 끝 구간 · ARM #1</h2>
+<p class="sub">검사 결과는 드럼 번호에 붙어 다니고, 빔이 가려질 때마다 그 드럼의 판정대로 암을 움직입니다.</p>
+<ol class="steps">
+<li><b>판정 대기열.</b> 게이트에서 나온 판정은 드럼 순서대로 줄을 섭니다(FIFO). 벨트 위 드럼은 순서를 바꾸지 않으므로, 분기 앞 빔이 가려질 때 대기열 맨 앞의 판정이 지금 온 드럼의 판정입니다.</li>
+<li><b>스윙 암.</b> 판정이 우회나 제염이면 드럼이 닿기 전에 암을 벨트 위로 돌려 옆 벨트로 밀어 보냅니다. 드럼이 지나간 빔이 열리면 암을 되돌립니다.</li>
+<li><b>끝 구간 정지.</b> 끝 구간 벨트는 픽업 빔이 가려지면 0.3 s 동안 속도를 선형으로 줄여 x = 12.80 m에 세웁니다. 최근 실행에서는 3–5 mm 안에 섰습니다. 팔이 드럼을 집어 가면 다시 돌립니다.</li>
+<li><b>ARM #1 팔레타이저.</b> 레이디얼 그리퍼의 갈고리 4 개로 드럼을 걸어 들어 올립니다. 먼저 약 100 mm 시험 들기로 들렸는지와 기울기를 보고(최근 실행 107 mm, 0.1°) Load A(중준위) 또는 Load B(저준위)의 빈자리에 놓습니다. 한 번에 약 37 s 걸립니다.</li>
+</ol>
+<figure>
+<img src="img/diverter_frames.jpg" alt="분기 1의 스윙 암이 드럼을 옆 벨트로 밀어내는 연속 프레임 16 장" loading="lazy" width="1280" height="800">
+<figcaption><b>그림 6.</b> 분기 1의 스윙 암이 파손 드럼을 우회 벨트로 돌리는 연속 프레임 (왼쪽 위에서 오른쪽 아래 순서).</figcaption>
+</figure>
+</section>
+
+<!-- 5 -->
+<section id="locate">
+<h2><span class="num">5</span>받침 위치 재기: 커튼 원 맞춤과 위 RGB-D</h2>
+<p class="sub">ARM #2가 드럼을 집으려면 받침에 선 드럼의 중심, 높이, 기울기를 mm 단위로 알아야 합니다.</p>
+
+<h3>원 맞춤 (커튼 레이캐스트)</h3>
+<p>커튼 빔이 맞힌 점 <var>p<sub>k</sub></var> = (<var>x<sub>k</sub></var>, <var>y<sub>k</sub></var>)에 원을 네 단계로 맞춥니다.</p>
+<ol class="steps">
+<li><b>대수적 맞춤 (Kåsa).</b> <var>x</var>² + <var>y</var>² + <var>Dx</var> + <var>Ey</var> + <var>F</var> = 0이 선형이므로 최소제곱 한 번으로 풀립니다. 중심 (−<var>D</var>/2, −<var>E</var>/2), 반지름 √(<var>D</var>²/4 + <var>E</var>²/4 − <var>F</var>). 빠르지만 호가 짧으면 치우칩니다.</li>
+<li><b>기하학적 맞춤.</b> 앞의 답에서 시작해 실제 거리 잔차 Σ(‖<var>p<sub>k</sub></var> − <var>c</var>‖ − <var>r</var>)²를 가우스-뉴턴으로 줄입니다.</li>
+<li><b>이상점 제거.</b> 잔차가 큰 점(옆 물체, 띠 모서리)을 빼고 다시 맞춥니다.</li>
+<li><b>반지름 고정.</b> 드럼 반지름을 알고 있으므로, 한쪽만 보이면 <var>r</var>를 고정하고 중심만 풉니다.</li>
+</ol>
+
+<h3>위 RGB-D: 깊이를 점으로</h3>
+<p>깊이 영상의 픽셀 (<var>u</var>, <var>v</var>)과 깊이 <var>z</var>를 핀홀 모델로 카메라 좌표 점으로 되돌리고, 카메라 자세 <var>T</var>로 월드 좌표로 옮깁니다. D455 화각에 1280 × 720이면 <var>f<sub>x</sub></var> ≈ 640입니다.</p>
+<div class="eq">
+  <var>p</var><sub>cam</sub> = ( (<var>u</var> − <var>c<sub>x</sub></var>) <var>z</var> / <var>f<sub>x</sub></var>,  (<var>v</var> − <var>c<sub>y</sub></var>) <var>z</var> / <var>f<sub>y</sub></var>,  <var>z</var> ),   <var>p</var><sub>world</sub> = <var>R</var> <var>p</var><sub>cam</sub> + <var>t</var>
+</div>
+<p>받침 카메라는 이 점들에서 다음을 구합니다.</p>
+<ul>
+<li><b>테두리 원:</b> 맨 위 테두리 높이의 점들로 원을 맞춰 윗면 중심과 반지름을 얻습니다.</li>
+<li><b>발자국:</b> 테두리 원과 커튼 원을 함께 써서 바닥 중심을 얻습니다. 두 중심의 차이가 기운 정도입니다.</li>
+<li><b>기울기:</b> 윗면 점들에 평면을 맞춰 법선이 수직에서 벗어난 각도를 잽니다.</li>
+<li><b>찌그러진 테두리 구간:</b> 테두리가 낮거나 빠진 각도 구간을 찾아, 갈고리 4 개가 그곳을 피하도록 공구 회전각을 고릅니다.</li>
+</ul>
+<p>그 결과로 놓는 자리 보정, 놓을 때 풀어 주는 높이, 기운 드럼을 내려놓는 방식을 정합니다. 오버팩 쪽 카메라는 적재 지점에 선 오버팩의 테두리 원과 몸체 나사 구멍 위상을 잽니다(<a href="#hough">8절</a>).</p>
+<div class="figrow grid2">
+<figure><img src="img/rc_stand.jpg" alt="받침 위 카메라가 내려다본 사진, 받침의 드럼과 벨트 위 다음 드럼, 오른쪽 위에 ARM 2" loading="lazy" width="960" height="540"><figcaption><b>그림 7a.</b> 받침 카메라 실제 사진 (사용자 실행, 3 번째 드럼). 추정 결과: 반지름 302.3 mm, 맞춤 잔차 1.64 mm, 기울기 0.03°, 발자국은 테두리 + 커튼.</figcaption></figure>
+<figure><img src="img/rc_overpack.jpg" alt="적재 지점 위 카메라 사진, 빈 오버팩과 드럼을 든 ARM 2" loading="lazy" width="960" height="540"><figcaption><b>그림 7b.</b> 적재 지점 카메라. 빈 오버팩의 테두리 원과 몸체 나사 구멍을 잽니다. 중심 오차 0.07 mm, 잔차 0.15 mm, 구멍 8/8, 위상 22.35°.</figcaption></figure>
+</div>
+</section>
+
+<!-- 6 -->
+<section id="arm">
+<h2><span class="num">6</span>로봇 팔 경로: 순기구학, 감쇠 역기구학, 부드러운 구간</h2>
+<p class="sub">경로는 미리 계산한 관절 궤적이고, 시뮬레이터는 그 궤적을 관절 위치 목표로 따라갑니다.</p>
+<h3>순기구학</h3>
+<p>URDF에서 뽑은 관절 사슬(<code>motion/extract_chain.py</code>의 JSON)로 각 관절의 고정 변환과 회전을 차례로 곱합니다.</p>
+<div class="eq"><var>T</var><sub>tool</sub>(<var>q</var>) = <var>T</var><sub>base</sub> · ∏<sub><var>i</var>=1..6</sub> ( <var>T</var><sub><var>i</var>,fixed</sub> · Rot(<var>a<sub>i</sub></var>, <var>q<sub>i</sub></var>) )<span class="note"><var>a<sub>i</sub></var>는 관절 축입니다.</span> · <var>T</var><sub>tip</sub></div>
+<h3>그리퍼를 아래로 향하게 하는 역기구학 (DLS)</h3>
+<p>목표는 위치와 "공구 축이 아래, 회전각은 yaw"인 자세입니다. 야코비안이 특이점 근처에서 나빠져도 발산하지 않도록 감쇠 최소제곱을 씁니다. 오차가 줄면 감쇠도 줄여 끝에서는 빠르게 수렴하고, 매 반복마다 관절 한계 안으로 자르며, 오차가 늘면 스텝을 줄입니다(backtracking). 위치 오차 0.1 mm 안에 들면 멈춥니다.</p>
+<div class="eq">
+  Δ<var>q</var> = <var>J</var><sup>T</sup> ( <var>J J</var><sup>T</sup> + <var>λ</var>² <var>I</var> )<sup>−1</sup> <var>e</var>,   <var>λ</var> = min( 0.1,  10 (<var>e<sub>p</sub></var> + <var>e<sub>r</sub></var>) )
+</div>
+<h3>구간 보간과 손목 회전 선택</h3>
+<p>자세와 자세 사이는 관절 공간에서 smoothstep으로 잇습니다. 양 끝에서 속도가 0이라 드럼을 든 팔이 출발하거나 멈출 때 튀지 않습니다.</p>
+<div class="eq"><var>q</var>(<var>s</var>) = <var>q</var><sub>0</sub> + (3<var>s</var>² − 2<var>s</var>³)(<var>q</var><sub>1</sub> − <var>q</var><sub>0</sub>),   <var>s</var> = <var>t</var> / <var>T</var> ∈ [0, 1]</div>
+<p>잡는 물체에 회전 대칭이 있으면 같은 결과를 내는 손목 각이 여러 개입니다. 갈고리 4 개는 90°마다, 볼트 8 개인 덮개는 45°마다 같습니다. 그래서 대칭 각의 배수 가운데 J6가 가장 적게 도는 값을 고릅니다. ARM #2는 드럼을 넣는 계획의 끝 자세에서 덮개 계획을 바로 이어 붙여(<code>chain_plan</code>) 대기 자세를 거치지 않습니다.</p>
+</section>
+
+<!-- 7 -->
+<section id="lid">
+<h2><span class="num">7</span>덮개 · 고정 관절</h2>
+<p class="sub">덮개는 볼트 8 개가 꽂힌 채로 받침에 쌓여 있고, 팔이 들어 몸체 위에 그대로 내려놓습니다.</p>
+<h3>덮개 받침</h3>
+<p>덮개는 4 장이 0.092 m 간격으로 쌓여 있습니다. <var>k</var>번째 칸의 자리 면 높이는 0.922 + 0.092 <var>k</var> m입니다. 최근 로그의 "4 번째 칸, 자리 면 1.198 m"가 <var>k</var> = 3입니다. 맨 위 것부터 집습니다.</p>
+<h3>볼트를 덮개에 붙드는 관절</h3>
+<p>덮개를 옮기는 동안 볼트가 빠지면 안 되므로, 볼트마다 덮개와 D6 관절을 하나씩 두고 여섯 축을 모두 잠급니다. 몸체 위에 내려놓으면 이 관절을 끄고 나사 관절을 켭니다.</p>
+<p>D6 관절은 양쪽 물체에 하나씩 기준틀을 두고 두 틀을 일치시킵니다. 덮개 쪽 틀은 X 축을 나사 축(Z)으로 돌린 <code>X_TO_Z</code>입니다. 볼트는 Rx(180°)로 뒤집혀 있으므로 볼트 쪽 틀은 Rx(180°)<sup>−1</sup> · <code>X_TO_Z</code>여야 세 축이 모두 겹칩니다.</p>
+<div class="callout warn">
+<b>튕겨 나가던 원인 (12-15 수정)</b>
+처음에는 볼트 쪽 틀을 <code>X_TO_NEG_Z</code>로 두었습니다. 이 틀은 나사 축만 겹치고 나머지 두 축이 180° 어긋나 있습니다. 나사 축만 묶던 동안에는 문제가 없었습니다. 그러나 여섯 축을 모두 잠그자, 관절을 켜는 순간 솔버가 볼트마다 180°를 한꺼번에 돌려 맞추려 했습니다. 그 결과 덮개와 볼트가 튀고 오버팩이 레인에서 떨어졌습니다. 볼트 쪽 틀을 <code>KEEPER_ROT1 = (0, −0.7071, 0, 0.7071)</code>(w, x, y, z)로 바꿔 두 틀의 차이를 0으로 만들었습니다.
+</div>
+<p>덮개를 덮은 뒤에는 고정 관절(<code>Seal/Weld</code>)로 덮개를 몸체에 붙이고 덮개의 충돌체를 끕니다. 볼트의 충돌체는 남겨 둡니다. 볼트는 암나사 입구에 얹혀 있고, 소켓이 그 머리를 돌리기 때문입니다.</p>
+<p>덮개를 덮고 나서 위치가 허용 범위를 벗어나도 다시 들어 고치지 않습니다(<code>lid_correct: false</code>). 기록에 <code>lid_out_of_tolerance</code>를 남기고 체결로 넘어갑니다.</p>
+</section>
+
+<!-- 8 -->
+<section id="hough">
+<h2><span class="num">8</span>구멍 · 볼트 위치: 깊이로 표시하고 허프 변환으로 원 찾기</h2>
+<p class="sub">덮개의 볼트 8 개가 몸체의 나사 구멍 8 개 위에 오도록, 덮개를 내리기 전에 손목을 얼마나 더 돌릴지 정합니다.</p>
+
+<figure class="panel-svg">
+<svg viewBox="0 0 900 300" role="img" aria-labelledby="secT secD">
+  <title id="secT">깊이 기준으로 구멍과 볼트 머리를 표시하는 방법 (옆에서 본 단면)</title>
+  <desc id="secD">위에 카메라가 있고 아래에 플랜지 면이 있습니다. 면보다 8 mm 이상 낮은 점은 구멍 안쪽이며, 카메라 광선을 따라 면 높이로 옮겨 표시합니다. 면보다 10에서 60 mm 높은 점은 볼트 머리입니다.</desc>
+  <defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--good)"/></marker></defs>
+  <!-- camera -->
+  <rect x="420" y="12" width="60" height="26" rx="4" fill="var(--good)"/>
+  <text x="492" y="30" fill="var(--good)" font-size="13" font-weight="600">카메라 (눈 e)</text>
+  <!-- bands -->
+  <rect x="40" y="150" width="820" height="44" fill="var(--cool-soft)" opacity=".7"/>
+  <rect x="40" y="214" width="820" height="60" fill="var(--accent-soft)" opacity=".8"/>
+  <text x="48" y="168" fill="var(--cool)" font-size="12" font-weight="600">볼트 머리 띠: 면 + 10 … + 60 mm</text>
+  <text x="48" y="232" fill="var(--accent)" font-size="12" font-weight="600">구멍 띠: 면 − 8 mm 아래</text>
+  <!-- plane -->
+  <line x1="40" y1="204" x2="860" y2="204" stroke="var(--ink-2)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="742" y="198" class="svg-ink2" font-size="12">면 높이 = 볼트 원 위 점들의 중앙값</text>
+  <!-- flange body with hole -->
+  <path d="M40 204 H 230 V 270 H 262 V 204 H 600 V 274 H 40 Z" fill="var(--panel-2)" stroke="var(--ink-3)"/>
+  <path d="M600 204 H 860 V 274 H 600" fill="var(--panel-2)" stroke="var(--ink-3)"/>
+  <!-- bolt head -->
+  <rect x="640" y="170" width="44" height="34" rx="3" fill="var(--ink-3)"/>
+  <text x="662" y="160" class="svg-ink2" font-size="12" text-anchor="middle">볼트 머리</text>
+  <!-- ray to hole bottom -->
+  <line x1="450" y1="38" x2="250" y2="262" stroke="var(--good)" stroke-width="1.6"/>
+  <circle cx="250" cy="262" r="4" fill="var(--accent)"/>
+  <text x="120" y="288" fill="var(--accent)" font-size="12">깊이로 본 점 p (구멍 안쪽)</text>
+  <circle cx="297" cy="204" r="5" fill="none" stroke="var(--good)" stroke-width="2"/>
+  <path d="M310 120 C 300 150, 298 175, 297 196" stroke="var(--good)" fill="none" stroke-width="1.4" marker-end="url(#ah3)"/>
+  <text x="316" y="118" fill="var(--good)" font-size="12">광선이 면과 만나는 곳에 표시</text>
+  <line x1="450" y1="38" x2="662" y2="172" stroke="var(--good)" stroke-width="1.2" stroke-dasharray="4 4"/>
+</svg>
+<figcaption><b>그림 8.</b> 단면으로 본 표시 규칙. 구멍 안쪽 점은 실제로 더 깊은 곳에 있어서 그대로 위에서 내려다보면 비스듬한 카메라에서는 자리가 밀립니다. 그래서 광선을 따라 면 높이까지 되돌려 표시합니다.</figcaption>
+</figure>
+
+<ol class="steps">
+<li><b>기준 면.</b> 오버팩 중심과 알려진 볼트 원 반지름(0.378 m) 근처 점들의 높이 중앙값을 면 높이 <var>z</var><sub>0</sub>로 잡습니다. 중앙값이라 구멍과 머리가 섞여도 흔들리지 않습니다.</li>
+<li><b>표시.</b> 구멍은 <var>z</var> ≤ <var>z</var><sub>0</sub> − 8 mm, 머리는 <var>z</var><sub>0</sub> + 10 mm ≤ <var>z</var> ≤ <var>z</var><sub>0</sub> + 60 mm인 점입니다. 구멍 점은 광선과 면의 교점으로 옮깁니다.
+  <div class="eq"><var>p</var>′ = <var>e</var> + <var>t</var> (<var>p</var> − <var>e</var>),   <var>t</var> = (<var>z</var><sub>0</sub> − <var>e<sub>z</sub></var>) / (<var>p<sub>z</sub></var> − <var>e<sub>z</sub></var>)</div></li>
+<li><b>평면 영상.</b> 표시한 점을 1 mm/px 격자로 찍고 가우시안 σ 1.6으로 흐려, 원 가장자리에 기울기가 생기게 합니다.</li>
+<li><b>허프 변환.</b> <code>cv2.HoughCircles</code>(HOUGH_GRADIENT, param1 120, param2 7)를 씁니다. 가장자리 픽셀마다 기울기 방향으로 중심 후보에 투표하고, 표가 모인 곳을 원 중심으로 봅니다. 중심이 볼트 원 띠 밖에 있는 원은 버립니다.</li>
+<li><b>위상.</b> 원 중심들의 각도 <var>θ<sub>k</sub></var>를 8 배 해서 벡터 평균하면, 8 개가 같은 45° 격자 위에 있을 때 한 방향으로 모입니다. 몇 개가 빠지거나 하나가 틀려도 결과가 거의 변하지 않습니다.
+  <div class="eq"><var>φ</var> = (1/8) · arg Σ<sub><var>k</var></sub> e<sup><i>i</i> · 8<var>θ<sub>k</sub></var></sup>   (45° 주기)</div></li>
+<li><b>손목 추가 회전.</b> 몸체 구멍 위상과 덮개 볼트 위상의 차이를 (−22.5°, 22.5°] 안으로 접으면, 덮개를 가장 적게 돌려 볼트를 구멍에 맞추는 각도가 됩니다(<code>match_turn</code>). 볼트마다 가장 가까운 구멍과 짝을 지어 남은 틈도 확인합니다.</li>
+</ol>
+
+<figure>
+<img src="img/hd_body.jpg" alt="몸체 나사 구멍 검출: RGB 위 초록 원 8 개, 깊이 높이 영상, 허프 변환에 넣은 평면 영상" loading="lazy" width="1500" height="500">
+<figcaption><b>그림 9a.</b> 몸체 나사 구멍 (적재 카메라, 실제 RTX 렌더). 왼쪽부터 RGB와 찾은 원, 깊이 높이와 표시한 픽셀, 허프 변환에 넣은 1 mm/px 영상입니다. 8/8 검출, 위상 오차 −0.01°, 중심 오차 0.05 mm.</figcaption>
+</figure>
+<figure>
+<img src="img/hd_lid.jpg" alt="덮개 볼트 머리 검출: RGB 위 초록 원 8 개, 깊이 높이 영상, 평면 영상" loading="lazy" width="1500" height="500">
+<figcaption><b>그림 9b.</b> 받침의 덮개 볼트 머리 (덮개 카메라). 8/8 검출, 위상 오차 −0.05°, 원 반지름 14.1 mm. 사용자 실행에서도 세 번 모두 8/8이었습니다 (위상 32.36–32.48°).</figcaption>
+</figure>
+<div class="figrow grid2">
+<figure><img src="img/hd_match.jpg" alt="J1만 돌렸을 때 어긋난 볼트와 구멍, 손목을 12.96도 더 돌린 뒤 맞은 볼트와 구멍" loading="lazy" width="1240" height="620"><figcaption><b>그림 9c.</b> 파랑 고리는 몸체 구멍, 주황 점은 덮개 볼트입니다. 왼쪽은 J1만 돌린 경우이고, 오른쪽은 손목을 −12.96° 더 돌린 경우입니다(정답 −13.00°). 남은 틈 0.28°, 볼트 위치 0.26 mm.</figcaption></figure>
+<figure><img src="img/rc_lid.jpg" alt="덮개 받침 위 카메라의 실제 사진, 맨 위 덮개와 볼트 머리" loading="lazy" width="960" height="540"><figcaption><b>그림 9d.</b> 사용자 실행 중 덮개 카메라가 찍은 원본 (2 번째 덮개).</figcaption></figure>
+</div>
+</section>
+
+<!-- 9 -->
+<section id="wrist">
+<h2><span class="num">9</span>ARM #3 손목 카메라: 한 장으로 볼트 8 개 위치</h2>
+<p class="sub">체결 정지점에 선 오버팩 위로 카메라를 가져가 사진 한 장을 찍고, 그 사진에서 얻은 좌표로 볼트를 하나씩 조입니다.</p>
+
+<div class="figrow grid2">
+<figure><img src="img/tool_p3020.jpg" alt="P3020 로봇과 볼트 러너 공구, 드럼 위 볼트를 조이는 모습" loading="lazy" width="900" height="633"><figcaption><b>그림 10a.</b> ARM #3 = Doosan P3020 + 볼트 러너. 공구 옆에 D455가 달려 있습니다.</figcaption></figure>
+<figure><img src="img/rc_bolts.jpg" alt="손목 카메라가 내려다본 실제 사진, 덮은 오버팩과 아래쪽을 가린 공구" loading="lazy" width="960" height="600"><figcaption><b>그림 10b.</b> 사용자 실행 중 손목 카메라가 찍은 원본 (2 번째 오버팩). 아래쪽 공구가 볼트 하나를 가립니다.</figcaption></figure>
+</div>
+
+<h3>보는 자세</h3>
+<p>카메라 컬러 광학 프레임(<code>camera_color_optical_frame</code>)을 사슬의 끝으로 삼아, 카메라가 정지점 바로 위 자리 면 + 0.80 m에서 아래를 보도록 역기구학을 풉니다. 관절값은 대략 (−91, 20–23, 47–64, 96–110, 0)°입니다. 0.6 s 기다려 흔들림이 가라앉으면 1280 × 800으로 한 장을 찍고, 같은 순간의 순기구학 자세로 깊이를 월드 점으로 옮깁니다(<code>posed_points</code>). 카메라 USD 위치와 URDF 계산의 차이는 0.0003 mm였습니다.</p>
+
+<h3>볼트를 찾는 순서 (<code>locate_bolts</code>)</h3>
+<ol class="steps">
+<li><b>덮개 원 먼저.</b> 덮개 원반 점들의 바깥 경계로 원을 맞춥니다. 처음에는 원반 점들의 무게중심을 썼는데, 공구가 한쪽을 가리면 무게중심이 반대쪽으로 쏠렸습니다(115 mm 어긋나 "받침에서 너무 멂"으로 실패). 경계는 가린 쪽이 빠져도 원 위에 남으므로 치우치지 않습니다.</li>
+<li><b>머리 표시 + 허프 변환.</b> 8절과 같은 방법으로 머리 띠의 원을 찾습니다.</li>
+<li><b>윗면 무게중심으로 다듬기.</b> 비스듬히 보면 머리 옆면도 높이 띠에 들어와 원이 2.3–3.6 mm 밀립니다. 그래서 원마다 둘레 점 가운데 높이가 상위 80 번째 백분위 근처(6 mm 안)인 점, 곧 머리 윗면만 골라 무게중심을 다시 냅니다.</li>
+<li><b>반지름을 아는 원 맞춤.</b> 볼트 원 반지름 <var>R</var> = 0.378 m를 고정하고 중심 <var>c</var>만 가우스-뉴턴으로 풉니다.
+  <div class="eq">min<sub><var>c</var></sub> Σ<sub><var>k</var></sub> ( ‖<var>b<sub>k</sub></var> − <var>c</var>‖ − <var>R</var> )²,   <var>c</var> ← <var>c</var> − (<var>J</var><sup>T</sup><var>J</var>)<sup>−1</sup><var>J</var><sup>T</sup><var>r</var>,   <var>J<sub>k</sub></var> = −(<var>b<sub>k</sub></var> − <var>c</var>)<sup>T</sup> / ‖<var>b<sub>k</sub></var> − <var>c</var>‖</div></li>
+<li><b>위상 → 8 개 좌표.</b> 위상을 접어 덮개 yaw를 얻고, 가려진 볼트도 포함해 8 개 좌표를 <var>c</var> + <var>R</var>(cos <var>θ<sub>k</sub></var>, sin <var>θ<sub>k</sub></var>), <var>θ<sub>k</sub></var> = <var>θ</var><sub>first</sub> + yaw + 45°·<var>k</var>로 냅니다. 4 개 미만이면 카메라 결과를 버리고 시뮬레이터 위치로 대신하며, 그 사실을 기록합니다.</li>
+</ol>
+
+<figure>
+<img src="img/hd_wrist.jpg" alt="손목 카메라 사진 위 초록 원 7 개와 노란 원 1 개, 오른쪽에 허프 변환에 넣은 평면 영상" loading="lazy" width="1400" height="538">
+<figcaption><b>그림 11.</b> 손목 카메라 검출 (실제 RTX 렌더 점검). 초록은 허프로 찾은 머리 7 개이고, 노랑 3 번은 공구에 가려 맞춘 원에서 계산한 자리입니다. 볼트 위치 오차 0.48 mm, 중심 0.46 mm, yaw 3.997°(정답 4.0°).</figcaption>
+</figure>
+
+<table>
+<tr><th>사용자 실행 (10:38–10:45)</th><th class="n">찾은 머리</th><th class="n">중심 오차</th><th class="n">볼트 오차</th><th class="n">원 잔차 RMS</th><th class="n">yaw</th></tr>
+<tr><td>1 번째 오버팩</td><td class="n">7 / 8</td><td class="n">0.41 mm</td><td class="n">1.76 mm</td><td class="n">3.64 mm</td><td class="n">0.18°</td></tr>
+<tr><td>2 번째 오버팩</td><td class="n">7 / 8</td><td class="n">0.28 mm</td><td class="n">1.13 mm</td><td class="n">2.55 mm</td><td class="n">0.00°</td></tr>
+<tr><td>3 번째 오버팩</td><td class="n">7 / 8</td><td class="n">0.11 mm</td><td class="n">1.06 mm</td><td class="n">2.56 mm</td><td class="n">−0.01°</td></tr>
+</table>
+<p>오차는 PhysX가 아는 실제 위치와 비교한 값입니다. 라인에서는 볼트가 구멍 안에서 조금씩 기울어 있어 점검 장면(0.48 mm)보다 크지만, 소켓이 머리를 덮는 여유보다는 작습니다.</p>
+</section>
+
+<!-- 10 -->
+<section id="screw">
+<h2><span class="num">10</span>나사 관절 · 토크 정지</h2>
+<p class="sub">나사산 접촉 없이 "돌린 만큼 내려가고, 자리에 닿으면 조임력이 생기는" 관계만 관절로 만듭니다.</p>
+
+<h3>나사 관절 (<code>flange_closure/screw_joint.py</code>)</h3>
+<p>볼트마다 몸체와 D6 관절을 둡니다. 구멍 축으로는 자유롭게 돌고, 축 방향으로는 단단한 위치 드라이브에 묶이며, 옆으로 밀리거나 기울지는 못하게 잠급니다. 매 물리 스텝마다 볼트가 돈 각도를 읽어 축 방향 목표를 바꿉니다.</p>
+<div class="eq">
+  <var>z</var><sub>target</sub> = <var>z</var><sub>loose</sub> − <var>p</var> · <var>θ</var> / 2π,   <var>p</var> = 4 mm  (풀린 높이에서 자리까지 4.25 바퀴)<br>
+  <var>F</var><sub>clamp</sub> = <var>k</var> ( <var>z</var> − <var>z</var><sub>target</sub> ),   <var>k</var> = 2 × 10⁶ N/m   (2.5 kN이면 1.25 mm, 약 1/3 바퀴)<br>
+  <var>T</var><sub>brake</sub> = <var>T</var><sub>run</sub> + <var>K D F</var><sub>clamp</sub>,   <var>K</var> = 0.2,  <var>D</var> = 16 mm,  <var>T</var><sub>run</sub> = 0.05 N·m   (8 N·m ⇔ 2.5 kN)
+  <span class="note">머리가 자리에 닿으면 더는 내려가지 못하므로, 더 돌린 만큼이 드라이브 오차가 되어 조임력이 됩니다. 조임력에 맞는 토크를 회전축에 브레이크(목표 속도 0, 토크 한계 T)로 걸면 스핀들이 그 토크에서 멈추고 볼트도 그 자리에 남습니다. 결합은 한 방향(돌림 → 높이)이라 축 방향 힘으로는 볼트가 돌지 않습니다. 자기 잠금 나사와 같습니다.</span>
+</div>
+<p>덮개를 내려놓을 때 볼트는 구멍마다 놓인 작은 멈춤 충돌체에 얹힙니다. 머리가 덮개 위 17 mm에 있어 첫 나사산에 걸친 높이와 같습니다. 체결을 시작하면 멈춤을 끄고 나사 관절을 켭니다. 나사산 마찰, 엇물림, 구멍을 벗어난 볼트는 모델에 없고, 나사산 접촉은 따로 <code>doosan_p3020/sim/flange_bolt_check.py --fast</code>로 확인합니다.</p>
+
+<h3>토크 감지 정지 (<code>TorqueStop</code>)</h3>
+<p>실제 너트러너처럼 로봇이 아는 값만 씁니다. 스핀들 속도와 슬라이드 위치(곧 머리 높이)입니다. 모터는 정지 토크와 무부하 속도를 잇는 직선 특성을 따르므로 속도에서 토크를 알 수 있습니다.</p>
+<div class="eq"><var>T</var> = <var>T<sub>s</sub></var> ( 1 − <var>ω</var> / <var>ω</var><sub>0</sub> ),   <var>T<sub>s</sub></var> = 8 N·m,   <var>ω</var><sub>0</sub> = 240 rpm (빠르게) / 30 rpm (느리게)</div>
+
+<figure class="panel-svg">
+<svg viewBox="0 0 900 270" role="img" aria-labelledby="tsT tsD">
+  <title id="tsT">토크 감지 정지 상태도</title>
+  <desc id="tsD">빠르게 240 rpm 상태에서 토크가 정지 토크의 0.5를 넘거나 머리가 자리 위 1 mm에 오면 느리게 30 rpm 상태로 갑니다. 느리게 상태에서 토크가 0.75를 두 스텝 넘고 자리 근처이면 토크로 정지합니다. 자리 아래 0.8 mm에 이르면 깊이로 정지합니다. 자리에서 먼 곳에서 토크가 0.2 아래로 0.1초 이어지거나 한 번 끼이면 다시 빠르게 갑니다.</desc>
+  <defs><marker id="ah4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ink-2)"/></marker></defs>
+  <g text-anchor="middle">
+    <rect x="30" y="95" width="170" height="64" rx="32" class="svg-box-cool" stroke-width="1.5"/>
+    <text x="115" y="122" class="svg-ink" font-size="14" font-weight="700">빠르게</text><text x="115" y="142" class="svg-ink3" font-size="12">240 rpm</text>
+    <rect x="370" y="95" width="170" height="64" rx="32" class="svg-box-hot" stroke-width="1.5"/>
+    <text x="455" y="122" class="svg-ink" font-size="14" font-weight="700">느리게</text><text x="455" y="142" class="svg-ink3" font-size="12">30 rpm</text>
+    <rect x="700" y="30" width="170" height="56" rx="10" fill="var(--good-soft)" stroke="var(--good)" stroke-width="1.5"/>
+    <text x="785" y="56" class="svg-ink" font-size="14" font-weight="700">끔: 토크</text><text x="785" y="74" class="svg-ink3" font-size="12">정상 체결</text>
+    <rect x="700" y="170" width="170" height="56" rx="10" class="svg-box" stroke-width="1.5"/>
+    <text x="785" y="196" class="svg-ink" font-size="14" font-weight="700">끔: 깊이</text><text x="785" y="214" class="svg-ink3" font-size="12">늦어도 여기서</text>
+  </g>
+  <g stroke="var(--ink-2)" stroke-width="1.6" fill="none" marker-end="url(#ah4)">
+    <path d="M200 115 H 366"/>
+    <path d="M370 145 C 300 200, 250 200, 200 148"/>
+    <path d="M540 112 C 600 80, 640 60, 696 58"/>
+    <path d="M540 142 C 600 175, 640 195, 696 198"/>
+  </g>
+  <g font-size="12" class="svg-ink2">
+    <text x="283" y="105" text-anchor="middle">T &gt; 0.5 Tₛ 또는 자리 위 1 mm</text>
+    <text x="285" y="222" text-anchor="middle">자리에서 멀 때: T &lt; 0.2 Tₛ 0.1 s (나사 시작)</text>
+    <text x="285" y="238" text-anchor="middle">또는 처음 끼임 1 번</text>
+    <text x="600" y="58" text-anchor="middle">T &gt; 0.75 Tₛ 2 스텝</text>
+    <text x="600" y="74" text-anchor="middle">+ 자리 근처</text>
+    <text x="610" y="214" text-anchor="middle">자리 아래 0.8 mm</text>
+  </g>
+</svg>
+<figcaption><b>그림 12.</b> 볼트 하나를 조이는 동안의 상태. 머리가 자리 위 1 mm 안으로 들어오면 토크와 관계없이 느리게 바꾸고, 0.75 Tₛ가 두 스텝 이어지면 끕니다. 끝난 뒤 머리가 체결 높이에서 2 mm 안이면 조인 것으로 봅니다. 볼트 하나에 12 s, 오버팩 하나에 300 s를 넘기면 그만두고 기록만 남깁니다.</figcaption>
+</figure>
+<p>볼트와 볼트 사이에서는 칼라 윗면 위 30 mm로 올라가 옮겨 가고, 풀린 머리 위 30 mm에서 내려와 30 rpm으로 소켓을 씌웁니다. 손목 카메라 좌표는 이 접근점과 소켓 중심을 정하는 데 쓰입니다.</p>
+</section>
+
+<!-- 11 -->
+<section id="perf">
+<h2><span class="num">11</span>프레임 속도</h2>
+<p class="sub">요구는 30 FPS입니다. 막히는 곳은 렌더가 아니라 메인 스레드의 CPU 계산입니다.</p>
+<table>
+<tr><th>최근 실행 (11:00 로그, ROS 2 제어 켬)</th><th class="n">FPS</th><th class="n">물리</th><th class="n">그 밖의 update</th><th class="n">렌더 · 대기</th></tr>
+<tr><td>시작 직후 (라인만)</td><td class="n">44</td><td class="n">6.5 ms</td><td class="n">14.0 ms</td><td class="n">2.0 ms</td></tr>
+<tr><td>드럼이 쌓인 뒤 (보통)</td><td class="n">27–31</td><td class="n">9.7–11.7 ms</td><td class="n">21–25 ms</td><td class="n">0.8 ms</td></tr>
+<tr><td>가장 느린 10 초</td><td class="n">24</td><td class="n">11.4–11.6 ms</td><td class="n">28.5–29.0 ms</td><td class="n">0.9–1.0 ms</td></tr>
+</table>
+<p>앞서 ROS 2 없이 잰 값은 라인 48–56, 재포장 43–48, 덮개 37–51, 체결 29–34 FPS였습니다. 렌더는 1 ms 안팎이고, 프레임의 2/3가 파이썬 update(행동 스크립트, 센서, ROS 2 발행)입니다. 지금까지 줄인 것은 다음과 같습니다.</p>
+<ul>
+<li>CPU PhysX를 유지하고 나사는 관절로 바꿈 (SDF 나사산을 쓰려면 GPU 다이내믹스가 필요함)</li>
+<li>커튼 레이캐스트는 드럼이 올 때만 쏨. 팔레트에 쌓인 드럼은 잠들게 둠</li>
+<li>위 카메라는 찍을 때만 렌더함. 투입 버퍼 드럼은 kinematic</li>
+<li>덮개는 덮은 뒤 몸체에 고정하고 충돌체를 끔</li>
+<li>시뮬레이터 UI 알림은 기본으로 끔 (<code>--ui-log</code>로 켬). 로그는 터미널에만 남음</li>
+</ul>
+</section>
+
+<!-- 12 -->
+<section id="status">
+<h2><span class="num">12</span>검증 상태 · 알려진 한계</h2>
+<table>
+<tr><th>항목</th><th>상태</th><th>근거</th></tr>
+<tr><td>몸체 구멍 · 덮개 머리 허프 검출, 손목 회전 정합</td><td><span class="tag ok">확인</span></td><td>실제 RTX 렌더 점검 (<code>hole_detect_check.py</code>): 8/8, 위상 오차 0.05° 이하</td></tr>
+<tr><td>손목 카메라 볼트 위치</td><td><span class="tag ok">확인</span></td><td>점검 0.48 mm. 사용자 실행 3 회 모두 7/8 검출, 1.06–1.76 mm</td></tr>
+<tr><td>받침 · 적재 · 덮개 위 카메라 추정</td><td><span class="tag run">실행 기록</span></td><td>사용자 실행 기록 JSON에서 ok, 오차 0.0–0.1 mm (덮개 · 오버팩)</td></tr>
+<tr><td>단위 테스트 (<code>conveyor_diverter/tests</code>)</td><td><span class="tag ok">153 / 155</span></td><td>실패 2 건은 이번 작업 이전부터 있던 다른 코드 (<code>test_bypass_tunnel</code>, <code>test_diverter</code>)</td></tr>
+<tr><td>고정 관절 틀 수정 · 받침 카메라 이동 · <code>lid_correct: false</code> · UI 로그 끄기</td><td><span class="tag no">사용자 확인 대기</span></td><td>제가 라인을 돌려 보지 않았습니다</td></tr>
+</table>
+<div class="callout">
+<b>알려진 한계</b>
+<ul>
+<li>덮개 받침의 덮개 yaw가 몸체와 22.5° 넘게 다르면 볼트 <var>k</var>가 구멍 <var>k</var>+1 위에 내려옵니다. 그런데 나사 관절은 <var>k</var>↔<var>k</var>로 짝지어져 있어 물리 모델과 어긋납니다.</li>
+<li>나사 관절에는 나사산 마찰, 엇물림, 구멍을 벗어난 볼트가 없습니다.</li>
+<li>ROS 2 제어 경로(<code>--control bolts</code>)는 아직 손목 카메라 대신 PhysX 위치를 씁니다.</li>
+<li>드럼이 쌓인 뒤에는 30 FPS 아래로 내려가는 구간이 있습니다(24–31 FPS). 남은 비용은 대부분 파이썬 update입니다.</li>
+</ul>
+</div>
+<hr>
+<footer>그림 1, 2, 8, 12는 코드와 설정값으로 그린 도식입니다. 사진은 모두 이 저장소의 Isaac Sim 실행 기록(<code>isaacsim/scene/artifacts/</code>)과 점검 스크립트 렌더에서 가져왔습니다.</footer>
+</section>
+</main>
+</div>
+</body>
+</html>

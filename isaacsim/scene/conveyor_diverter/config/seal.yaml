@@ -1,0 +1,99 @@
+# 덮개 · 볼트 체결: 드럼을 넣은 오버팩에 ARM #2 가 덮개를 덮고, ARM #3 (Doosan P3020 + 볼트 러너)가
+# M16 볼트 8 개를 조인 뒤 내보냅니다. 코드는 lid_seal.py (설정 · 정지 판정), lid_seal_usd.py (스테이지), lid_seal_runtime.py (재생 중).
+#
+# 오버팩은 플랜지 볼트 체결형 (scene/assets/overpack_320l_flange): 본체에 M16 암나사 8 개, 덮개에 그리퍼용 칼라 · 센터링 스커트.
+# 치수 · 볼트 자리는 그 폴더의 flange_closure.json 을 읽습니다. 덮개 받침 자리와 높이는 facility/config/facility_zones.yaml 의
+# enclosures.overpack_hot_cell.lid_magazine_xy · lid_stand_top_z_m 을 따릅니다.
+#
+# 물리 장면은 재포장 라인과 같은 CPU PhysX 그대로입니다. 나사산 접촉(SDF, GPU PhysX 에서만 됨) 대신 볼트마다 나사 관절을 씁니다
+# (scene/flange_closure/screw_joint.py: 돌린 각도 x 리드 4 mm 만큼 내려가고, 체결력에 비례해 돌리는 토크가 커짐).
+# 라인 전체를 GPU 솔버로 풀면 실시간보다 훨씬 느려집니다. 이 방식만 따로 확인하는 스크립트:
+#   ~/isaacsim/python.sh isaacsim/doosan_p3020/sim/screw_bolt_check.py --headless --robot-xyz -0.25 1.25 0.40
+# 정지 방식은 doosan_p3020/sim/flange_bolt_check.py 의 --fast 와 같습니다: 120 Hz, 토크 감지 정지.
+seal:
+  enabled: true                   # false 면 USD 를 만들 때 오류 (덮개 없이 돌리려면 INTAKE_SEAL=off)
+  robot_path: "/World/Robots/ARM3_P3020"
+  seal_path: "/World/Robots/ARM3_SealCell"            # 받침대 · 덮개 받침 충돌체
+  # ARM #3 자리: xy 는 시설의 지정 자리 (facility_zones.yaml 의 arm3_base_xyz = 13.15, 6.45, 시설 받침대 ARM3_Pedestal 위).
+  # 적재 지점은 여기서 닿지 않으므로 (가장 먼 볼트 2.11 m) 오버팩을 출구 벨트의 체결 정지 지점에 세워 조입니다.
+  # 시설 받침대(0.35 m)에 올림대를 얹어 0.80 m 에 세웁니다: 공구를 세워 닿는 한계가 1.78 m 로 늘어 정지 지점의
+  # 가장 먼 볼트(1.65 m)까지 닿습니다 (받침 0.35 m 면 1.54 m). 본체 밑면이 받침 아래 0.40 m 로 screw_bolt_check.py 에서 확인한 자리.
+  robot_base_xyz: [13.15, 6.45, 0.80]
+  pedestal_radius_m: 0.16         # 올림대 (시설 받침대 윗면 0.35 m 에서 robot_base 높이까지)
+  pedestal_from_z_m: 0.35
+  # 체결 정지 지점: 적재 지점에서 출구 방향으로 이만큼 간 출구 벨트 위 (x 13.40, y 5.20). 덮개를 덮은 오버팩이 여기 서면
+  # ARM #3 이 조이고, 끝나면 다시 보냅니다 (overpack_cell.PalletLaneController 의 seal_b). 그동안 적재 지점은 다음 오버팩을 받습니다.
+  stop_b_m: 1.45
+  stop_clear_m: 0.15              # 정지 지점을 이만큼 지나면 벗어난 것으로 봄
+  stop_settle_s: 0.6              # 선 뒤 조이기 시작할 때까지
+  # 쉬는 자세: 공구를 세운 채 받침에서 이 방향(도, +x 가 0) · 거리 · 높이. 체결 정지 지점 쪽(남쪽)에 접어 높이 듭니다.
+  # 예전 자리(북쪽 90 도, 0.75 m)는 정지 지점(-79 도)까지 J1 이 동쪽(0 도)으로 165 도 돌며 손목 · 공구가 x 14.19 ~ 14.39 까지
+  # 나가, 1.2 배 맵의 핫셀 동쪽 벽 안쪽 면 (x 14.20, 2026-12-16 핫셀을 넓혀 지금은 x 15.50)과 부딪혔습니다. 남쪽에 두면 J1 은 30 도 안쪽만 돌고, 쉬는 자세 · 카메라 자세 ·
+  # 볼트 8 개 사이 모든 길에서 링크 축이 x 13.75 안쪽입니다 (벽까지 0.45 m). 공구 (13.15, 5.95, 1.90)은 정지 지점에 선 덮개
+  # (y 5.60 까지)와 지나가는 오버팩 위를 비켜납니다.
+  # tuck_radius_m: 도는 길이 벽에 wall_margin_m 보다 가까우면 공구를 받침에서 이 거리로 접고 J1 을 돌린 뒤 펼칩니다.
+  park: {azimuth_deg: -90.0, radius_m: 0.50, tcp_z_m: 1.90, tuck_radius_m: 0.35}
+  swing_s: 3.0                    # 쉬는 자세 <-> 첫 볼트 위 (관절 보간)
+  # 도는 길 (관절 보간)의 링크 축이 핫셀 벽 안쪽 면에서 지킬 거리 (m). 링크 반지름 0.2 m 쯤 + 여유. 벽 자리는 시설 설정의
+  # enclosures.overpack_hot_cell 의 rect_xy (벽 중심선) · wall_thickness_m 에서 읽습니다 (lid_seal.plan_swing).
+  wall_margin_m: 0.30
+
+  # 덮개 받침: 시설의 받침 기둥(반지름 0.30 m)에 충돌체를 주고, 그 위의 밴드형 모형 덮개 · 안내 기둥은 이 USD 에서 끕니다
+  # (플랜지 덮개는 지름 0.80 m 라 안내 기둥과 겹침). 덮개는 판 밑면으로 기둥에 앉고 스커트 · 볼트는 기둥 밖으로 늘어집니다.
+  lid_stand_path: "/World/Facility/Equipment/LidStand320L"
+  lid_stand_hide: ["Lid_", "GuidePost_"]
+  lid_rest_radius_m: 0.30
+  lid_settle_s: 1.0               # 받침에 올린 덮개가 가라앉기를 기다리는 시간
+  lid_transfer_s: 4.5             # ARM #2 넘기기 시간 (계획기 하한 4 초)
+  lid_seat_tolerance_m: 0.004     # 덮은 뒤 덮개 높이 · 중심이 본체 자리에서 벗어나도 되는 폭
+  lid_max_attempts: 3             # ARM #2 가 덮은 자리가 허용치 밖이면 덮개를 다시 집어 덮는 횟수 (다 쓰면 대역이 놓고 요약에 남김)
+  lid_regrasp_tilt_deg: 3.0       # 다시 집을 수 있는 덮개 기울기
+
+  thread: coarse                  # 나사 관절의 리드: coarse = 4 mm (flange_closure/screw_joint.py), factory = 2 mm (M16)
+  # 다 조인 오버팩은 가볍게 만듭니다: 안의 드럼을 끄고 (보이지 않음. 무게는 본체에 더함) 덮개를 본체에 고정,
+  # 덮개 · 볼트의 충돌체를 끕니다. 본체 하나만 강체로 남아 벨트를 타고 나갑니다.
+  simplify_sealed: true
+  # 덮개를 덮은 것을 확인하면 바로 덮개를 본체에 고정하고 덮개의 충돌체를 끕니다 (볼트는 덮개에 붙들린 채 암나사 입구에 얹혀 있음).
+  # 덮개 · 본체 사이 접촉이 없어져 정지 지점으로 가는 동안과 조이는 동안 물리 계산이 줄어듭니다.
+  weld_lid_on: true
+  # 덮개는 받침에 lid_stack_count 장을 세로로 쌓아 두고 (한 장마다 0.092 m, 볼트를 붙든 채) ARM #2 가 맨 위 것부터 가져갑니다.
+  # 다 쓰면 대역이 다시 쌓습니다. 쌓인 방향(lid_stage_yaw_deg)은 본체와 맞춰 두지 않습니다: 받침 위 카메라가 볼트 방위를,
+  # 적재 지점 카메라가 암나사 구멍 방위를 재고, 볼트가 가장 가까운 구멍에 오는 가장 작은 각만 손목을 돌립니다 (22.5 도 이하).
+  lid_stack_count: 4
+  lid_stage_yaw_deg: 10.0
+  # ARM #2 가 한 번 덮은 덮개는 고치지 않고 다음 과정(체결 정지 지점)으로 보냅니다. true 면 덮은 자리가 허용치
+  # (lid_seat_tolerance_m, 볼트 3 mm) 밖일 때 다시 집어 덮고 (lid_max_attempts), 그래도 안 되면 대역이 제자리에 놓습니다.
+  # 어느 쪽이든 덮은 자리의 오차는 기록에 남습니다. 궤적을 못 만들어 로봇이 아예 덮지 못한 때는 대역이 놓습니다.
+  lid_correct: false
+
+  # ARM #3 손목 카메라 (볼트 러너의 D455): 오버팩이 체결 정지 지점에 서면 덮개 위 height_m 에서 아래를 보고 한 장 찍어,
+  # 볼트 머리를 허프 변환으로 찾아 볼트 8 개의 좌표와 덮개 면 높이를 구해 저장하고 그 좌표로 조입니다
+  # (repack_camera.locate_bolts). 카메라 자세는 관절각의 정기구학입니다. 공구가 시야 한쪽을 가려 머리 몇 개는 안 보일 수 있고,
+  # min_found 개 넘게 보이면 찾은 머리들에 볼트 원을 맞춰 나머지 자리를 냅니다. 못 구하면 PhysX 자세로 조이고 기록에 남깁니다.
+  bolt_camera:
+    enabled: true
+    height_m: 0.80                # 렌즈 높이 (덮개 자리 면 위). 세로 화각 65 도로 볼트 원(반지름 378 mm)이 다 들어옴
+    settle_s: 0.6                 # 팔이 선 뒤 찍을 때까지
+    resolution: [1280, 800]       # D455 컬러 센서 (OV9782) 그대로
+    min_found: 4
+
+  # 볼트 러너 (flange_bolt_check.py 의 값)
+  order: [0, 4, 2, 6, 1, 5, 3, 7]   # 대각 순서
+  rpm: 240.0                      # 무부하 속도
+  torque_nm: 8.0                  # 정지 토크
+  slow_rpm: 30.0                  # 소켓을 씌울 때 · 자리에 가까울 때
+  engage_torque_nm: 2.0
+  engage_s: 1.0
+  preload_m: 0.005                # 다 조였을 때 남는 스프링 눌림
+  approach_above_head_m: 0.030    # 풀린 볼트 머리 위
+  clear_above_collar_m: 0.030     # 볼트 사이를 건너갈 때 칼라 윗면 위
+  bolt_timeout_s: 12.0
+  # 토크 감지 정지 (정지 토크의 비율, m)
+  stop_level: 0.50                # 빠른 속도에서 이 토크를 넘으면 느린 속도로
+  stop_final: 0.75                # 느린 속도에서 이 토크가 이어지면 끔
+  stop_free: 0.20                 # 느린 속도에서 이 아래로 돌면 (나사 시작이었음) 다시 빠르게
+  depth_slow_m: 0.001             # 머리가 자리 위 이만큼이면 느리게
+  depth_stop_m: 0.0008            # 자리 아래 이만큼이면 끔 (나사 관절은 정지 토크에서 머리가 0.4 ~ 0.5 mm 더 내려감)
+  seated_within_m: 0.002          # 끝난 뒤 머리가 체결 높이에서 이 안이면 조인 것
+
+  give_up_s: 300.0                # 덮개 · 볼트 작업이 이보다 길어지면 그만두고 내보냅니다 (요약에 남김)

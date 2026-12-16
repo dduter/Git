@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>drum_vision</name>
+  <version>0.1.0</version>
+  <description>반입 드럼 검출 라이브러리 (ROS 2 · Isaac Sim 을 import 하지 않음): 외형 판정 합치기, Cam2 윗면 원 맞춤, 상단 카메라 깊이 추정, 라벨 판독, 이상 탐지 모델</description>
+  <maintainer email="noreply@rokey.local">wonjun</maintainer>
+  <license>MIT</license>
+  <license>Apache-2.0</license>  <!-- anomaly: AnomalyDINO · SubspaceAD 포팅 (anomaly/licenses) -->
+  <license>CFM research-only</license>  <!-- anomaly/cfm: 연구 · 교육용 (anomaly/cfm/LICENSE.txt) -->
+
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

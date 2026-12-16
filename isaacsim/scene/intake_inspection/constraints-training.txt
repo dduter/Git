@@ -1,0 +1,7 @@
+# Reuse the workstation's Isaac bundles; never replace its CUDA stack.
+torch==2.7.0+cu128
+torchvision==0.22.0+cu128
+numpy==1.26.0
+packaging==23.0
+PyYAML==6.0.2
+Pillow==11.3.0

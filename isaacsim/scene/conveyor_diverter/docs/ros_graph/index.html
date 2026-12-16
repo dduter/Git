@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>반입 라인 ROS 2 구성 그래프</title>
+<meta name="claude:search" content="반입 라인 ROS 2 노드 그래프 nuclear_intake manager conveyor cam1 entrance cam2 arm1 arm2 arm3 nuclear_bolt_fastening Isaac Sim intake sim 토픽 액션 IntakeArmTask DrumVerdict">
+<style>
+:root {
+  --bg: #f7f6f2; --panel: #ffffff; --panel-2: #f1efe9; --ink: #1d1c1a; --ink-2: #4f4c46; --ink-3: #85817a; --line: #d9d5cc;
+  --code: #efece5;
+  --g-ops: #6b7280; --g-line: #1d8781; --g-insp: #7a5bb0; --g-robot: #b0611a; --g-sim: #44607e; --g-obs: #6b7280;
+  --e-topic: #5f636a; --e-action: #2a67aa; --e-svc: #2b8a52; --e-tcp: #c2453f;
+  --halo: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161614; --panel: #201f1c; --panel-2: #292723; --ink: #ecebe6; --ink-2: #c3bfb7; --ink-3: #8f8b83; --line: #3b3833;
+    --code: #2a2824;
+    --g-ops: #a1a7b3; --g-line: #4fc2ba; --g-insp: #b39ce0; --g-robot: #e39a52; --g-sim: #8fb0d4; --g-obs: #a1a7b3;
+    --e-topic: #a6a9ae; --e-action: #6aa6e8; --e-svc: #5cc28a; --e-tcp: #ef7d77;
+    --halo: #201f1c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15.5px/1.65 "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; word-break: keep-all; overflow-wrap: break-word; -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 36px 20px 80px; }
+.kicker { color: var(--g-line); font-weight: 700; font-size: 13px; letter-spacing: .06em; }
+h1 { font-size: 30px; line-height: 1.25; margin: 6px 0 10px; }
+.lede { color: var(--ink-2); font-size: 16.5px; margin: 0 0 14px; max-width: 900px; }
+h2 { font-size: 22px; margin: 52px 0 6px; }
+.sub { color: var(--ink-3); font-size: 14px; margin: 0 0 16px; }
+code { font-family: "JetBrains Mono", "D2Coding", ui-monospace, Menlo, monospace; font-size: 12.8px; background: var(--code); padding: 1px 5px; border-radius: 4px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 18px 0 4px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.card .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.card .k { font-size: 12.5px; color: var(--ink-2); line-height: 1.4; }
+.figure { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 16px 0 10px; overflow-x: auto; }
+.figure svg { display: block; width: 100%; min-width: 980px; height: auto; }
+figcaption, .cap { font-size: 13.5px; color: var(--ink-2); margin: 6px 2px 0; }
+svg text { font-family: "Pretendard", "Noto Sans KR", system-ui, sans-serif; }
+.t { fill: var(--ink); } .t2 { fill: var(--ink-2); } .t3 { fill: var(--ink-3); }
+.grp { stroke-width: 1.4; }
+.g-ops { fill: color-mix(in srgb, var(--g-ops) 7%, transparent); stroke: color-mix(in srgb, var(--g-ops) 55%, transparent); }
+.g-line { fill: color-mix(in srgb, var(--g-line) 8%, transparent); stroke: color-mix(in srgb, var(--g-line) 60%, transparent); }
+.g-insp { fill: color-mix(in srgb, var(--g-insp) 8%, transparent); stroke: color-mix(in srgb, var(--g-insp) 60%, transparent); }
+.g-robot { fill: color-mix(in srgb, var(--g-robot) 8%, transparent); stroke: color-mix(in srgb, var(--g-robot) 60%, transparent); }
+.g-sim { fill: color-mix(in srgb, var(--g-sim) 7%, transparent); stroke: color-mix(in srgb, var(--g-sim) 60%, transparent); }
+.glabel { font-size: 13px; font-weight: 700; }
+.nd rect { fill: var(--panel); stroke-width: 1.8; }
+.nd { cursor: pointer; }
+.nd:focus { outline: none; }
+.nd:focus rect, .nd.sel rect { stroke-width: 3.2; }
+.nd .nt { font-size: 14.5px; font-weight: 700; fill: var(--ink); }
+.nd .ns { font-size: 11.5px; fill: var(--ink-3); }
+.mod rect { fill: var(--panel); stroke-width: 1.2; }
+.mod .nt { font-size: 12.5px; font-weight: 700; fill: var(--ink); }
+.mod .ns { font-size: 11px; fill: var(--ink-3); }
+.e path.halo { stroke: var(--halo); stroke-width: 7; fill: none; }
+.e path.ln { fill: none; stroke-width: 1.7; }
+.e .topic { stroke: var(--e-topic); }
+.e .action { stroke: var(--e-action); stroke-width: 3; }
+.e .svc { stroke: var(--e-svc); stroke-dasharray: 6 4; stroke-width: 1.9; }
+.e .tcp { stroke: var(--e-tcp); stroke-dasharray: 3 4; stroke-width: 2; }
+.e text { font-size: 11.5px; fill: var(--ink-2); paint-order: stroke; stroke: var(--halo); stroke-width: 4px; stroke-linejoin: round; }
+.e text.ac { fill: var(--e-action); font-weight: 600; }
+svg .e, svg .nd, svg .mod, svg .band { transition: opacity .15s; }
+svg.focus .e:not(.hi), svg.focus .nd:not(.hi), svg.focus .mod:not(.hi), svg.focus .band:not(.hi) { opacity: .14; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px; margin: 12px 0 0; }
+.panel h3 { margin: 0 0 2px; font-size: 18px; }
+.panel .role { color: var(--ink-2); margin: 0 0 10px; }
+.panel dl { display: grid; grid-template-columns: 150px 1fr; gap: 6px 14px; margin: 0; font-size: 14px; }
+.panel dt { color: var(--ink-3); font-weight: 600; }
+.panel dd { margin: 0; }
+.panel .hint { color: var(--ink-3); font-size: 14px; margin: 0; }
+.panel button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-2); border-radius: 8px; padding: 3px 10px; cursor: pointer; float: right; }
+@media (max-width: 700px) { .panel dl { grid-template-columns: 1fr; } }
+table { width: 100%; border-collapse: collapse; font-size: 13.8px; margin: 10px 0 18px; background: var(--panel); border-radius: 10px; overflow: hidden; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--panel-2); color: var(--ink-3); font-size: 12.5px; font-weight: 600; }
+td:first-child { white-space: nowrap; }
+.pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 0 7px; border-radius: 99px; color: #fff; vertical-align: 1px; }
+.p-topic { background: var(--e-topic); } .p-action { background: var(--e-action); } .p-svc { background: var(--e-svc); } .p-tcp { background: var(--e-tcp); }
+.callout { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--g-robot); border-radius: 10px; padding: 12px 18px; margin: 14px 0; }
+.callout b:first-child { display: block; margin-bottom: 2px; }
+.callout ul { margin: 4px 0 0; padding-left: 20px; }
+footer { color: var(--ink-3); font-size: 13px; margin-top: 36px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="kicker">ISAAC SIM 5.1 × ROS 2 JAZZY · 반입 라인</div>
+<h1>반입 라인 ROS 2 구성</h1>
+<p class="lede">ROS 2 노드 8 개가 판단을 맡고, Isaac Sim은 센서 값을 보내고 받은 작업을 궤적 계획 · 물리로 실행합니다. 노드는 기능별로 묶어 모서리가 둥근 사각형으로 표시했습니다. 노드를 누르면 그 노드에 연결된 선만 강조되고, 아래 칸에 그 노드의 토픽 · 액션 · 서비스가 나옵니다.</p>
+<p class="sub">실행 <code>ros2 launch nuclear_intake intake_all.launch.py</code> · 도메인 129 · Isaac Sim 쪽 <code>intake_line.sh --control ros</code></p>
+<div class="cards">
+  <div class="card"><div class="v">8</div><div class="k">ROS 2 노드 (/intake)<br>패키지 2 개</div></div>
+  <div class="card"><div class="v">19 + 1</div><div class="k">Isaac ↔ 노드 토픽 + 서비스<br><code>/intake/sim/*</code></div></div>
+  <div class="card"><div class="v">3</div><div class="k">액션 <code>IntakeArmTask</code><br>arm1 · arm2 · arm3</div></div>
+  <div class="card"><div class="v">5</div><div class="k">서비스 (Trigger)<br>start · stop · estop · reset · feed</div></div>
+  <div class="card"><div class="v">120 Hz</div><div class="k">빔 값 → 벨트 · 분기 명령<br>0.25 s 끊기면 벨트 정지</div></div>
+</div>
+
+<h2>전체 노드 그래프</h2>
+<p class="sub">위는 ROS 2 노드, 아래 큰 묶음은 Isaac Sim 프로세스입니다. 위아래로 같은 기능끼리 줄을 맞췄습니다.</p>
+<div class="figure">
+<svg id="g" viewBox="0 0 1200 1000" role="img" aria-labelledby="gT gD">
+<title id="gT">반입 라인 ROS 2 노드 그래프</title>
+<desc id="gD">운전 관리 묶음의 운영자와 manager, 라인 제어 묶음의 conveyor, 검사 · 측정 묶음의 검사 서버와 cam1 · entrance · cam2, 로봇 작업 묶음의 arm1 · arm2 · arm3, 그리고 Isaac Sim 묶음과 관측 도구입니다. manager는 conveyor에 운전 모드를 보내고 상태를 받습니다. 카메라 노드는 판정을 conveyor에 보내고, conveyor는 세 로봇 노드에 IntakeArmTask 액션 목표를 보냅니다. 모든 노드는 /intake/sim 토픽으로 Isaac Sim과 연결됩니다.</desc>
+<defs>
+  <marker id="mT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--e-topic)"/></marker>
+  <marker id="mA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--e-action)"/></marker>
+  <marker id="mS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--e-svc)"/></marker>
+  <marker id="mC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--e-tcp)"/></marker>
+</defs>
+
+<!-- ===== 기능 묶음 ===== -->
+<rect class="grp g-ops" x="232" y="14" width="496" height="116" rx="22"/>
+<text class="glabel" x="250" y="36" fill="var(--g-ops)">운전 관리</text>
+<rect class="grp g-line" x="482" y="162" width="270" height="118" rx="22"/>
+<text class="glabel" x="716" y="218" fill="var(--g-line)" text-anchor="middle">라인 제어</text>
+<text class="glabel" x="716" y="236" fill="var(--g-line)" text-anchor="middle">작업 배분</text>
+<rect class="grp g-insp" x="14" y="162" width="456" height="392" rx="22"/>
+<text class="glabel" x="30" y="184" fill="var(--g-insp)">검사 · 측정</text>
+<rect class="grp g-robot" x="730" y="404" width="446" height="150" rx="22"/>
+<text class="glabel" x="742" y="428" fill="var(--g-robot)">로봇 작업</text>
+<rect class="grp g-sim" x="14" y="640" width="1172" height="262" rx="24"/>
+<rect class="grp g-insp" x="26" y="718" width="444" height="88" rx="16"/>
+<text class="glabel" x="38" y="799" fill="var(--g-insp)" font-size="11.5">촬영</text>
+<rect class="grp g-line" x="482" y="718" width="238" height="88" rx="16"/>
+<text class="glabel" x="494" y="799" fill="var(--g-line)" font-size="11.5">구동</text>
+<rect class="grp g-robot" x="730" y="718" width="444" height="88" rx="16"/>
+<text class="glabel" x="742" y="799" fill="var(--g-robot)" font-size="11.5">로봇 실행 (궤적 계획 · 물리)</text>
+<text class="t" x="30" y="874" font-size="13.5" font-weight="700">Isaac Sim 5.1 — intake_line.sh --control ros</text>
+<text class="t3" x="30" y="893" font-size="11.5">1.2 배 맵 (43.2 × 24 m) · 물리 120 Hz · 노드 명령이 0.25 s 끊기면 벨트를 세움</text>
+
+<!-- 범례 -->
+<rect x="760" y="14" width="420" height="214" rx="16" fill="var(--panel-2)" stroke="var(--line)"/>
+<text class="t" x="778" y="38" font-size="13" font-weight="700">읽는 법</text>
+<g font-size="12" class="t2">
+  <line x1="778" y1="58" x2="828" y2="58" stroke="var(--e-topic)" stroke-width="1.8" marker-end="url(#mT)"/><text x="840" y="62">토픽 (발행 → 구독)</text>
+  <line x1="778" y1="80" x2="828" y2="80" stroke="var(--e-action)" stroke-width="3" marker-end="url(#mA)"/><text x="840" y="84">액션 IntakeArmTask (목표 → 피드백 · 결과)</text>
+  <line x1="778" y1="102" x2="828" y2="102" stroke="var(--e-svc)" stroke-width="1.9" stroke-dasharray="6 4" marker-end="url(#mS)"/><text x="840" y="106">서비스 std_srvs/Trigger (요청 → 응답)</text>
+  <line x1="778" y1="124" x2="828" y2="124" stroke="var(--e-tcp)" stroke-width="2" stroke-dasharray="3 4" marker-end="url(#mC)"/><text x="840" y="128">TCP JSON (ROS 2 아님)</text>
+  <rect x="778" y="140" width="50" height="22" rx="8" class="g-line" stroke-width="1.2"/><text x="840" y="156">기능 묶음 (모서리가 둥근 사각형)</text>
+  <text x="778" y="186">/intake/sim/layout (latched)은 모든 노드가 받습니다 (선 생략).</text>
+  <text x="778" y="206">노드를 누르면 연결만 강조됩니다. 빈 곳을 누르면 풀립니다.</text>
+</g>
+
+<!-- ===== 선 (노드보다 먼저 그림) ===== -->
+<g id="edges">
+<g class="e" data-n="op manager"><path class="halo" d="M400 68 H496"/><path class="ln svc" d="M400 68 H496" marker-end="url(#mS)"/><text x="449" y="61" text-anchor="middle">Trigger ×4</text></g>
+<g class="e" data-n="op manager"><path class="halo" d="M500 96 H404"/><path class="ln topic" d="M500 96 H404" marker-end="url(#mT)"/><text x="451" y="112" text-anchor="middle">status 1 Hz</text></g>
+<g class="e" data-n="manager conveyor"><path class="halo" d="M585 112 V192"/><path class="ln topic" d="M585 112 V192" marker-end="url(#mT)"/><text x="577" y="150" text-anchor="end">line_mode (latched)</text></g>
+<g class="e" data-n="manager conveyor"><path class="halo" d="M615 196 V116"/><path class="ln topic" d="M615 196 V116" marker-end="url(#mT)"/><text x="623" y="142">conveyor/status</text><text x="623" y="156">drum_status</text></g>
+
+<g class="e" data-n="cam1 server"><path class="halo" d="M64 438 V266"/><path class="ln tcp" d="M64 436 V266" marker-start="url(#mC)" marker-end="url(#mC)"/></g>
+<g class="e" data-n="entrance server"><path class="halo" d="M210 438 V266"/><path class="ln tcp" d="M210 436 V266" marker-start="url(#mC)" marker-end="url(#mC)"/></g>
+<g class="e" data-n="cam1 entrance server"><text x="137" y="326" text-anchor="middle">TCP JSON</text><text x="137" y="342" text-anchor="middle">영상 경로 → 판정</text></g>
+
+<g class="e" data-n="cam1 entrance cam2 conveyor">
+  <path class="halo" d="M130 438 V400 H545 V266 M276 438 V400 M420 438 V400"/>
+  <path class="ln topic" d="M130 438 V400 H545 V266" marker-end="url(#mT)"/>
+  <path class="ln topic" d="M276 438 V400"/><path class="ln topic" d="M420 438 V400"/>
+  <text x="348" y="392" text-anchor="middle">verdict (DrumVerdict)</text>
+</g>
+<g class="e" data-n="conveyor cam2"><path class="halo" d="M560 264 V420 H440 V436"/><path class="ln topic" d="M560 264 V420 H440 V436" marker-end="url(#mT)"/><text x="474" y="437">cam2/request</text></g>
+
+<g class="e" data-n="conveyor arm1 arm2 arm3">
+  <path class="halo" d="M665 264 V380 H1094 V436 M810 380 V436 M952 380 V436"/>
+  <path class="ln action" d="M665 264 V380 H1094 V434" marker-end="url(#mA)"/>
+  <path class="ln action" d="M810 380 V434" marker-end="url(#mA)"/><path class="ln action" d="M952 380 V434" marker-end="url(#mA)"/>
+  <text class="ac" x="880" y="372" text-anchor="middle">/intake/arm{1,2,3}/task · IntakeArmTask</text>
+</g>
+
+<g class="e" data-n="conveyor isaac"><path class="halo" d="M572 264 V672"/><path class="ln svc" d="M572 264 V672" marker-end="url(#mS)"/></g>
+<g class="e" data-n="conveyor isaac"><path class="halo" d="M590 264 V672"/><path class="ln topic" d="M590 264 V672" marker-end="url(#mT)"/><text x="564" y="586" text-anchor="end">line_cmd · routes</text><text x="564" y="602" text-anchor="end">feed (서비스)</text></g>
+<g class="e" data-n="conveyor isaac"><path class="halo" d="M610 674 V266"/><path class="ln topic" d="M610 674 V266" marker-end="url(#mT)"/><text x="618" y="586">beams 120 Hz · drums</text><text x="618" y="602">units · seal · actuators</text></g>
+
+<g class="e" data-n="cam1 isaac"><path class="halo" d="M100 676 V510"/><path class="ln topic" d="M100 676 V510" marker-end="url(#mT)"/><text x="108" y="600">captures</text></g>
+<g class="e" data-n="entrance isaac"><path class="halo" d="M246 676 V510"/><path class="ln topic" d="M246 676 V510" marker-end="url(#mT)"/><text x="254" y="600">captures</text></g>
+<g class="e" data-n="cam2 isaac"><path class="halo" d="M372 676 V510"/><path class="ln topic" d="M372 676 V510" marker-end="url(#mT)"/><text x="366" y="626" text-anchor="end">captures</text></g>
+<g class="e" data-n="cam2 isaac"><path class="halo" d="M412 508 V672"/><path class="ln topic" d="M412 508 V672" marker-end="url(#mT)"/><text x="418" y="626">sim/cam2/request</text></g>
+
+<g class="e" data-n="arm1 isaac"><path class="halo" d="M790 508 V672"/><path class="ln topic" d="M790 508 V672" marker-end="url(#mT)"/><text x="784" y="632" text-anchor="end">arm1/job</text></g>
+<g class="e" data-n="arm1 isaac"><path class="halo" d="M830 674 V510"/><path class="ln topic" d="M830 674 V510" marker-end="url(#mT)"/><text x="836" y="632">events · state</text></g>
+<g class="e" data-n="arm2 isaac"><path class="halo" d="M932 508 V672"/><path class="ln topic" d="M932 508 V672" marker-end="url(#mT)"/><text x="926" y="600" text-anchor="end">arm2/job</text></g>
+<g class="e" data-n="arm2 isaac"><path class="halo" d="M972 674 V510"/><path class="ln topic" d="M972 674 V510" marker-end="url(#mT)"/><text x="978" y="600">events · state</text><text x="978" y="614">units</text></g>
+<g class="e" data-n="arm3 isaac"><path class="halo" d="M1074 508 V672"/><path class="ln topic" d="M1074 508 V672" marker-end="url(#mT)"/><text x="1068" y="658" text-anchor="end">arm3/job</text></g>
+<g class="e" data-n="arm3 isaac"><path class="halo" d="M1114 674 V510"/><path class="ln topic" d="M1114 674 V510" marker-end="url(#mT)"/><text x="1120" y="652">events · state</text><text x="1120" y="666">seal</text></g>
+
+<g class="e" data-n="isaac obs"><path class="halo" d="M850 848 V926"/><path class="ln topic" d="M850 848 V926" marker-end="url(#mT)"/><text x="858" y="918">/clock · joint_states · 영상</text></g>
+</g>
+
+<!-- ===== 노드 ===== -->
+<g class="nd" data-node="op" tabindex="0" role="button" aria-label="운영자"><rect x="250" y="46" width="150" height="66" rx="14" stroke="var(--g-ops)"/><text class="nt" x="325" y="73" text-anchor="middle">운영자</text><text class="ns" x="325" y="93" text-anchor="middle">ros2 CLI</text></g>
+<g class="nd" data-node="manager" tabindex="0" role="button" aria-label="manager 노드"><rect x="500" y="46" width="200" height="66" rx="14" stroke="var(--g-ops)"/><text class="nt" x="600" y="73" text-anchor="middle">manager</text><text class="ns" x="600" y="93" text-anchor="middle">/intake/manager</text></g>
+<g class="nd" data-node="conveyor" tabindex="0" role="button" aria-label="conveyor 노드"><rect x="520" y="196" width="160" height="66" rx="14" stroke="var(--g-line)"/><text class="nt" x="600" y="223" text-anchor="middle">conveyor</text><text class="ns" x="600" y="243" text-anchor="middle">/intake/conveyor</text></g>
+<g class="nd" data-node="server" tabindex="0" role="button" aria-label="검사 서버"><rect x="32" y="196" width="278" height="66" rx="14" stroke="var(--g-insp)" stroke-dasharray="6 4"/><text class="nt" x="171" y="223" text-anchor="middle">검사 서버 (ROS 밖)</text><text class="ns" x="171" y="243" text-anchor="middle">inspection_server.py · 127.0.0.1:47613</text></g>
+<g class="nd" data-node="cam1" tabindex="0" role="button" aria-label="cam1 노드"><rect x="32" y="440" width="136" height="66" rx="14" stroke="var(--g-insp)"/><text class="nt" x="100" y="467" text-anchor="middle">cam1</text><text class="ns" x="100" y="487" text-anchor="middle">옆면 · 라벨</text></g>
+<g class="nd" data-node="entrance" tabindex="0" role="button" aria-label="entrance 노드"><rect x="178" y="440" width="136" height="66" rx="14" stroke="var(--g-insp)"/><text class="nt" x="246" y="467" text-anchor="middle">entrance</text><text class="ns" x="246" y="487" text-anchor="middle">뒷면 · 윗면</text></g>
+<g class="nd" data-node="cam2" tabindex="0" role="button" aria-label="cam2 노드"><rect x="324" y="440" width="136" height="66" rx="14" stroke="var(--g-insp)"/><text class="nt" x="392" y="467" text-anchor="middle">cam2</text><text class="ns" x="392" y="487" text-anchor="middle">픽업 윗면 깊이</text></g>
+<g class="nd" data-node="arm1" tabindex="0" role="button" aria-label="arm1 노드"><rect x="744" y="440" width="132" height="66" rx="14" stroke="var(--g-robot)"/><text class="nt" x="810" y="467" text-anchor="middle">arm1</text><text class="ns" x="810" y="487" text-anchor="middle">팔레타이저 · 교체</text></g>
+<g class="nd" data-node="arm2" tabindex="0" role="button" aria-label="arm2 노드"><rect x="886" y="440" width="132" height="66" rx="14" stroke="var(--g-robot)"/><text class="nt" x="952" y="467" text-anchor="middle">arm2</text><text class="ns" x="952" y="487" text-anchor="middle">재포장 · 덮개</text></g>
+<g class="nd" data-node="arm3" tabindex="0" role="button" aria-label="arm3 노드"><rect x="1028" y="440" width="132" height="66" rx="14" stroke="var(--g-robot)"/><text class="nt" x="1094" y="467" text-anchor="middle">arm3</text><text class="ns" x="1094" y="487" text-anchor="middle">볼트 체결</text></g>
+<g class="nd" data-node="obs" tabindex="0" role="button" aria-label="관측 도구"><rect x="700" y="930" width="300" height="56" rx="14" stroke="var(--g-obs)"/><text class="nt" x="850" y="954" text-anchor="middle">관측 · 기록</text><text class="ns" x="850" y="974" text-anchor="middle">RViz · rqt · ros2 bag</text></g>
+
+<!-- Isaac 안 -->
+<g class="band nd" data-node="isaac" tabindex="0" role="button" aria-label="Isaac Sim ROS 2 경계">
+  <rect x="28" y="676" width="1144" height="34" rx="10" stroke="var(--g-sim)"/>
+  <text x="600" y="698" text-anchor="middle" font-size="12.5" class="t" font-weight="700">ROS 2 경계 · ros_control.py · /intake/sim/* (std_msgs/String JSON · std_srvs/Trigger)</text>
+</g>
+<g class="mod" data-node="isaac"><rect x="36" y="724" width="276" height="56" rx="12" stroke="var(--g-insp)"/><text class="nt" x="174" y="746" text-anchor="middle">검사 촬영 · LiveInspection relay</text><text class="ns" x="174" y="766" text-anchor="middle">Cam1 · 입구 D455 → 저장, 파일 경로</text></g>
+<g class="mod" data-node="isaac"><rect x="322" y="724" width="138" height="56" rx="12" stroke="var(--g-insp)"/><text class="nt" x="391" y="746" text-anchor="middle">pickup_camera</text><text class="ns" x="391" y="766" text-anchor="middle">Cam2 깊이 512²</text></g>
+<g class="mod" data-node="isaac"><rect x="492" y="724" width="218" height="56" rx="12" stroke="var(--g-line)"/><text class="nt" x="601" y="746" text-anchor="middle">line_runtime · diverter</text><text class="ns" x="601" y="766" text-anchor="middle">벨트 · 분기 암 · 빔 · 터널 · 레인</text></g>
+<g class="mod" data-node="isaac"><rect x="740" y="724" width="136" height="56" rx="12" stroke="var(--g-robot)"/><text class="nt" x="808" y="746" text-anchor="middle">palletizer</text><text class="ns" x="808" y="766" text-anchor="middle">+ Forklift B</text></g>
+<g class="mod" data-node="isaac"><rect x="884" y="724" width="136" height="56" rx="12" stroke="var(--g-robot)"/><text class="nt" x="952" y="746" text-anchor="middle">repack_runtime</text><text class="ns" x="952" y="766" text-anchor="middle">ARM #2 넣기 · 덮개</text></g>
+<g class="mod" data-node="isaac"><rect x="1028" y="724" width="136" height="56" rx="12" stroke="var(--g-robot)"/><text class="nt" x="1096" y="746" text-anchor="middle">lid_seal_runtime</text><text class="ns" x="1096" y="766" text-anchor="middle">ARM #3 · 나사 관절</text></g>
+<g class="band nd" data-node="isaac"><rect x="28" y="816" width="1144" height="32" rx="10" stroke="var(--g-sim)"/>
+  <text x="600" y="837" text-anchor="middle" font-size="11.5" class="t2">관측 출력 · ros_bridge: /clock · /ARM1_Fanuc700E · /ARM2_Fanuc700E · /ARM3_P3020 /joint_states · /intake/{cam1, entrance}/{rgb, depth, camera_info}</text>
+</g>
+</svg>
+</div>
+<div class="panel" id="panel" aria-live="polite"><p class="hint">노드를 눌러 보세요. 그 노드가 발행 · 구독하는 토픽과 액션 · 서비스가 여기에 나옵니다.</p></div>
+
+<div class="callout">
+<b>맵 · 팔레트 교체</b>
+<ul>
+<li>Isaac Sim 쪽 맵은 43.2 × 28 m 입니다 (이 페이지를 쓸 때는 43.2 × 24 m). 라인 · 카메라 · 재포장 셀은 <code>facility_zones.yaml</code>의 자리를 읽고, 노드는 <code>layout</code>을 받으므로 맵이 바뀌어도 따로 고칠 것이 없습니다.</li>
+<li>arm1 노드가 보내는 <code>exchange</code>를 Isaac Sim이 실제 동작으로 실행합니다. Forklift B가 꽉 찬 팔레트를 저장 구역으로 옮기고, ARM #1이 보충 스택에서 빈 팔레트를 가져다 놓은 뒤 <code>exchanged</code>를 보냅니다. 지게차가 ARM #1 작업 범위(2.55 m) 안에 있으면 ARM #1은 그 자리에서 멈춥니다.</li>
+<li>ROS 2 제어 경로의 볼트 작업(arm3)은 아직 손목 카메라 좌표가 아니라 PhysX 위치를 씁니다.</li>
+</ul>
+</div>
+
+<h2>드럼 하나의 메시지 순서</h2>
+<p class="sub">파손 드럼이 들어와 오버팩에 담기고 체결될 때까지, 그리고 정상 드럼이 팔레트에 올라가 팔레트가 교체될 때까지 오가는 메시지입니다. 위에서 아래로 시간 순서입니다.</p>
+<div class="figure"><svg id="seq" role="img" aria-labelledby="sT sD"><title id="sT">메시지 순서도</title><desc id="sD">lifeline 8 개(manager, 검사 서버, 카메라 노드, conveyor, Isaac Sim, arm1, arm2, arm3) 사이를 오가는 메시지를 시간 순서로 보여 줍니다.</desc></svg></div>
+
+<h2>토픽 · 액션 · 서비스 목록</h2>
+<p class="sub">경계 토픽은 모두 <code>std_msgs/String</code>에 JSON을 담습니다. Isaac Sim의 rclpy(Python 3.11)가 <code>nuclear_interfaces</code>를 쓰지 못하기 때문입니다. 노드끼리는 전용 메시지를 씁니다.</p>
+<table id="tbl">
+<thead><tr><th>이름</th><th>종류</th><th>보내는 쪽 → 받는 쪽</th><th>내용</th></tr></thead>
+<tbody></tbody>
+</table>
+
+<footer>출처: <code>src/nuclear_intake</code> (launch · 노드 코드 · README), <code>src/doosan_p3020/nuclear_bolt_fastening</code>, <code>isaacsim/scene/conveyor_diverter</code> (README의 "ROS 2 제어", <code>intake_line.sh</code>, <code>ros_control.py</code>, <code>ros_bridge.py</code>). 2026-12-15 작업 트리 기준이며, ROS 2 그래프를 실제로 띄워 <code>ros2 node list</code>로 대조하지는 않았습니다.</footer>
+</div>
+
+<script>
+const INFO = {
+  op: {t: "운영자 (ros2 CLI)", role: "라인을 켜고 끄며 상태를 봅니다.", rows: [
+    ["서비스 호출", "/intake/manager/start · stop · estop · reset (std_srvs/Trigger)"],
+    ["보는 토픽", "/intake/manager/status, /intake/conveyor/drum_status, /intake/{cam1,entrance,cam2}/verdict"],
+    ["액션 직접 보내기", "ros2 action send_goal /intake/arm1/task nuclear_interfaces/action/IntakeArmTask …"]]},
+  manager: {t: "manager", role: "운전 · 멈춤 · 비상 정지 · 리셋, 투입 간격 · 개수, 드럼 기록 집계.", rows: [
+    ["파일", "src/nuclear_intake/nuclear_intake/manager_node.py"],
+    ["발행", "~/line_mode (String JSON, transient local: run · estop · interval_s · count), ~/status (1 Hz)"],
+    ["구독", "/intake/conveyor/status, /intake/conveyor/drum_status (IntakeDrumStatus)"],
+    ["서비스", "~/start, ~/stop, ~/estop, ~/reset (Trigger)"]]},
+  conveyor: {t: "conveyor", role: "중간 관리자. 빔 → 본선 · 끝 구간 벨트 · 분기 암, 투입, 게이트 경로 판정, 터널 · 오버팩 레인, 체결 정지, 작업 배분, 비상 정지.", rows: [
+    ["파일", "src/nuclear_intake/nuclear_intake/conveyor_node.py (판단은 logic/ 에, rclpy 없이 테스트)"],
+    ["발행", "/intake/sim/line_cmd (빔마다), /intake/sim/routes, ~/status (2 Hz), ~/drum_status (IntakeDrumStatus), /intake/cam2/request"],
+    ["구독", "/intake/sim/{layout, beams, drums, units, actuators, seal}, /intake/{cam1,entrance,cam2}/verdict, /intake/manager/line_mode"],
+    ["서비스 클라이언트", "/intake/sim/feed (투입 자리가 비었으면 다음 드럼)"],
+    ["액션 클라이언트", "/intake/arm1/task (palletize), /intake/arm2/task (overpack), /intake/arm3/task (fasten)"]]},
+  server: {t: "검사 서버 (ROS 2 아님)", role: "모델용 venv에서 도는 inspection_server.py. 영상 파일 경로를 받아 AnomalyDINO 외형 · 형상 판정과 라벨 판독 결과를 돌려줍니다.", rows: [
+    ["연결", "TCP JSON, 127.0.0.1:47613 (INTAKE_INSPECTION_PORT)"],
+    ["띄우는 곳", "intake_line.sh"],
+    ["클라이언트", "cam1 · entrance 노드 (logic/inspection_client.py, 표준 라이브러리만)"]]},
+  cam1: {t: "cam1", role: "게이트 앞 Cam1 (옆면 · 라벨). 검사 서버에 외형 · 라벨 판독을 맡겨 판정을 냅니다.", rows: [
+    ["파일", "camera_node.py (camera:=cam1)"],
+    ["구독", "/intake/sim/captures, /intake/sim/layout"],
+    ["발행", "/intake/cam1/verdict (DrumVerdict, stage gate)"],
+    ["TCP", "검사 서버 127.0.0.1:47613"]]},
+  entrance: {t: "entrance", role: "게이트 앞 입구 D455 (뒷면 · 윗면). 검사 서버에 외형 판정을 맡깁니다.", rows: [
+    ["파일", "camera_node.py (camera:=entrance)"],
+    ["구독", "/intake/sim/captures, /intake/sim/layout"],
+    ["발행", "/intake/entrance/verdict (DrumVerdict, stage gate)"],
+    ["TCP", "검사 서버 127.0.0.1:47613"]]},
+  cam2: {t: "cam2", role: "픽업 지점 위 깊이 카메라. 드럼 윗면 원을 맞춰 ARM #1이 집을 자리를 냅니다 (허용치 중심 20 mm · 높이 35 mm · 기울기 3°, 3 번 실패하면 Isaac 자세).", rows: [
+    ["파일", "camera_node.py (camera:=cam2), 계산은 drum_vision.round_surface"],
+    ["구독", "/intake/cam2/request, /intake/sim/captures, /intake/sim/layout"],
+    ["발행", "/intake/sim/cam2/request (한 장 찍기), /intake/cam2/verdict (DrumVerdict, stage pickup)"]]},
+  arm1: {t: "arm1", role: "ARM #1 팔레타이저. 등급별 팔레트 자리 장부, 다시 시도(2 번) · 대역, 4 자리가 차면 교체 시각. 교체는 Forklift B + ARM #1 빈 팔레트로 실행합니다.", rows: [
+    ["파일", "src/nuclear_intake/nuclear_intake/arm_node.py (arm1), logic/arms.py Arm1Logic"],
+    ["액션 서버", "/intake/arm1/task (task: palletize, grade, 잰 자리)"],
+    ["발행", "/intake/sim/arm1/job: palletize · stand_in · exchange"],
+    ["구독", "/intake/sim/arm1/events (started · placed · not_grasped · dropped · stand_in · exchanged …), /intake/sim/arm1/state (5 Hz), layout"]]},
+  arm2: {t: "arm2", role: "ARM #2 재포장 · 덮개. 위치 측정 재시도, 위에서 놓기, 대역 넣기, 덮개 다시 덮기 · 대역, 넣은 드럼 바로 세우기, 덮개 단계 그만두기.", rows: [
+    ["파일", "arm_node.py (arm2), logic/arms.py Arm2Logic"],
+    ["액션 서버", "/intake/arm2/task (task: overpack)"],
+    ["발행", "/intake/sim/arm2/job: locate_drum · locate_overpack · pack · stand_in_pack · lid · lid_stand_in · straighten · lid_give_up"],
+    ["구독", "/intake/sim/arm2/events (measured · placed · lid_checked …), /intake/sim/arm2/state, /intake/sim/units (at_load · lid_ready · lid_on), layout"]]},
+  arm3: {t: "arm3", role: "ARM #3 볼트 체결. 볼트 순서, 다시 조이기, 그만두기, 체결 판정 (결과 sealed · partial).", rows: [
+    ["패키지", "src/doosan_p3020/nuclear_bolt_fastening (fastening_node.py)"],
+    ["액션 서버", "/intake/arm3/task (task: fasten, unit)"],
+    ["발행", "/intake/sim/arm3/job: fasten {bolt} · finish, ~/status"],
+    ["구독", "/intake/sim/arm3/events (started · bolt_done · parked · rejected · failed), /intake/sim/arm3/state, /intake/sim/seal (at_seal_stop · released), layout"]]},
+  isaac: {t: "Isaac Sim (intake_line.sh --control ros)", role: "센서 값 · 영상 · 로봇 결과를 보내고, 받은 명령과 작업을 기존 구동기 · 궤적 계획기로 실행합니다. 로봇 관절은 ROS 2로 제어하지 않습니다.", rows: [
+    ["발행", "/intake/sim/layout (latched), beams (물리 스텝마다 120 Hz), drums, units, actuators (10 Hz), captures, arm{1,2,3}/events · state (5 Hz), seal"],
+    ["구독", "/intake/sim/line_cmd, routes, cam2/request, arm{1,2,3}/job"],
+    ["서비스 서버", "/intake/sim/feed (Trigger)"],
+    ["관측 출력", "/clock, /ARM1_Fanuc700E · /ARM2_Fanuc700E · /ARM3_P3020 /joint_states, /intake/{cam1,entrance}/{rgb,depth,camera_info}"],
+    ["안전망", "명령이 0.25 s 끊기면 본선 · 끝 구간 벨트를 세우고 팔을 멈춤. estop이면 ARM #1 · #2 · #3 (스핀들 포함) 정지"]]},
+  obs: {t: "관측 · 기록 도구", role: "제어에는 끼지 않습니다. Isaac Sim이 보내는 시각 · 관절 상태 · 검사 영상을 봅니다.", rows: [
+    ["받는 토픽", "/clock, /ARM1_Fanuc700E/joint_states, /ARM2_Fanuc700E/joint_states, /ARM3_P3020/joint_states, /intake/cam1/{rgb,depth,camera_info}, /intake/entrance/{rgb,depth,camera_info}"]]}
+};
+
+const svg = document.getElementById("g");
+const panel = document.getElementById("panel");
+const edges = [...svg.querySelectorAll(".e")];
+const nodes = [...svg.querySelectorAll("[data-node]")];
+function clear() {
+  svg.classList.remove("focus");
+  svg.querySelectorAll(".hi, .sel").forEach(el => el.classList.remove("hi", "sel"));
+  panel.innerHTML = '<p class="hint">노드를 눌러 보세요. 그 노드가 발행 · 구독하는 토픽과 액션 · 서비스가 여기에 나옵니다.</p>';
+}
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+function pick(id) {
+  clear();
+  const near = new Set([id]);
+  edges.forEach(e => { const n = e.dataset.n.split(" "); if (n.includes(id)) { e.classList.add("hi"); n.forEach(x => near.add(x)); } });
+  nodes.forEach(n => { if (near.has(n.dataset.node)) n.classList.add("hi"); if (n.dataset.node === id) n.classList.add("sel"); });
+  svg.classList.add("focus");
+  const d = INFO[id];
+  panel.innerHTML = `<button type="button" id="clr">선택 풀기</button><h3>${esc(d.t)}</h3><p class="role">${esc(d.role)}</p><dl>` +
+    d.rows.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join("") + "</dl>";
+  document.getElementById("clr").onclick = clear;
+}
+nodes.forEach(n => {
+  n.addEventListener("click", ev => { ev.stopPropagation(); pick(n.dataset.node); });
+  n.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(n.dataset.node); } });
+});
+svg.addEventListener("click", clear);
+
+/* ---------- 순서도 ---------- */
+const LANES = [
+  ["manager", "manager", "--g-ops"], ["server", "검사 서버", "--g-insp"], ["cam", "카메라 노드", "--g-insp"], ["conveyor", "conveyor", "--g-line"],
+  ["isaac", "Isaac Sim", "--g-sim"], ["arm1", "arm1", "--g-robot"], ["arm2", "arm2", "--g-robot"], ["arm3", "arm3", "--g-robot"]];
+const STEPS = [
+  ["## 투입 · 게이트 검사"],
+  ["manager", "conveyor", "line_mode {run}", "topic"],
+  ["conveyor", "isaac", "feed (투입 자리가 비었으면)", "svc"],
+  ["isaac", "conveyor", "drums: fed (번호 · 무게 · 등급)", "topic"],
+  ["isaac", "conveyor", "beams (물리 스텝마다 120 Hz)", "topic"],
+  ["conveyor", "isaac", "line_cmd: 벨트 비율 · 분기 암 (빔마다)", "topic"],
+  ["isaac", "cam", "captures: cam1 · entrance 영상 경로", "topic"],
+  ["cam", "server", "영상 경로", "tcp"],
+  ["server", "cam", "외형 · 형상 · 라벨 판정", "tcp"],
+  ["cam", "conveyor", "verdict (DrumVerdict, gate)", "topic"],
+  ["isaac", "conveyor", "drums: gate (선량 · 판정 입력)", "topic"],
+  ["conveyor", "isaac", "routes: bypass  +  line_cmd 분기 암 60°", "topic"],
+  ["## 우회 → 오버팩에 넣기 (ARM #2)"],
+  ["isaac", "conveyor", "drums: at_stand (핫셀 받침에 섬)", "topic"],
+  ["conveyor", "arm2", "task 목표: overpack", "action"],
+  ["arm2", "isaac", "arm2/job: locate_drum · locate_overpack", "topic"],
+  ["isaac", "arm2", "arm2/events: measured (위 RGB-D · 커튼)", "topic"],
+  ["arm2", "isaac", "arm2/job: pack {drum_xy, overpack_xy, drop}", "topic"],
+  ["isaac", "arm2", "arm2/events: started → placed", "topic"],
+  ["arm2", "conveyor", "task 결과: packed", "action"],
+  ["## 덮개 (ARM #2)"],
+  ["isaac", "arm2", "units: lid_ready", "topic"],
+  ["arm2", "isaac", "arm2/job: lid", "topic"],
+  ["isaac", "arm2", "arm2/events: lid_checked", "topic"],
+  ["isaac", "conveyor", "units: lid_on", "topic"],
+  ["conveyor", "isaac", "line_cmd: 레인 내보냄 · seal_hold", "topic"],
+  ["## 볼트 체결 (ARM #3)"],
+  ["isaac", "conveyor", "seal: at_seal_stop", "topic"],
+  ["conveyor", "arm3", "task 목표: fasten {unit}", "action"],
+  ["arm3", "isaac", "arm3/job: fasten {bolt}  × 8", "topic"],
+  ["isaac", "arm3", "arm3/events: bolt_done  × 8", "topic"],
+  ["arm3", "isaac", "arm3/job: finish → events: parked", "topic"],
+  ["arm3", "conveyor", "task 결과: sealed", "action"],
+  ["isaac", "conveyor", "seal: released", "topic"],
+  ["conveyor", "isaac", "line_cmd: 출구 문 열기 · 레인 벨트", "topic"],
+  ["## 정상 드럼 → 팔레트 (ARM #1)"],
+  ["isaac", "conveyor", "drums: at_pickup", "topic"],
+  ["conveyor", "cam", "cam2/request", "topic"],
+  ["cam", "isaac", "sim/cam2/request: capture", "topic"],
+  ["isaac", "cam", "captures: Cam2 깊이", "topic"],
+  ["cam", "conveyor", "verdict (pickup: 중심 · 높이 · 기울기)", "topic"],
+  ["conveyor", "arm1", "task 목표: palletize {grade, 잰 자리}", "action"],
+  ["arm1", "isaac", "arm1/job: palletize {slot, pick_xy}", "topic"],
+  ["isaac", "arm1", "arm1/events: started → placed", "topic"],
+  ["arm1", "conveyor", "task 결과", "action"],
+  ["## 팔레트 교체"],
+  ["arm1", "isaac", "arm1/job: exchange (4 자리 참)", "topic"],
+  ["isaac", "arm1", "arm1/events: started … exchanged", "topic", "Forklift B가 저장 구역으로 · ARM #1이 빈 팔레트"]
+];
+(function drawSeq() {
+  const s = document.getElementById("seq"), NS = "http://www.w3.org/2000/svg";
+  const W = 1200, left = 80, gap = (W - 2 * left) / (LANES.length - 1), top = 70, row = 30, sec = 40;
+  const X = {}; LANES.forEach((l, i) => X[l[0]] = left + i * gap);
+  let y = top + 10; const items = [];
+  STEPS.forEach(st => { if (st[0].startsWith("##")) { y += sec - row + 6; items.push({h: st[0].slice(3), y}); y += 14; } else { y += row; items.push({st, y}); } });
+  const H = y + 40;
+  s.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; s.appendChild(e); return e; };
+  const defs = document.createElementNS(NS, "defs"); s.appendChild(defs);
+  [["topic", "--e-topic"], ["action", "--e-action"], ["svc", "--e-svc"], ["tcp", "--e-tcp"]].forEach(([k, c]) => {
+    const m = document.createElementNS(NS, "marker");
+    Object.entries({id: "q" + k, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto"}).forEach(([a, v]) => m.setAttribute(a, v));
+    const p = document.createElementNS(NS, "path"); p.setAttribute("d", "M0,0 L10,5 L0,10 z"); p.setAttribute("fill", `var(${c})`); m.appendChild(p); defs.appendChild(m);
+  });
+  items.forEach(it => { if (it.h) el("rect", {x: 10, y: it.y - 16, width: W - 20, height: 24, rx: 8, fill: "var(--panel-2)"}); });
+  LANES.forEach(([k, name, c]) => {
+    el("line", {x1: X[k], y1: top, x2: X[k], y2: H - 14, stroke: `var(${c})`, "stroke-width": 1.2, "stroke-dasharray": "4 5", opacity: .8});
+    el("rect", {x: X[k] - 62, y: 16, width: 124, height: 40, rx: 14, fill: "var(--panel)", stroke: `var(${c})`, "stroke-width": 1.8});
+    el("text", {x: X[k], y: 41, "text-anchor": "middle", "font-size": 13.5, "font-weight": 700, class: "t"}, name);
+  });
+  const style = {topic: ["--e-topic", 1.6, ""], action: ["--e-action", 2.8, ""], svc: ["--e-svc", 1.9, "6 4"], tcp: ["--e-tcp", 2, "3 4"]};
+  items.forEach(it => {
+    if (it.h) { el("text", {x: 22, y: it.y, "font-size": 13, "font-weight": 700, class: "t"}, it.h); return; }
+    const [a, b, label, kind, note] = it.st, [c, w, dash] = style[kind];
+    const x1 = X[a], x2 = X[b], dir = Math.sign(x2 - x1);
+    el("line", {x1: x1 + dir * 3, y1: it.y, x2: x2 - dir * 4, y2: it.y, stroke: `var(${c})`, "stroke-width": w, "stroke-dasharray": dash, "marker-end": `url(#q${kind})`});
+    el("circle", {cx: x1, cy: it.y, r: 3, fill: `var(${c})`});
+    const t = el("text", {x: (x1 + x2) / 2, y: it.y - 6, "text-anchor": "middle", "font-size": 11.8, class: kind === "action" ? "" : "t2",
+      fill: kind === "action" ? "var(--e-action)" : "", "font-weight": kind === "action" ? 700 : 400,
+      "paint-order": "stroke", stroke: "var(--panel)", "stroke-width": 4, "stroke-linejoin": "round"}, label);
+    if (note) el("text", {x: Math.max(x1, x2) + 10, y: it.y + 4, "font-size": 11.5, class: "t3"}, note);
+  });
+})();
+
+/* ---------- 표 ---------- */
+const T = [
+  ["/intake/manager/start · stop · estop · reset", "svc", "운영자 → manager", "운전 시작 · 투입 멈춤 · 비상 정지 · 비상 정지 풂"],
+  ["/intake/manager/line_mode", "topic", "manager → conveyor", "String JSON, transient local: run · estop · interval_s · count"],
+  ["/intake/manager/status", "topic", "manager →", "1 Hz: 운전 모드, 투입 · 나감 · 잃음 · 팔레트 · 오버팩 개수"],
+  ["/intake/conveyor/status", "topic", "conveyor → manager", "2 Hz: 벨트 비율, 분기 암, 게이트 기다림, 터널 · 레인, 명령 지연"],
+  ["/intake/conveyor/drum_status", "topic", "conveyor → manager", "IntakeDrumStatus: fed → gating → gated → at_pickup → palletized | exited, at_stand → packed, lost"],
+  ["/intake/{cam1,entrance,cam2}/verdict", "topic", "카메라 → conveyor", "DrumVerdict: gate (외형 · 형상 · 라벨) / pickup (중심 · 높이 · 기울기)"],
+  ["/intake/cam2/request", "topic", "conveyor → cam2", "픽업 지점에 선 드럼을 재 달라는 요청"],
+  ["/intake/arm1/task", "action", "conveyor → arm1", "IntakeArmTask palletize (등급, Cam2로 잰 자리)"],
+  ["/intake/arm2/task", "action", "conveyor → arm2", "IntakeArmTask overpack"],
+  ["/intake/arm3/task", "action", "conveyor → arm3", "IntakeArmTask fasten (unit). 결과 sealed · partial"],
+  ["/intake/arm3/status", "topic", "arm3 →", "볼트 체결 노드 상태"],
+  ["/intake/sim/layout", "topic", "Isaac → 모든 노드", "latched. 빔 이름 · 암 각도 · 벨트 · 카메라 장면 · 팔레트 자리 · 터널 · 레인 · 덮개 수치"],
+  ["/intake/sim/beams", "topic", "Isaac → conveyor", "물리 스텝마다 (120 Hz) 빔 가려짐 + 터널 드럼 · 레인 팔레트"],
+  ["/intake/sim/drums", "topic", "Isaac → conveyor", "fed · gate · at_pickup · at_stand · packed · tunnel_left …"],
+  ["/intake/sim/units", "topic", "Isaac → conveyor · arm2", "오버팩: at_load · lid_ready · lid_on"],
+  ["/intake/sim/actuators", "topic", "Isaac → conveyor", "10 Hz: 적용한 벨트 비율 · 암 각도, 끊김, 명령 지연"],
+  ["/intake/sim/seal", "topic", "Isaac → conveyor · arm3", "체결 정지 지점: at_seal_stop · released"],
+  ["/intake/sim/line_cmd", "topic", "conveyor → Isaac", "빔마다: 벨트 · 분기 암 · estop, 터널 벨트 · 셔터, 레인 · 출구 문 · seal_hold"],
+  ["/intake/sim/routes", "topic", "conveyor → Isaac", "게이트 판정 {index, route, reasons} (기록 · 터널 인계)"],
+  ["/intake/sim/feed", "svc", "conveyor → Isaac", "투입 자리가 비었으면 다음 드럼. 다 넣었거나 차 있으면 실패"],
+  ["/intake/sim/captures", "topic", "Isaac → 카메라 노드", "찍어 저장한 영상 경로 (Cam2는 camera_xy · camera_z · focal_ratio도)"],
+  ["/intake/sim/cam2/request", "topic", "cam2 → Isaac", "Cam2 한 장 찍기"],
+  ["/intake/sim/arm1/job", "topic", "arm1 → Isaac", "palletize · stand_in · exchange"],
+  ["/intake/sim/arm1/events · state", "topic", "Isaac → arm1", "started · placed · not_grasped · dropped · stand_in · exchanged / 5 Hz 상태"],
+  ["/intake/sim/arm2/job", "topic", "arm2 → Isaac", "locate_drum · locate_overpack · pack · stand_in_pack · lid · lid_stand_in · straighten · lid_give_up"],
+  ["/intake/sim/arm2/events · state", "topic", "Isaac → arm2", "measured · placed · lid_checked · straightened · gave_up … / 5 Hz 상태"],
+  ["/intake/sim/arm3/job", "topic", "arm3 → Isaac", "fasten {bolt} · finish"],
+  ["/intake/sim/arm3/events · state", "topic", "Isaac → arm3", "started · bolt_done · parked · rejected · failed / 5 Hz 상태"],
+  ["/clock, /…/joint_states, /intake/{cam1,entrance}/{rgb,depth,camera_info}", "topic", "Isaac → 관측 도구", "ros_bridge. 제어에는 쓰지 않음"],
+  ["검사 서버 127.0.0.1:47613", "tcp", "cam1 · entrance ↔ 서버", "영상 경로 → 외형 · 형상 · 라벨 판정 (ROS 2 아님)"]
+];
+const KIND = {topic: "토픽", action: "액션", svc: "서비스", tcp: "TCP"};
+document.querySelector("#tbl tbody").innerHTML = T.map(r =>
+  `<tr><td><code>${esc(r[0])}</code></td><td><span class="pill p-${r[1]}">${KIND[r[1]]}</span></td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join("");
+</script>
+</body>
+</html>

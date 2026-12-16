@@ -1,0 +1,29 @@
+# 반입 검사 모니터: 시뮬레이터(Isaac Sim)가 보낸 D455 영상과 검사 결과를 받아 브라우저로 보여 줍니다.
+#
+#   Isaac Sim (sim_publisher.py) --TCP feed--> monitor_server.py --HTTP + SSE--> 브라우저
+#
+# 둘 다 이 PC 안(127.0.0.1)에서만 받습니다. ROS 2 는 쓰지 않습니다.
+
+feed:                         # 시뮬레이터 -> 모니터
+  enabled: true               # false 면 시뮬레이터 쪽이 아무것도 보내지 않습니다 (환경 변수 INTAKE_MONITOR=off 와 같음)
+  host: "127.0.0.1"
+  port: 47614                 # 환경 변수 INTAKE_MONITOR_FEED_PORT 로 바꿀 수 있습니다 (검사 서버는 47613)
+  reconnect_sec: 2.0          # 모니터가 떠 있지 않으면 이 간격으로 다시 연결해 봅니다
+  queue: 64                   # 보내지 못한 이벤트를 이만큼까지 쌓고, 넘치면 오래된 것부터 버립니다
+  jpeg_quality: 85            # 보내는 영상의 JPEG 품질
+
+live:                         # 실시간 영상 (D455 컬러). 모니터가 연결돼 있을 때만 찍어 보냅니다
+  enabled: true
+  hz: 4.0                     # 카메라마다 초당 장 수 (시뮬레이션 시간 기준)
+  width: 640                  # 보내는 폭 (px). 원본(1280)을 줄여서 보냅니다
+
+http:                         # 모니터 -> 브라우저
+  host: "127.0.0.1"           # 다른 PC 에서 보려면 --host 0.0.0.0
+  port: 47615                 # 환경 변수 INTAKE_MONITOR_HTTP_PORT 로 바꿀 수 있습니다
+
+board:
+  keep_drums: 40              # 영상까지 메모리에 남기는 드럼 수. 요약 숫자는 실행 전체를 셉니다
+  show_truth: true            # 시뮬레이션이 정한 정답(라벨 · 파손 · 오염)을 카드에 작게 보여 줍니다
+
+label:
+  size: [720, 480]            # 다시 만든 라벨 · 펴서 잘라 낸 라벨 그림 크기 (라벨 180 x 120 mm 와 같은 3:2)

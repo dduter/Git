@@ -1,0 +1,41 @@
+# 반입 라인의 ROS 2 발행 (ros_bridge.py). intake_line.sh 는 기본으로 켭니다 (--no-ros 로 끔).
+# Isaac Sim 의 ROS 2 브리지(isaacsim.ros2.bridge, Isaac Sim 에 든 jazzy 라이브러리)로 보냅니다.
+# 관절 상태 · /clock 은 브리지의 OmniGraph 노드로, 카메라 사진은 브리지가 올린 rclpy 로 (따로 도는 스레드에서) 보냅니다.
+# 도메인은 intake_line.sh 의 --ros-domain (기본 129) 이 정합니다.
+#
+# prim 경로는 여기에 적지 않습니다: 로봇은 스테이지에서 찾고, 카메라는 intake_inspection/config/gate_camera.yaml 의 것을 씁니다.
+
+# 시뮬레이션 시각 (rosgraph_msgs/Clock). 받는 쪽은 use_sim_time:=true 로 씁니다. "" 이면 보내지 않습니다.
+clock_topic: "/clock"
+
+# 로봇: root 아래의 관절 로봇(ArticulationRootAPI 가 붙은 prim)마다 /<로봇 이름>/<joint_state_topic> (sensor_msgs/JointState).
+# 로봇 이름은 root 바로 아래 prim 의 이름입니다 (예: ARM1_Fanuc700E, ARM2_Fanuc700E). 팔 관절과 그리퍼 갈고리 관절이 함께 나갑니다.
+# 재생하는 동안 화면 프레임마다 (60 Hz) 보냅니다.
+robots:
+  root: "/World/Robots"
+  joint_state_topic: "joint_states"
+
+# 카메라: 검사 카메라(gate_camera.yaml 의 cameras) 중 여기에 적은 것. 영상을 흘려보내지 않고, 검사가 장면을 찍을 때마다
+# 그 사진 한 장(모델에 보낸 바로 그 영상)을 보냅니다. 드럼 하나에 cam1 3 장 (0.85 · 0.75 · 0.65 m, 0.75 m 의 외관 · 라벨
+# 장면은 같은 영상이라 한 장), entrance 1 장 (0.45 m). header.stamp 는 그 영상이 그려진 시뮬레이션 시각입니다.
+# 렌더 제품을 더 만들거나 렌더 루프에서 보내지 않아 화면 프레임이 튀지 않습니다.
+# 검사 연동이 꺼진 실행(--no-models)에서는 카메라를 보내지 않습니다.
+#   namespace   토픽 앞에 붙는 이름: <namespace>/rgb, <namespace>/depth, <namespace>/camera_info
+#   frame_id    영상 header.frame_id (TF 는 아직 보내지 않습니다)
+#   streams     rgb          sensor_msgs/Image rgb8
+#               depth        sensor_msgs/Image 32FC1, 영상 평면까지 거리 (m). 라벨만 찍는 장면도 깊이를 함께 보냅니다
+#               camera_info  sensor_msgs/CameraInfo (gate_camera.py 의 intrinsics 와 같은 값, 왜곡 없음)
+# 토픽 QoS: reliable, keep last image_qos_depth, transient local (늦게 붙은 구독자도 마지막 사진을 받음). 잡음을 켠 실행이면
+# 잡음이 든 영상입니다.
+# ROS 2 제어 (--control ros, cams) 에서는 ROS 2 카메라 노드가 이 영상을 받아 판정합니다 (검사 서버 없음). 그래서 검사가 쓰는
+# 카메라 (cam1, entrance) 는 --ros-cameras 로 빼도 보냅니다. 찍은 일 (/intake/sim/captures) 의 image_stamp 가 영상의 header.stamp 입니다.
+image_qos_depth: 6                # 카메라마다 쌓아 두는 사진 (Cam1 은 드럼 하나에 3 장을 잇달아 보냄: 받는 쪽이 늦어도 버리지 않게)
+cameras:
+  cam1:
+    namespace: "/intake/cam1"
+    frame_id: "intake_cam1"
+    streams: [rgb, depth, camera_info]
+  entrance:
+    namespace: "/intake/entrance"
+    frame_id: "intake_entrance_d455"
+    streams: [rgb, depth, camera_info]

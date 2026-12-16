@@ -1,0 +1,11 @@
+# ARM #3 볼트 체결 노드의 파라미터 (launch/bolt_fastening.launch.py 가 넘김). 노드는 /intake 네임스페이스에 뜹니다.
+# 볼트 수 · 대각 순서 · 토크 · 시간 초과 · 체결 높이 허용치는 여기에 두지 않고 Isaac Sim 이 보내는 /intake/sim/layout 의
+# arm3 (isaacsim/scene/conveyor_diverter/config/seal.yaml) 을 씁니다.
+/intake/arm3:
+  ros__parameters:
+    sim_namespace: "/intake/sim"      # Isaac Sim 쪽 config/ros_control.yaml 의 namespace
+    bolt_max_attempts: 2              # 체결 높이에 앉지 않은 볼트를 다시 조이는 횟수 (첫 번 포함)
+    retry_s: 1.0                      # Isaac Sim 이 작업을 거절하면 (동작 중 · 준비 중) 다시 보내기까지 (시뮬레이션 초)
+    give_up_s: 0.0                    # 오버팩 하나에 이보다 오래 걸리면 그만두고 내보냄. 0 = Isaac Sim 의 seal.give_up_s - 30 s
+    standalone: false                 # true 면 conveyor 노드 없이 at_seal_stop 으로 스스로 시작 (이 노드만 따로 볼 때)
+    step_hz: 20.0

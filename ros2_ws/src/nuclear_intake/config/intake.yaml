@@ -1,0 +1,57 @@
+# 반입 라인 ROS 2 제어 노드의 파라미터 (launch/intake.launch.py 가 넘김). 노드는 /intake 네임스페이스에 뜹니다.
+# 라인의 형상 · 시간 값(빔 이름, 벨트 가감속, 분기 암 각도, 투입 간격 기본값, 경로 규칙)은 여기에 두지 않고
+# Isaac Sim 이 보내는 /intake/sim/layout 을 씁니다 (isaacsim/scene/conveyor_diverter/ros_control.py).
+# 운전 모드 · 투입 정책 (/intake/manager/*) 은 중앙 nuclear_manager 가 맡습니다: ros2_ws/src/nuclear_manager 의
+# manager.launch.py 인자 intake_auto_start · intake_interval_s · intake_count (intake.launch.py 의 auto_start · interval_s · count).
+
+/intake/conveyor:
+  ros__parameters:
+    sim_namespace: "/intake/sim"                      # Isaac Sim 쪽 config/ros_control.yaml 의 namespace
+    manager_mode_topic: "/intake/manager/line_mode"
+    status_hz: 2.0
+    feed_retry_s: 0.5           # 투입이 거절되면 (투입 자리에 드럼이 남음) 이 시간(시뮬레이션 초) 뒤 다시
+    beams_depth: 20             # 빔 값 큐 깊이 (Isaac Sim 쪽 beams_depth 와 같게)
+    camera_nodes: ["cam1", "entrance", "cam2"]       # 판정(/intake/<이름>/verdict)을 받을 카메라 노드
+    pickup_checks: 3            # Cam2 로 윗면을 못 맞추면 다시 재는 횟수. 넘으면 Isaac Sim 의 드럼 자세로 집음
+    pickup_retry_s: 2.0         # Cam2 를 다시 재기까지 (시뮬레이션 초)
+
+# 검사 카메라 노드 (camera_node.py). 이름이 카메라입니다 (cam1 · entrance: 게이트 앞 검사, cam2: 픽업 지점 위 깊이)
+# cam1 · entrance 는 영상 토픽을 받아 판정기 (drum_vision.inspector: 외형 모델 + 라벨 판독) 를 이 노드 안에서 돌립니다 (검사 서버 없음).
+# 기준 폴더 (weights_dir) 와 라벨 기준 그림 (label_textures) 은 비우면 저장소 안에서 찾습니다 (launch 의 weights_dir · label_textures
+# 인자로 바꿈. 도커 이미지는 INTAKE_WEIGHTS_DIR · INTAKE_LABEL_TEXTURES).
+/intake/cam1:
+  ros__parameters:
+    camera: "cam1"
+    sim_namespace: "/intake/sim"
+    reply_timeout_s: 3.0        # 마지막 찍은 일 뒤 이 시간(실제 초) 안에 답이 다 오지 않으면 온 것만으로 판정
+    match_timeout_s: 5.0        # 찍은 일 뒤 이 시간 안에 영상 (image_stamp) · 반입 목록이 오지 않으면 그 장면은 못 본 것으로
+    image_qos_depth: 6          # 영상 토픽 keep last (Isaac Sim 의 ros_bridge.yaml image_qos_depth 와 같게)
+    draw_overlays: true         # 이상 맵 · 판독 표시 그림을 만들어 검사 모니터로 (inspection_reply 의 jpeg)
+
+/intake/entrance:
+  ros__parameters:
+    camera: "entrance"
+    sim_namespace: "/intake/sim"
+    reply_timeout_s: 3.0
+    match_timeout_s: 5.0
+    image_qos_depth: 6
+    draw_overlays: true
+
+/intake/cam2:
+  ros__parameters:
+    camera: "cam2"
+    sim_namespace: "/intake/sim"
+    match_timeout_s: 5.0        # 찍은 일 뒤 이 시간 안에 깊이 영상이 오지 않으면 픽업 확인 실패로
+
+# 로봇 팔 노드 (arm_node.py). 한 드럼을 집어 보는 횟수 · 가라앉기 시간 · 팔레트 교체 · 위에서 놓기는 Isaac Sim 의 layout 값
+/intake/arm1:
+  ros__parameters:
+    sim_namespace: "/intake/sim"
+    retry_s: 1.0                # Isaac Sim 이 작업을 거절하면 (다른 작업 중 · 준비 중) 다시 보내기까지 (시뮬레이션 초)
+    step_hz: 20.0
+
+/intake/arm2:
+  ros__parameters:
+    sim_namespace: "/intake/sim"
+    retry_s: 1.0
+    step_hz: 20.0

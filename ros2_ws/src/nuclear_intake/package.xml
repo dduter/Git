@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>nuclear_intake</name>
+  <version>0.1.0</version>
+  <description>반입 라인 ROS 2 제어: manager 아래 conveyor 노드가 Isaac Sim 의 센서 값으로 벨트 · 분기 암 · 투입 · 게이트 경로 · 터널 · 오버팩 레인을 정하고, 그 아래 카메라 노드(cam1 · entrance · cam2)와 ARM #1 · ARM #2 노드(IntakeArmTask 액션)를 둡니다.</description>
+  <maintainer email="noreply@rokey.local">wonjun</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>  <!-- 검사 카메라 영상 (Isaac Sim 이 sensor_msgs/Image 로 보냄) -->
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>nuclear_interfaces</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>drum_vision</exec_depend>  <!-- 검출 라이브러리: 판정 합치기 · Cam2 윗면 원 맞춤 (ros2_ws/src/drum_vision) -->
+  <exec_depend>nuclear_intake_monitor_bridge</exec_depend>  <!-- intake.launch.py 가 함께 띄우는 검사 모니터 브리지 (없으면 알리고 건너뜀) -->
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

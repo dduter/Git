@@ -1,0 +1,4 @@
+# Anomaly-detection backbones (models/). torch, torchvision, OpenCV and SciPy come from the Isaac bundle.
+timm==1.0.32
+# Barcode decoder for the label reader (scene/assets/drum_overpack_band/label_reader.py), used by inspection_server.py.
+zxing-cpp==3.2.2

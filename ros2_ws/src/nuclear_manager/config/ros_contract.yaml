@@ -1,0 +1,269 @@
+# Day 1 Frozen Team Contract: ROS 2 Topics / Services / Actions / TF / USD Prim Paths
+# Owner: 팀원 5 (nuclear_interfaces / nuclear_manager)
+# 변경 규칙: 타 파트에 영향을 주는 항목은 영향 파트와 사전 토의 후 오너가 갱신하고 전 팀원 git pull로 동기화
+
+environment:
+  os: "Ubuntu 24.04 LTS"
+  ros_distro: "jazzy"
+  isaac_sim_version: "5.1.0"
+  units: "meters"
+  up_axis: "Z"
+  rmw_implementation: "rmw_fastrtps_cpp"
+
+namespaces:
+  sim_bridge: "/sim"
+  vision: "/vision"
+  kuka_sorter: "/kuka_sorter"
+  kuka_overpack: "/kuka_overpack"
+  forklift: "/forklift_b"
+  patrol: "/nova_carter"
+  decon_arm: "/decon_arm"
+  manager: "/manager"
+
+tf_frames:
+  world_frame: "map"
+  forklift_odom: "forklift_b/odom"
+  forklift_base: "forklift_b/base_link"
+  # Nova Carter uses namespaced /nova_carter/tf & /nova_carter/tf_static (nav2_bringup /tf->tf remap),
+  # keeping internal frames as odom -> base_link -> front_2d_lidar (verified with Nova_Carter_ROS.usd on Isaac Sim 5.1)
+  patrol_tf_topic: "/nova_carter/tf"
+  patrol_odom: "odom"
+  patrol_base: "base_link"
+  patrol_lidar: "front_2d_lidar"
+  kuka1_base: "kuka_sorter/base_link"
+  kuka1_camera_optical: "kuka_sorter/d455_optical_frame"
+  kuka2_base: "kuka_overpack/base_link"
+
+usd_prim_paths:
+  facility_root: "/World/Facility"
+  intake_tunnel: "/World/Facility/IntakeShieldingTunnel"
+  inspection_turntable: "/World/Facility/InspectionTurntable"
+  overpack_dispenser_tunnel: "/World/Facility/OverpackDispenserTunnel"
+  decon_glass_booth: "/World/Facility/DeconGlassBooth"
+  central_rpm_gate: "/World/Facility/CentralRpmGate"
+  isolation_gate: "/World/Facility/IsolationGate"
+  quarantine_decon_gate: "/World/Facility/QuarantineDeconCheckpoint"
+  robots:
+    kuka_sorter: "/World/Robots/KukaSorter"
+    kuka_overpack: "/World/Robots/KukaOverpack"
+    decon_arm: "/World/Robots/DeconNozzleArm"
+    forklift_b: "/World/Robots/ForkliftB"
+    nova_carter: "/World/Robots/NovaCarter"
+  dynamic_containers:
+    drums_root: "/World/Drums"           # /World/Drums/drum_0001
+    overpacks_root: "/World/Overpacks"   # /World/Overpacks/overpack_0001
+    pallets_root: "/World/Pallets"       # /World/Pallets/pallet_A_01
+
+topics:
+  - name: "/sim/conveyor/weight_kg"
+    type: "std_msgs/msg/Float32"
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/sim/conveyor/dose_msvh"
+    type: "nuclear_interfaces/msg/DoseReading"
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/sim/patrol/dose_msvh"
+    type: "nuclear_interfaces/msg/DoseReading" # Set target_id to zone ("A","B","C","Q1","Q2") for per-zone cumulative mSv
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
+  - name: "/sim/radiation_field_grid"
+    type: "nav_msgs/msg/OccupancyGrid"
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (monitor_ui / RViz2)"]
+  - name: "/sim/collision_event"
+    type: "std_msgs/msg/String"          # JSON payload matching logs/collision_error.jsonl schema (>=50N triggers E-Stop)
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager / debug_logger)"]
+  - name: "/nova_carter/scan"
+    type: "sensor_msgs/msg/LaserScan"    # frame_id: front_2d_lidar, QoS: Best Effort (via carter_usd_setup.py)
+    publisher: "팀원 1 (Isaac Sim Nova_Carter_ROS)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav / Nav2)"]
+  - name: "/nova_carter/odom"
+    type: "nav_msgs/msg/Odometry"        # odom -> base_link inside /nova_carter/tf
+    publisher: "팀원 1 (Isaac Sim Nova_Carter_ROS)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav / Nav2)"]
+  - name: "/nova_carter/cmd_vel"
+    type: "geometry_msgs/msg/Twist"
+    publisher: "팀원 2 (Nav2 collision_monitor / patrol_node)"
+    subscribers: ["팀원 1 (Isaac Sim Nova_Carter_ROS)"]
+  - name: "/patrol/manager/status"
+    type: "std_msgs/msg/String"          # 1Hz JSON patrol manager telemetry + dependency check + heartbeat watchdog (>5s -> COMM_LOST)
+    publisher: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/patrol/manager/command"
+    type: "std_msgs/msg/String"          # JSON dispatch/recheck/stop/estop/reset/snapshot command
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav /patrol/manager)"]
+  - name: "/patrol/manager/alerts"
+    type: "std_msgs/msg/String"          # JSON patrol safety/radiation/inspection alert stream
+    publisher: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/patrol/manager/inspection_log"
+    type: "std_msgs/msg/String"          # JSON structured pallet barcode + 2-channel surface dose inspection verdict
+    publisher: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/patrol/manager/slot_manifest"
+    type: "std_msgs/msg/String"          # JSON live storage slot manifest synced from forklift/manager
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav /patrol/manager)"]
+  - name: "/patrol/sim/estop"
+    type: "std_msgs/msg/Bool"            # Latching software E-Stop boundary into Isaac Sim PatrolSimControlLink
+    publisher: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/nova_carter/ros_control.py)"]
+  - name: "/patrol/sim/facility_estop"
+    type: "std_msgs/msg/Bool"  # RELIABLE, TRANSIENT_LOCAL, depth 1. 매니저 재시작 시 facility_estop_latch.json 으로 True 유지
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/nova_carter/ros_control.py, 주행 그래프 차단)", "팀원 2 (nuclear_fleet_nav /patrol/manager, 출발·귀환 금지)"]
+  - name: "/forklift_b/odom"
+    type: "nav_msgs/msg/Odometry"        # map frame (5~10Hz) for patrol yield, Gate Zone Lock & ISO 10218-2 dock interlock
+    publisher: "지게차 담당 (Forklift B)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
+  - name: "/vision/drum_inspection"
+    type: "nuclear_interfaces/msg/DrumInspection" # Unique drum_id required; apriltag_id (10-19/20-29/30-39) maps to NSSC 2025-11 Bq/g DB
+    publisher: "팀원 4 (nuclear_vision)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/vision/patrol_alert"
+    type: "nuclear_interfaces/msg/PatrolAlert"
+    publisher: "팀원 4 (nuclear_vision) / 팀원 2 (nuclear_fleet_nav)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
+  - name: "/manager/facility_state"
+    type: "nuclear_interfaces/msg/FacilityState"
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["팀원 1 (facility_spawner)", "팀원 2 (fleet_nav)", "팀원 5 (monitor_ui)"]
+  - name: "/manager/status_json"
+    type: "std_msgs/msg/String"          # 1Hz full SCADA JSON snapshot
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["팀원 5 (monitor_ui)"]
+  - name: "/decon_arm/status_json"
+    type: "std_msgs/msg/String"          # 5Hz decon booth telemetry (32-cell Bq/cm^2, Tank 1/2 valves, sump LRS level, airlock shutters)
+    publisher: "제염 담당 (nuclear_decon_arm)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/facility/gate/cmd"
+    type: "std_msgs/msg/String"          # JSON automated sliding/roll-up door commands (clean_auto_door, quarantine_auto_door, patrol_airlock_north/south, hotcell_exit_airlock, shutters)
+    publisher: "팀원 5 (nuclear_manager) / 팀원 2 (nuclear_fleet_nav)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/facility)"]
+  - name: "/facility/gate/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON door statuses & airlock_invariant_ok (closed-loop limit-switch feedback for Patrol Airlock & SCADA)
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
+  - name: "/facility/conveyor/cmd"
+    type: "std_msgs/msg/String"          # JSON 3-branch conveyor drum injection & routing command
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/facility)"]
+  - name: "/facility/conveyor/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON 3-branch counts, active drums, cross-transfer interlock & 320L lid magazine state
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/patrol/sim/cam/request"
+    type: "std_msgs/msg/String"          # JSON On-Demand mast Pan-Tilt 1-frame PNG capture trigger (0% idle GPU overhead)
+    publisher: "팀원 2 (nuclear_fleet_nav /patrol/inspector)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/nova_carter/ros_control.py)"]
+  - name: "/patrol/sim/cam/captures"
+    type: "std_msgs/msg/String"          # JSON capture result with saved PNG path & viewpoint metadata
+    publisher: "시설 시뮬레이터 (isaacsim/nova_carter/ros_control.py)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav /patrol/inspector)", "팀원 5 (nuclear_manager)"]
+  - name: "/patrol/sim/dose"
+    type: "std_msgs/msg/String"          # JSON 2-channel (lower/upper mast) radiation dose telemetry
+    publisher: "시설 시뮬레이터 (isaacsim/nova_carter/ros_control.py)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav /patrol/navigator, /patrol/inspector)"]
+  - name: "/patrol/sim/gates/cmd"
+    type: "std_msgs/msg/String"          # JSON patrol airlock gate commands
+    publisher: "팀원 2 (nuclear_fleet_nav /patrol/navigator)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/nova_carter/ros_control.py)"]
+  - name: "/patrol/sim/gates/state"
+    type: "std_msgs/msg/String"          # JSON patrol airlock gate states & interlock feedback
+    publisher: "시설 시뮬레이터 (isaacsim/nova_carter/ros_control.py)"
+    subscribers: ["팀원 2 (nuclear_fleet_nav /patrol/navigator)"]
+  - name: "/sim/conveyor/surface_bq_cm2"
+    type: "std_msgs/msg/Float32"         # Optional virtual surface contamination sensor (>4.0 Bq/cm^2 -> Decon Booth fallback)
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/sim/conveyor/drum_tilt_deg"
+    type: "std_msgs/msg/Float32"         # Anti-tipping tilt sensor (>10 deg triggers conveyor halt + intake interlock)
+    publisher: "팀원 1 (nuclear_sim_bridge)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_1/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON ARM #1 (FANUC M-900iB/700E Clean Palletizer) telemetry
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_2/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON ARM #2 (FANUC M-900iB/700E Hot Cell 200L Encapsulator) telemetry
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_3/state"
+    type: "std_msgs/msg/String"          # 2Hz JSON ARM #3 (Kawasaki RS080N Overpack Lid Pickup/Seat/Modular Fastening) telemetry
+    publisher: "시설 시뮬레이터 (isaacsim/facility)"
+    subscribers: ["팀원 5 (nuclear_manager)"]
+  - name: "/arm_3/cmd"
+    type: "std_msgs/msg/String"          # JSON trigger (`{"action":"SEAL_LID","fastening_mode":"PLACEHOLDER_HOLD"}`)
+    publisher: "팀원 5 (nuclear_manager)"
+    subscribers: ["시설 시뮬레이터 (isaacsim/facility)"]
+
+services:
+  - name: "/manager/evaluate_drum"
+    type: "nuclear_interfaces/srv/EvaluateDrum" # Direct query (do NOT call together with /vision/drum_inspection for same drum_id)
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["팀원 3 (nuclear_arm_control)", "팀원 4 (nuclear_vision)"]
+  - name: "/manager/query_slot"
+    type: "nuclear_interfaces/srv/QuerySlot"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["팀원 2 (nuclear_fleet_nav)", "팀원 3 (nuclear_arm_control)"]
+  - name: "/manager/emergency_stop"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["SCADA / Operator CLI"]
+  - name: "/manager/reset_all"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["SCADA / Operator CLI"]
+  - name: "/manager/dispatch_patrol"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 5 (nuclear_manager)"
+    clients: ["SCADA / Operator CLI"]
+  - name: "/patrol/manager/start"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    clients: ["팀원 5 (nuclear_manager)", "SCADA / Operator CLI"]
+  - name: "/patrol/manager/stop"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    clients: ["팀원 5 (nuclear_manager)", "SCADA / Operator CLI"]
+  - name: "/patrol/manager/estop"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    clients: ["팀원 5 (nuclear_manager)", "SCADA / Operator CLI"]
+  - name: "/patrol/manager/reset"
+    type: "std_srvs/srv/Trigger"
+    server: "팀원 2 (nuclear_fleet_nav /patrol/manager)"
+    clients: ["팀원 5 (nuclear_manager)", "SCADA / Operator CLI"]
+  - name: "/decon_arm/start_decon"
+    type: "std_srvs/srv/Trigger"
+    server: "제염 담당 (nuclear_decon_arm)"
+    clients: ["팀원 5 (nuclear_manager)"]
+  - name: "/decon_arm/abort_decon"
+    type: "std_srvs/srv/Trigger"
+    server: "제염 담당 (nuclear_decon_arm)"
+    clients: ["팀원 5 (nuclear_manager)"]
+
+actions:
+  - name: "/kuka_sorter/scan_and_sort"
+    type: "nuclear_interfaces/action/ScanAndSort"
+    server: "팀원 3 (nuclear_arm_control)"
+    clients: ["팀원 5 (nuclear_manager)"]
+  - name: "/kuka_overpack/execute_overpack"
+    type: "nuclear_interfaces/action/ExecuteOverpack"
+    server: "팀원 3 (nuclear_arm_control)"
+    clients: ["팀원 5 (nuclear_manager)"]
+  - name: "/forklift_b/transport"
+    type: "nuclear_interfaces/action/ForkliftTransport"
+    server: "팀원 2 (nuclear_fleet_nav)"
+    clients: ["팀원 5 (nuclear_manager)"]
+
+shared_logs:
+  directory: "logs"
+  snapshots_dir: "logs/snapshots"
+  system_debug: "logs/system_debug.log"
+  collision_error: "logs/collision_error.jsonl"
+  drum_audit_jsonl: "logs/drum_audit_log.jsonl"
+  drum_audit_csv: "logs/drum_audit_log.csv"

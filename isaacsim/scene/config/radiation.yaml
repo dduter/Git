@@ -1,0 +1,34 @@
+# Demonstration values are relative intensity, not calibrated dose rates.
+asset: assets/drum_overpack_band/assets_drums_packs.usd
+center_local: [0.0, 0.0, 0.442]
+strength_at_1m: 1.0
+background: 0.0
+min_radius: 0.3
+radius: 3.0
+spacing: 0.25
+spread_speed: 1.0  # visual reveal speed (m/s), NOT physical radiation speed
+hold_seconds: 1.5
+update_hz: 10
+color_min: 0.1
+color_max: 4.0
+point_radius: 0.012
+noise:  # Gaussian fluctuation of the relative field; 0 disables a term
+  source_sigma: 0.05     # emission of each source, time-correlated
+  correlation_time: 2.0  # s
+  sample_sigma: 0.03     # independent scatter per field sample
+sensor:  # Geiger-Mueller survey meter (SBM-20 class tube constants)
+  position: [1.5, 0.0, 0.6]       # demo probe start, world metres
+  usv_h_per_unit: 10.0            # demo calibration: 1 relative unit = 10 uSv/h
+  background_usv_h: 0.15          # natural background
+  sensitivity_cps_per_usv_h: 2.9  # about 175 cpm per uSv/h
+  intrinsic_cps: 0.2
+  dead_time_s: 0.00019
+  dead_time_correction: true
+  time_constant_s: 3.0            # ratemeter response
+  report_period_s: 1.0            # one reading per second
+  gain_sigma: 0.05                # calibration error of this instrument
+  drift_sigma: 0.01
+  drift_time_s: 60.0
+  resolution_usv_h: 0.01
+  max_usv_h: 1000.0
+  alarm_usv_h: 10.0

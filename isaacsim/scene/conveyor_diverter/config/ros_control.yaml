@@ -1,0 +1,71 @@
+# 반입 라인의 ROS 2 제어 연결 (ros_control.py). intake_line.sh --control 로 켭니다 (기본 local).
+# 받는 쪽은 ros2_ws/src/nuclear_intake 의 conveyor 노드입니다. 경계에서는 Isaac Sim 의 rclpy 가 가진 표준 메시지만 씁니다
+# (std_msgs/String 에 JSON, std_srvs/Trigger). 도메인 · RMW 는 intake_line.sh 의 --ros-domain (기본 129) 과 같습니다.
+#
+# 토픽 (namespace 아래)
+#   Isaac Sim -> ROS
+#     layout      라인 배치 한 번 (transient local): 분기점 · 빔 · 벨트 · 분기 암 · 끝 구간 정지 · 투입 · 경로 규칙
+#     beams       물리 스텝마다 (120 Hz): {"seq", "t", "beams": {분기점: {빔: 가려짐}}}. t 는 재생 시작부터의 시뮬레이션 시각
+#     drums       드럼 일: fed (투입), gate (게이트 계측 + 외형 판정 입력), at_pickup (픽업 지점 정지), exit (나감 · 잃음)
+#     actuators   actuator_hz 마다: 적용한 벨트 비율 · 암 각도, 마지막 명령 뒤 지난 시간, 명령 지연 (시뮬레이션 시간)
+#     monitor     검사 모니터 이벤트 (monitoring/sim_publisher.TopicPublisher: run · spawn · capture · verdict · exit · live · step · photo,
+#                 영상은 JPEG 를 base64 로 "jpeg" 칸에). ros2_ws/src/nuclear_intake_monitor_bridge 가 받아 검사 모니터로 넘깁니다
+#                 (ROS 2 제어에서는 Isaac Sim 이 모니터에 직접 붙지 않음)
+#   ROS -> Isaac Sim
+#     line_cmd    {"seq": 계산에 쓴 beams 의 순번, "belts": {"Main": 0~1, "Outfeed": 0~1}, "diverters": {분기점: 암 각도(도)}}
+#     routes      {"index": 드럼 번호, "route": straight | divert | decon, "reasons": [...]} 게이트 판정 (기록 · 터널 인계용)
+#     feed        std_srvs/Trigger 서비스: 투입 자리가 비었으면 다음 드럼을 올립니다 (message 에 드럼 번호)
+#
+# 부분별 토픽 (INTAKE_CONTROL 에 그 부분이 있을 때)
+#   cams    captures (Isaac -> ROS: 찍은 일 = 드럼 · 장면 · image_stamp, 파일 경로 없음), manifest (반입 목록, latched),
+#           cam2/depth (sensor_msgs/Image 32FC1: Cam2 가 찍은 깊이), cam2/request (ROS -> Isaac: 픽업 지점 깊이 영상 찍기)
+#           게이트 카메라 영상은 ros_bridge.yaml 의 /intake/<카메라>/rgb · depth 로 갑니다 (카메라 노드가 받아 모델로 판정)
+#   arm1    arm1/job (ROS -> Isaac: palletize | stand_in | exchange), arm1/events, arm1/state (Isaac -> ROS)
+#   repack  units (오버팩 팔레트 일), arm2/job (locate_drum | locate_overpack | pack | stand_in_pack), arm2/events, arm2/state
+#           터널 · 레인 센서 값은 beams 에 ("tunnel", "lane"), 벨트 · 셔터 · 이송대 · 문 명령은 line_cmd 에 실려 옵니다
+#           덮개가 있으면 더해서: arm2/job 의 lid | lid_stand_in | straighten | lid_give_up (덮개), units 의 lid_ready · lid_on, line_cmd.lane.seal_hold
+#           (출구 벨트의 체결 정지 지점), seal 의 released (정지 지점을 풂). locate 는 상단 카메라로 먼저 잼 (measured 의 camera)
+#   bolts   seal (체결 정지 지점의 오버팩: at_seal_stop | finished | released), arm3/job (ROS -> Isaac: fasten | finish),
+#           arm3/events, arm3/state (ARM #3 P3020 볼트 체결. 노드는 ros2_ws/src/doosan_p3020/nuclear_bolt_fastening)
+#   arm1 · repack 이면 더해서: plan/request (Isaac -> ROS: ARM #1 · ARM #2 궤적 계획 요청), plan/result (ROS -> Isaac: 계획한 궤적)
+#           받는 쪽은 경로 계획 노드 plan_node.py (plan_node.sh, 다른 PC 에서 돌려도 됨. plan_codec.py 의 JSON).
+#           계획 노드가 없으면 Isaac Sim 이 띄운 계산 프로세스 (plan_worker.py) 가 계산합니다
+#   forklift  Forklift C 주행 계산 (임무 단계 · Hybrid A* · MPC · 다른 로봇 양보) 을 주행 노드 forklift_node.py 에 맡깁니다
+#           (forklift_drive.py). Isaac -> ROS: forklift/layout (장면 충돌체, latched), forklift/state (제어 주기마다 자세 · 리프트 ·
+#           hold · 팔레트 장애물 · 다른 로봇), forklift/mission (교체 · 보충 · 중단). ROS -> Isaac: forklift/cmd (속도 · 조향 ·
+#           리프트 목표), forklift/events (팔레트 들기 · 내리기 · 임무 끝). Isaac Sim 은 관절 구동 · 팔레트 옮기기 · 문 · 인터록만
+namespace: "/intake/sim"
+
+# line_cmd 가 이 시간(시뮬레이션 초) 넘게 오지 않으면 본선 · 끝 구간 벨트를 끝 구간 정지 시간(stop_time_s)으로 줄여 세웁니다.
+# 분기 암은 그 자리에 둡니다. ROS 노드를 띄우지 않고 재생하면 벨트가 바로 섭니다.
+command_timeout_s: 0.25
+
+actuator_hz: 10.0
+
+# beams 큐 깊이 (reliable). 받는 쪽이 늦으면 이만큼 쌓입니다.
+beams_depth: 20
+
+# feed 서비스가 투입 결과를 기다리는 최대 시간 (실제 초). 재생이 멈춰 있으면 이 시간 뒤 실패로 답합니다.
+feed_timeout_s: 2.0
+
+# 경로 계획 노드 (plan/request) 의 답을 기다리는 최대 시간 (실제 초). 넘으면 Isaac Sim 쪽 계산 프로세스가 다시 계산합니다.
+# 계획 한 건은 0.1 ~ 0.4 s (Lula IK) 입니다. 다른 PC 면 망 지연만큼 더 걸립니다.
+plan_timeout_s: 10.0
+
+# 주행 노드 (forklift_node.py) 의 forklift/cmd 가 이 시간(시뮬레이션 초) 넘게 오지 않으면 지게차를 세웁니다 (리프트는 그 높이).
+# 명령은 Isaac Sim 이 보낸 state 마다 오므로 한 제어 주기 (forklift.yaml nav.control_dt_s) 늦게 씁니다.
+forklift_cmd_timeout_s: 0.5
+
+# Cam2 픽업 확인 (cams): 픽업 지점 위에서 아래를 보는 깊이 카메라. 시설 sim_runner 의 Cam2_PickupDepth 와 같은 배치 · 렌즈.
+# 재생용 USD 에 저장하지 않고 재생할 때 세션 레이어에 만들며, 렌더 제품은 cam2/request 를 받을 때만 켭니다.
+# 허용치(max_*)는 cam2 노드가 드럼 윗면 원을 맞춘 결과에 씁니다 (시설 sim_runner 와 같은 값).
+pickup_camera:
+  prim_path: "/World/IntakeRos/Cam2_PickupDepth"
+  height_above_top_m: 1.15
+  focal_mm: 24.0
+  aperture_mm: 20.955
+  resolution: [512, 512]
+  drum_top_radius_m: 0.306
+  max_offset_m: 0.020
+  max_height_error_m: 0.035
+  max_tilt_deg: 3.0

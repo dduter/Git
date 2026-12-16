@@ -1,0 +1,28 @@
+# 반입 라인 로봇 팔 작업 (conveyor 노드 -> arm1 · arm2 · arm3 노드). 노드가 Isaac Sim 에 작업 명령을 보내고 다시 시도 · 대역을 정합니다.
+# Goal
+int32 session
+int32 drum_index
+string serial
+string task                     # palletize (ARM #1: 픽업 지점 -> 등급 팔레트) | overpack (ARM #2: 핫셀 받침 -> 오버팩)
+                                # | fasten (ARM #3: 체결 정지 지점에 선 오버팩의 볼트 체결)
+string grade                    # palletize: A (중준위) | B (저준위)
+float32 mass_kg
+bool has_pick_xy                # palletize: Cam2 로 잰 드럼 중심을 쓸지 (false 면 Isaac Sim 의 드럼 자세)
+float32 pick_x
+float32 pick_y
+int32 unit                      # fasten: 오버팩 팔레트 번호
+---
+# Result
+string outcome                  # placed | stand_in (대역이 치움) | stand_in_packed (대역이 오버팩에 넣음) | lost | aborted
+                                # | sealed (볼트를 다 조임) | partial (못 조인 볼트가 있거나 그만두고 내보냄)
+int32 attempts
+string grade
+int32 slot                      # palletize: 팔레트 자리 (0 ~ 3), 아니면 -1
+int32 unit                      # overpack: 오버팩 팔레트 번호, 아니면 -1
+string detail
+---
+# Feedback
+string state                    # waiting (팔레트 · 오버팩 · 로봇 기다림) | locating | moving | retrying | fastening | finishing
+string phase                    # Isaac Sim 계획기의 단계 (APPROACH_PICK ...)
+int32 attempt                   # fasten: 조인 볼트 수
+string detail

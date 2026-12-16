@@ -1,0 +1,492 @@
+# Nuclear Waste Facility — Realistic Mid-Scale Layout Spec (43.2m x 28.0m, Option B-v2, y+4 north extension)
+# Coordinate frame: /map (units: meters, Z-up)
+# Footprint: 43.2m (X: 0.0 -> 43.2) x 28.0m (Y: 0.0 -> 28.0) — 1.2x scale-up (2026-12-14)
+# [한글] 2026-12-15 y +4 확장: 청정 저장실 북쪽 확장(격리실·칸막이벽 y=11.52·문·통로 그대로).
+#        y+4 이동: 본선 컨베이어(y 20->24)·카메라·ARM#1·Load A/B·팔레트 공급벨트·팔레트 스택·A/B 저장칸.
+# [한글] 1.2배 확대 규칙: 남서 모서리(0,0) 기준. 중앙벽 서쪽 처리홀 장비 좌표는 그대로,
+#        중앙벽·문·저장구역·순찰 좌표는 x1.2. 문 크기·벽 두께·팔레트 등 실물 크기는 그대로.
+# Upgrades:
+# - Repackaging / Overpack Hot Cell (8.30m x 8.10m: [7.50, 1.40, 15.80, 9.50])
+# - Black-Box Decon Module ([4.40, 5.40, 7.50, 9.20], opaque sealed module; liquid visuals deferred)
+# [한글] 2026-12-16: 제염 부스 · 핫셀을 동쪽으로 0.30 m 옮김 (제염 벨트 x 5.10 · 6.35 와 셔터 개구부가 부스 북쪽 벽 가운데에 오게.
+#        전에는 통과 개구부 동쪽 벽이 2.5 cm 였음). 핫셀은 가로(동쪽) · 세로(북쪽) 1 m 씩 키움 (7.30 x 7.10 -> 8.30 x 8.10).
+#        핫셀 안 장비(ARM #2 · #3, 받침, 덮개 받침, 적재 지점)는 그대로, 벽에 붙은 셔터 · 출구 에어록 · 출구 도크는 벽과 함께 옮김.
+# - Compact 12-slot East Storage (four pallets per clean bay, two per quarantine bay)
+#   with Central Shielding Wall at X = 27.60m (11.30m wide Forklift corridor)
+# - Optimal FANUC M-900iB/700E reach & collision-free overhead arch envelopes for ARM #1 & ARM #2
+# - Asymmetric Fleet Architecture: Nova Carter (1x 2D LiDAR + Nav2 + emergency remote teleop override)
+#   vs Forklift B (zero RTX sensors, deterministic autonomous waypoint AGV + odom Zone-Lock right-of-way)
+
+facility:
+  name: "korad_facility"
+  bounds_m:
+    x_min: 0.0
+    x_max: 43.2
+    y_min: 0.0
+    y_max: 28.0
+  wall_height_m: 6.5
+  shielding_wall_height_m: 6.5
+  shielding_wall_thickness_m: 0.80        # Outer reinforced concrete shielding thickness
+  central_wall_thickness_m: 1.00          # Primary heavy-concrete wall between Hall & Storage
+  storage_divider_thickness_m: 1.00       # Heavy-concrete divider between Clean & Quarantine Storage
+  hotcell_wall_thickness_m: 0.60          # Sealed Overpack Hot Cell heavy shielding wall
+  central_wall_x_m: 27.60                 # [한글] 23.00 x1.2
+  storage_divider_y_m: 11.52              # [한글] 9.60 x1.2
+  forklift_corridor_width_m: 11.30        # Hot Cell East face (15.80) -> Central Wall West face (27.10)
+
+# 3-Stage Airlock & Wheel Decon Digital-Twin Timing Protocol
+decon_protocol:
+  real_total_sec: 60.0
+  default_time_scale: 15.0                # 60.0s / 15.0x = 4.0s demo wall time (set 1.0 for 1:1 real time)
+  acceptance_limit_bq_cm2: 4.0
+  stages:
+    wash_sec: 25.0                        # [1/3 WASH] Underbody/wheel decon spray
+    air_dry_sec: 20.0                     # [2/3 AIR_DRY] High-velocity air-knife drying
+    rpm_verify_sec: 15.0                  # [3/3 RPM_VERIFY] Exit Contamination Monitor PASS check
+
+# Fixed vision cameras — Option 2-Plus (2 low-elevation close-range conveyor brackets + L-guide/seating sensor + DB)
+# Zero ceiling cameras; 1.25m working distance (<1.50m limit) + 24mm lens @ 1920x1080 guarantees 100% Code128 barcode & side-dent accuracy
+vision_cameras:
+  cam_1_intake_scanner:
+    prim_path: "/World/Facility/Cameras/Cam1_IntakeScanner"
+    position_xyz: [2.85, 25.20, 1.26]
+    look_at_xyz: [2.55, 24.00, 1.09]
+    focal_length_mm: 24.0
+    horizontal_aperture_mm: 20.955          # Matches v3 Replicator/YOLOv8n training camera (`rep_scene.py`)
+    resolution: [1920, 1080]
+    role: "intake_damage_grade_and_code128_barcode_scan"
+    capture_mode: "on_demand_trigger"
+  cam_2_clean_pickup:
+    prim_path: "/World/Facility/Cameras/Cam2_CleanPickupVerifier"
+    position_xyz: [12.50, 25.20, 1.26]
+    look_at_xyz: [12.80, 24.00, 1.09]
+    focal_length_mm: 24.0
+    horizontal_aperture_mm: 20.955          # Matches v3 Replicator/YOLOv8n training camera (`rep_scene.py`)
+    resolution: [1920, 1080]
+    role: "pickup_grade_and_code128_barcode_double_check"
+    capture_mode: "on_demand_trigger"
+
+# Industrial safety automatic doors & interlocked airlocks (ISO 13849 / ISO 10218-2)
+gates:
+  clean_auto_door:
+    display_name: "CLEAN SHIELDED AUTO-DOOR (1.0m Wall + RPM)"
+    prim_path: "/World/Facility/Doors/CleanAutoDoor"
+    center_xy: [27.60, 15.60]
+    axis: "y"
+    width_m: 2.80
+    height_m: 3.20
+    thickness_m: 0.36
+    slide_speed_mps: 1.40
+    allowed_lanes: ["CLEAN"]
+    safety_standard: "ISO_13849_PLd_RPM"
+    rpm_monitor_enabled: true
+    interlock_group: null
+    decon_dwell_sec: 0.0
+
+  quarantine_auto_door:
+    display_name: "QUARANTINE SHIELDED AUTO-DOOR (3-Stage Wheel Decon)"
+    prim_path: "/World/Facility/Doors/QuarantineAutoDoor"
+    center_xy: [27.60, 3.60]
+    axis: "y"
+    width_m: 2.80
+    height_m: 3.20
+    thickness_m: 0.36
+    slide_speed_mps: 1.20
+    allowed_lanes: ["QUARANTINE"]
+    safety_standard: "ISO_13849_AIRLOCK_3STAGE_DECON"
+    decon_checkpoint_xy: [26.00, 3.60]      # [한글] 문 서쪽 1.6 m
+    decon_real_spec_sec: 60.0
+    decon_dwell_sec: 4.0
+    interlock_group: null
+
+  patrol_airlock_north:
+    display_name: "PATROL AIRLOCK NORTH (Clean Exit + RPM Verify)"
+    prim_path: "/World/Facility/Doors/PatrolAirlockNorth"
+    center_xy: [29.20, 13.02]
+    axis: "z"
+    z_base_m: 0.0
+    width_m: 2.00
+    height_m: 2.20
+    thickness_m: 0.20
+    presence_zone_half_xy: [1.20, 0.75]   # 감지 센서: 이 안에 로봇이 있으면 닫지 않고 다시 엶
+    slide_speed_mps: 1.80
+    allowed_lanes: ["PATROL"]
+    safety_standard: "DUAL_DOOR_AIRLOCK_3STAGE_DECON"
+    interlock_group: "patrol_airlock"
+    interlock_partner: "patrol_airlock_south"
+    decon_real_spec_sec: 60.0
+    decon_dwell_sec: 4.0
+
+  patrol_airlock_south:
+    display_name: "PATROL AIRLOCK SOUTH (Isolation Entry)"
+    prim_path: "/World/Facility/Doors/PatrolAirlockSouth"
+    center_xy: [29.20, 10.02]
+    axis: "z"
+    z_base_m: 0.0
+    width_m: 2.00
+    height_m: 2.20
+    thickness_m: 0.20
+    presence_zone_half_xy: [1.20, 0.75]   # 감지 센서: 이 안에 로봇이 있으면 닫지 않고 다시 엶
+    slide_speed_mps: 1.80
+    allowed_lanes: ["PATROL"]
+    safety_standard: "DUAL_DOOR_AIRLOCK_INTERLOCK"
+    interlock_group: "patrol_airlock"
+    interlock_partner: "patrol_airlock_north"
+    decon_dwell_sec: 0.0
+
+  hotcell_exit_airlock:
+    display_name: "SEALED 320L HOT-CELL EXIT AIRLOCK"
+    prim_path: "/World/Facility/Doors/HotCellExitAirlock"
+    center_xy: [15.80, 5.20]
+    axis: "y"
+    width_m: 1.50
+    height_m: 2.10
+    thickness_m: 0.28
+    slide_speed_mps: 1.00
+    allowed_lanes: ["SEALED_OVERPACK"]
+    safety_standard: "NEGATIVE_PRESSURE_HOTCELL_SEAL"
+    requires_lid_sealed: true
+    interlock_group: "hotcell_containment"
+    interlock_partner: "decon_fail_shutter"
+    decon_dwell_sec: 0.0
+
+  decon_intake_shutter:
+    display_name: "DECON BLACK-BOX INTAKE SHUTTER"
+    prim_path: "/World/Facility/Shutters/DeconIntakeShutter"
+    center_xy: [5.10, 9.20]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.10
+    slide_speed_mps: 0.90
+    interlock_group: "decon_booth_pressure"
+    interlock_partner: "decon_pass_shutter"
+
+  decon_pass_shutter:
+    display_name: "CLEAN PASS AUTO SHUTTER"
+    prim_path: "/World/Facility/Shutters/DeconPassShutter"
+    center_xy: [6.35, 9.20]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.10
+    slide_speed_mps: 0.90
+    requires_decon_pass: true
+    interlock_group: "decon_booth_pressure"
+    interlock_partner: "decon_intake_shutter"
+
+  decon_fail_shutter:
+    display_name: "SEALED DIRECT FAIL SHUTTER (Black-Box -> Hot Cell)"
+    prim_path: "/World/Facility/Shutters/DeconFailShutter"
+    center_xy: [7.50, 6.40]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.14
+    slide_speed_mps: 0.80
+    requires_decon_fail: true
+    interlock_group: "hotcell_containment"
+    interlock_partner: "hotcell_exit_airlock"
+
+  bypass_entry_shutter:
+    display_name: "ENCLOSED BYPASS HOT-CELL SHUTTER"
+    prim_path: "/World/Facility/Shutters/BypassEntryShutter"
+    center_xy: [7.50, 4.00]
+    axis: "z"
+    width_m: 1.05
+    height_m: 1.30
+    thickness_m: 0.14
+    slide_speed_mps: 0.80
+    interlock_group: null
+
+# Negative-pressure enclosures & airlock vestibule geometry [x_min, y_min, x_max, y_max]
+enclosures:
+  decon_booth:
+    mode: "black_box"                       # Opaque black-box enclosure (liquid simulation deferred)
+    rect_xy: [4.40, 5.40, 7.50, 9.20]
+    height_m: 3.10
+    pressure_pa: -25.0
+    turntable_xy: [5.10, 6.40]
+    popup_diverter_xy: [6.35, 6.40]
+  overpack_hot_cell:
+    rect_xy: [7.50, 1.40, 15.80, 9.50]
+    height_m: 3.50
+    wall_thickness_m: 0.60
+    lead_glass_windows: true
+    pressure_pa: -40.0
+    arm2_base_xyz: [10.30, 4.85, 0.35]
+    arm3_base_xyz: [13.15, 6.45, 0.35]      # ARM #3 (Kawasaki RS080N) NE diagonal collision-free plinth
+    lid_magazine_xy: [10.30, 6.85]          # 320L lid stand inside ARM #2 reach (r=2.00m, J1=+90deg); ARM #2 places lids
+    lid_stand_top_z_m: 0.90                 # Pedestal top; lids stack at 45 mm pitch (7 mm cover + 28 mm grapple collar + 10 mm spacer)
+    lid_stand_count: 6
+    overpack_load_xy: [11.95, 5.20]
+    decon_fail_handoff_xy: [8.85, 6.40]
+    bypass_handoff_xy: [8.85, 4.00]
+    sealed_exit_dock_xy: [16.95, 5.20]
+  patrol_airlock:
+    rect_xy: [28.10, 10.02, 30.30, 13.02]   # [한글] 중앙벽 동쪽 면(28.10) 인접 서쪽 배치, 크기 2.2x3.0
+    height_m: 2.80
+    center_xy: [29.20, 11.52]
+    decon_real_spec_sec: 60.0
+    decon_dwell_sec: 4.0
+
+# Radiation-ordered 3-branch conveyor network (mainline at Y=24.00, rail-free pickup pocket (belt end) at (12.80, 24.00))
+conveyors:
+  surface_z_m: 0.65
+  belt_width_m: 0.88
+  speed_mps: 0.32
+  accel_mps2: 0.36
+  decel_mps2: 0.40
+  decon_enabled: false                      # Decon branch conveyor belt POWERED OFF (zero drums routed to decon)
+  signal_driven_routing: true               # Stop at scanner_xy -> wait for verdict signal -> actuate diverter
+  scanner_dwell_sec: 0.80                   # Scanner sensor/vision hold duration before auto-verdict (or external ROS 2 signal)
+  zpa_photo_sensors:
+    min_drum_spacing_m: 1.08
+    stations:
+      pe1_intake_entry:  {xy: [0.95, 24.00],  mount_offset_xy: [0.0, 0.54],  label: "PE1"}
+      pe2_cam1_scanner:  {xy: [2.05, 24.00],  mount_offset_xy: [0.0, -0.58], label: "PE2"}
+      pe3_bypass_buffer: {xy: [5.60, 4.00],   mount_offset_xy: [0.0, 0.54],  label: "PE3"}
+      pe4_decon_booth:   {xy: [5.10, 6.40],   mount_offset_xy: [-0.54, 0.0], label: "PE4"}
+      pe5_merge_yield:   {xy: [6.35, 14.30],  mount_offset_xy: [0.54, 0.0],  label: "PE5"}
+      pe6_clean_buffer:  {xy: [9.80, 24.00],  mount_offset_xy: [0.0, 0.54],  label: "PE6"}
+      pe7_clean_pickup:  {xy: [12.80, 24.00], mount_offset_xy: [0.0, 0.54],  label: "PE7"}
+  intake_mainline:
+    tunnel_rect_xy: [-1.80, 23.30, 0.80, 24.70]
+    spawn_xy: [-1.20, 24.00]
+    scanner_xy: [2.05, 24.00]
+    diverter_1_high_dose_xy: [3.35, 24.00]     # [1] HIGHEST: >2.0 mSv/h or Damaged -> Hot Cell
+    diverter_2_surface_decon_xy: [5.10, 24.00] # [2] SURFACE: >4.0 Bq/cm^2 -> Black-Box Decon
+    return_merge_xy: [6.35, 24.00]             # 100% Clean Decon PASS merge point
+    clean_pickup_xy: [12.80, 24.00]            # [3] CLEAN: MID A / LOW B -> ARM #1 (r=1.80m, J1=-179 deg)
+  pallet_supply:                              # 빈 팔레트 공급 벨트: 북벽 -> ARM #1 팔레트 자리 (pallet_zones.arm1_pallet_stack)
+    waypoints_xy:
+      - [16.30, 27.20]                          # 북벽 안쪽 면 (투입구)
+      - [16.30, 24.15]                          # 끝 = ARM #1 이 팔레트를 집는 자리
+    belt_width_m: 1.50
+    surface_z_m: 0.55                         # [한글] 팔레트 벨트만 본선(0.65)보다 0.10 m 낮춘다 (ARM #1 팔 · 그리퍼와 부딪힘 방지)
+  enclosed_bypass_tunnel:
+    enclosed: true
+    waypoints_xy:
+      - [3.35, 24.00]
+      - [3.35, 4.00]
+      - [7.50, 4.00]
+      - [8.85, 4.00]
+  decon_intake_branch:
+    waypoints_xy:
+      - [5.10, 24.00]
+      - [5.10, 9.20]
+      - [5.10, 6.40]
+  decon_pass_return_branch:
+    waypoints_xy:
+      - [5.10, 6.40]
+      - [6.35, 6.40]
+      - [6.35, 9.20]
+      - [6.35, 24.00]
+      - [12.80, 24.00]
+  decon_fail_direct_branch:
+    enclosed: true
+    waypoints_xy:
+      - [5.10, 6.40]
+      - [6.35, 6.40]
+      - [7.50, 6.40]
+      - [8.85, 6.40]
+
+# Floor-marked Clean Pallet Zones (1.36m x 1.36m zero-jitter 4-way pallets) & South 320L Overpack Auto-Supply
+pallet_zones:
+  pallet_size_m: [1.36, 1.36]
+  floor_z_m: 0.0
+  load_a:
+    display_name: "Load A (7시 · 중준위 2×2 L자가이드+안착센서)"
+    center_xy: [13.60, 22.45]
+    floor_z_m: 0.0
+    grade: "A"
+    alignment_guide: "mechanical_L_bracket_pm5mm"
+    seating_sensor_xy: [13.60, 23.21]
+    refill_approach_dir: "+y"
+    refill_approach_xy: [13.60, 19.99]
+  load_b:
+    display_name: "Load B (5시 · 저준위 2×2 L자가이드+안착센서)"
+    center_xy: [15.60, 22.45]
+    floor_z_m: 0.0
+    grade: "B"
+    alignment_guide: "mechanical_L_bracket_pm5mm"
+    seating_sensor_xy: [15.60, 23.21]
+    refill_approach_dir: "+y"
+    refill_approach_xy: [15.60, 17.41]
+  buffer_b:
+    display_name: "임시 거치 B"
+    center_xy: [37.50, 13.60]
+    grade: "B"
+    edge_gap_from_load_m: 0.70
+  arm1_pallet_stack:
+    display_name: "ARM #1 빈 팔레트 보충 스택"
+    center_xy: [16.30, 24.15]
+    floor_z_m: 0.0
+    refill_approach_dir: "-x"
+    refill_approach_xy: [21.34, 24.15]
+    initial_count: 5
+  empty_pallet_stack:
+    display_name: "빈 팔레트 보충 스택 (Clean NE Corner)"
+    center_xy: [22.30, 25.20]
+    initial_count: 12
+    dispense_xy: [22.30, 23.65]             # Pallet de-stacker outfeed: presents ONE empty pallet at floor level (square 4-way pick from South)
+
+pallet_lanes:
+  pallet_surface_z_m: 0.25
+  lane_width_m: 1.40
+  speed_mps: 0.45
+  south_overpack_lane:
+    tunnel_rect_xy: [11.15, -1.60, 12.75, 0.80]
+    spawn_xy: [11.95, -0.80]
+    load_xy: [11.95, 5.20]
+    exit_dock_xy: [16.95, 5.20]
+
+# Workcell robot bases (FANUC M-900iB/700E on 0.35m steel plinths; optimal reach [1.20m .. 2.25m])
+cells:
+  kuka_1_sorter:
+    display_name: "ARM #1 (FANUC M-900iB/700E Clean Palletizer)"
+    base_xyz: [14.60, 24.03, 0.35]
+    yaw_deg: -105.0
+    reach_m: 2.55
+    role: "clean_mid_low_palletizer"
+    clean_pallet_docks_xy:
+      A: [13.60, 22.45]
+      B: [15.60, 22.45]
+    pickup_xy: [12.80, 24.00]
+  kuka_2_overpack:
+    display_name: "ARM #2 (FANUC M-900iB/700E Overpack 200L Encapsulator)"
+    base_xyz: [10.30, 4.85, 0.35]
+    yaw_deg: 0.0
+    reach_m: 2.45
+    role: "overpack_200l_drum_encapsulation_and_lid_placement"   # 200L drum -> 320L overpack, then lid from stand (same 4-hook gripper via grapple collar)
+    overpack_pallet_dock_xy: [11.95, 5.20]
+    overpack_lid_stand_xy: [10.30, 6.85]
+  kawasaki_3_lid_sealer:
+    display_name: "ARM #3 (Kawasaki RS080N V-Band Lever Fastening + Wrist Vision Verify)"
+    model: "Kawasaki_RS080N"
+    base_xyz: [13.15, 6.45, 0.35]
+    yaw_deg: 180.0
+    reach_m: 2.10
+    payload_rated_kg: 80.0
+    role: "overpack_vband_lever_fastening_only"   # ARM #2 places the lid; ARM #3 only verifies (wrist cam) & locks the V-band
+    fastening_mode: "LEVER_LOCK_BAND"       # Compact cam-roller closer folds the V-band over-center toggle lever (matches overpack_320L.usd band)
+    overpack_pallet_dock_xy: [11.95, 5.20]
+  decon_booth:
+    mode: "black_box"
+    booth_prim_path: "/World/Facility/Enclosures/DeconBooth"
+    booth_rect_xy: [4.40, 5.40, 7.50, 9.20]
+    turntable_center_xyz: [5.10, 6.40, 0.65]
+    north_intake_xy: [5.10, 9.20]
+    pass_return_xy: [6.35, 9.20]
+    fail_handoff_xy: [7.50, 6.40]
+
+# Expanded 43.2m x 24.0m patrol-ready storage bays (Option B):
+# - Clean A (West): 2 pallets (A1 2-tier, A2 1-tier) with 4-slot floor markers (2.70m x 2.80m pitch)
+# - Clean B (East): 1 pallet  (B1 2-tier @ X=40.20m) with 4-slot floor markers
+# - Quarantine Q1:  empty initial slots (4-slot floor markers), Q2: 2 overpack pallets (4-slot floor markers)
+min_storage_slots: 4
+
+storage_zones:
+  A:
+    grade: "intermediate_level"
+    lane: "CLEAN"
+    entry_xy: [33.85, 14.82]
+    nominal_drum_doses_msvh: [0.90, 1.05, 1.15, 1.30]
+    slots_xy:
+      - [32.50, 24.65]
+      - [35.20, 24.65]
+    slot_tiers: [2, 1]                      # 서쪽(A): 팔레트 2개 중 1개(A1)만 2단 적재
+    floor_slot_markers_xy:                  # 1단 팔레트 배치 구획선 (Bay A 4칸)
+      - [32.50, 24.65]
+      - [35.20, 24.65]
+      - [32.50, 21.85]
+      - [35.20, 21.85]
+  B:
+    grade: "low_level"
+    lane: "CLEAN"
+    entry_xy: [40.20, 14.82]
+    nominal_drum_doses_msvh: [0.20, 0.24, 0.28, 0.32]
+    drum_dose_overrides_msvh:
+      "2026200011": 1.25                    # 시연 케이스 1+3 (B1_FRONT 2단 우측): 저준위 구역 중준위 표면선량(1.25 >= 0.50 mSv/h) -> GRADE_MISMATCH + 단일 드럼 특정
+    slots_xy:
+      - [40.20, 24.65]
+    slot_tiers: [2]                         # 동쪽(B): 팔레트 1개에 2단 적재 (동쪽 이동)
+    floor_slot_markers_xy:                  # 1단 팔레트 배치 구획선 (Bay B 4칸 -> 청정 총 8칸)
+      - [37.50, 24.65]
+      - [40.20, 24.65]
+      - [37.50, 21.85]
+      - [40.20, 21.85]
+  Q1:
+    grade: "quarantine_primary"
+    lane: "QUARANTINE"
+    entry_xy: [33.85, 3.00]
+    nominal_drum_doses_msvh: [0.48]
+    slots_xy: []                            # 격리(Q1): 비움 (향후 서쪽 4열 확장 자리)
+    floor_slot_markers_xy:                  # 1단 오버팩 배치 구획선 (Q1 4칸)
+      - [33.20, 9.00]
+      - [35.60, 9.00]
+      - [33.20, 6.20]
+      - [35.60, 6.20]
+  Q2:
+    grade: "quarantine_backup"
+    lane: "QUARANTINE"
+    entry_xy: [39.20, 3.00]
+    nominal_drum_doses_msvh: [0.46, 0.50]
+    slots_xy:
+      - [38.00, 9.00]                       # 격리 동쪽(Q2): 앞줄 4개·뒷줄 4개 1단 확장 기준 동쪽 2슬롯 배치
+      - [40.40, 9.00]
+    floor_slot_markers_xy:                  # 1단 오버팩 배치 구획선 (Q2 4칸 -> 격리 총 8칸)
+      - [38.00, 9.00]
+      - [40.40, 9.00]
+      - [38.00, 6.20]
+      - [40.40, 6.20]
+
+lanes:
+  clean_lane:
+    y_center_m: 14.82
+    x_range_m: [25.10, 40.50]
+    width_m: 2.80
+  quarantine_lane:
+    y_center_m: 3.00
+    x_range_m: [22.10, 40.50]
+    width_m: 3.20
+  cross_aisle_east:
+    x_center_m: 29.20
+    y_range_m: [3.00, 15.60]
+    width_m: 2.00
+    purpose: "interlocked_patrol_airlock_corridor"
+
+robots:
+  forklift_b:
+    prim_path: "/World/Robots/ForkliftB"
+    model: "ABB_Flexley_Stack_AMR_F702"
+    control_mode: "autonomous_waypoint_only" # Manual/remote teleop prohibited on heavy drum carrier
+    rtx_sensors_enabled: false               # Zero RTX sensors (deterministic odom + Zone-Lock)
+    spawn_xyz: [19.20, 10.20, 0.0]
+    spawn_z_m: 0.05
+    fork_heading_deg: 90.0
+    home_xy: [19.20, 10.20]
+    decon_east_pad_xy: [29.10, 3.60]        # [한글] 격리문 동쪽 1.5 m
+  patrol_carter:
+    spawn_xyz: [29.00, 26.45, 0.0]
+    home_safe_xy: [29.00, 26.45]
+    q_safe_xy: [29.20, 6.20]
+    airlock_north_wait_xy: [29.20, 14.82]
+    airlock_inside_xy: [29.20, 11.52]
+    airlock_south_wait_xy: [29.20, 8.22]
+    remote_teleop_enabled: true              # MCR emergency remote inspection override enabled ONLY on patrol AMR
+    camera_mode: "on_demand_snapshot"
+    snapshot_dir: "logs/snapshots"
+    patrol_waypoints_xy:
+      - [29.40, 25.80]   # HOME_SAFE
+      - [40.20, 14.82]   # Bay B Clean Lane
+      - [33.85, 14.82]   # Bay A Clean Lane
+      - [29.20, 14.82]   # Patrol Airlock North Wait
+      - [29.20, 11.52]   # Patrol Airlock Inside
+      - [29.20, 8.22]    # Patrol Airlock South Exit
+      - [39.20, 3.00]    # Q2 Quarantine Lane
+      - [29.20, 6.20]    # Q_SAFE pass (west, next to the airlock)
+      - [29.20, 8.22]    # Patrol Airlock South Wait
+      - [29.20, 11.52]   # Patrol Airlock Inside (3-Stage 60s Decon @ 15x = 4s)
+      - [29.20, 14.82]   # Patrol Airlock North Exit
+      - [29.40, 25.80]   # Return HOME_SAFE

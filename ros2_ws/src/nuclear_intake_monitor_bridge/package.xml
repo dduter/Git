@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>nuclear_intake_monitor_bridge</name>
+  <version>0.1.0</version>
+  <description>반입 라인 검사 모니터 브리지: ROS 2 제어(INTAKE_CONTROL 에 cams)에서 카메라 노드가 받은 검사 서버의 답(외형 이상 맵 · 라벨 판독)과 conveyor 노드의 게이트 판정, Cam2 픽업 확인을 검사 모니터(isaacsim/scene/monitoring)의 feed 형식으로 넘깁니다.</description>
+  <maintainer email="noreply@rokey.local">wonjun</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>nuclear_interfaces</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

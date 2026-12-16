@@ -1,0 +1,109 @@
+# 반입 검사 연동: 컨베이어를 지나는 드럼을 D455 로 찍어 모델로 판정하는 방법
+#
+# 시뮬레이터(Isaac Sim)는 드럼이 아래 위치를 지날 때 영상을 저장하고, 검사 서버(inspection_server.py, 모델용 venv 에서
+# 실행)가 그 영상을 읽어 판정을 돌려줍니다. 둘은 이 PC 안의 TCP(127.0.0.1)로만 이야기합니다.
+#
+# 위치는 모두 "게이트 중심에서 입구 쪽으로 잰 드럼 중심의 거리(m)" 입니다 (gate_camera.yaml 과 같은 표기).
+
+server:
+  host: "127.0.0.1"
+  port: 47613                     # 환경 변수 INTAKE_INSPECTION_PORT 로 바꿀 수 있습니다
+  connect_timeout_sec: 0.5
+  gate_wait_sec: 3.0              # 드럼이 게이트에 왔는데 판정이 아직이면 이만큼(실제 시간) 기다립니다
+
+# 외형(파손) 검사: 정상 드럼 영상으로 기준을 만든 이상 탐지 모델 (models/)
+damage:
+  # 찍는 장면. 카메라마다 gate_camera.yaml 의 capture_upstream_from_gate_m 중 게이트를 지나기 전의 것만 씁니다.
+  earliest_decision_margin_m: 0.20     # 이 거리보다 게이트에 가까운 장면은 판정이 늦어 쓰지 않습니다
+  crop_margin_px: 60                   # 계산한 드럼 영역 둘레에 남기는 여백 (영상은 2 ~ 3 프레임 전 모습이라 드럼이 조금 덜 와 있습니다)
+  # 점수에 넣는 영역(마스크): 기준을 만들 때 정상 드럼의 깊이 영상과 빈 벨트의 깊이 영상을 비교해 얻은 드럼 영역.
+  mask_depth_step_m: 0.03              # 빈 벨트와 깊이가 이만큼 넘게 다른 픽셀을 드럼으로 봅니다
+  mask_grow_px: 12                     # 그 영역을 이만큼 넓힙니다 (불룩해진 윤곽도 보이게)
+  models: ["anomalydino"]              # anomalydino | subspacead | cfm (여러 개를 적으면 모두 돌립니다). intake_line.sh --model 로 바꿔 실행할 수 있습니다
+                                       # anomalydino, subspacead 는 학습 없이 정상 영상만 기억 · 비교하는 모델, cfm 은 기준을 만들 때 학습합니다
+  vote: "any"                          # 모델이 여럿일 때: any = 하나라도, majority = 과반, all = 모두 이상이라고 해야 파손
+  # 임계값: 기준에 넣지 않은 정상 영상 점수의 max(평균 + sigma x 표준편차, 최댓값 x max_ratio)
+  threshold:
+    sigma: 4.0
+    max_ratio: 1.05
+  # shift_px: 기준을 만들 때 정상 영상을 상하좌우로 이만큼씩 민 것도 함께 기억합니다 (정수 하나 또는 목록, 0 = 안 함).
+  # 드럼이 찍히는 자리는 실행 조건(창 유무, 프레임 속도, ROS)에 따라 몇 픽셀씩 달라집니다 (벨트 0.32 m/s 에서 한 프레임 = 약 6 px).
+  # 같은 조건에서 모은 기준은 거의 한 자리라, 이것이 없으면 2 ~ 3 px 만 달라도 정상 드럼이 이상으로 나옵니다 (2026-12-15 ROS 2 제어 실행).
+  model_options:
+    anomalydino: {backbone: "dinov2_vits14", resolution: 448, shift_px: [2, 4, 8]}
+    subspacead: {backbone: "dinov2_vitl14_reg", resolution: 448}
+    cfm: {backbone: "dino_vitb8", epochs: 30}
+
+# 겉면 오염과 파손을 가르기. 색 영상(RGB) 모델은 찌그러짐도 얼룩도 "정상과 다르다"고만 알려 줍니다. 그래서 깊이 영상을
+# 회색 그림으로 바꿔 같은 AnomalyDINO 에 한 번 더 넣습니다 (형상 채널). 얼룩은 형상을 바꾸지 않으므로
+#   형상 채널이 이상                    -> 파손            (게이트: 첫 분기)
+#   형상은 정상인데 색 영상 모델이 이상   -> 겉면 오염       (게이트: 둘째 분기)
+# enabled 를 false 로 하면 형상 채널 없이 색 영상 모델의 이상을 모두 파손으로 봅니다 (오염 판정 없음).
+contamination:
+  enabled: true
+  shape_model:
+    # 형상 채널에 쓰는 모델: auto = 고른 외형 모델(damage.models, --model) 중 학습 없이 도는 첫 모델 (anomalydino | subspacead).
+    # cfm 만 골랐으면 anomalydino. 백본과 해상도는 damage.model_options 의 그 모델 것을 그대로 씁니다.
+    model: "auto"
+    depth_margin_m: 0.06          # 회색 그림의 깊이 범위 = 정상 드럼 표면의 깊이 범위 ± 이 값 (가까울수록 밝게)
+    blur_px: 3.0                  # 깊이 잡음을 눌러 주는 흐림 (값 없는 픽셀은 빼고 평균)
+    shift_px: [2, 4, 8]           # 기준을 만들 때 정상 영상을 상하좌우로 이만큼씩 민 것도 넣습니다 (드럼 위치가 몇 픽셀 어긋나는 경우). 0 = 안 함
+    # 형상 채널은 드럼 영역(마스크) 경계에서 이만큼 안쪽만 봅니다. 윤곽선 근처는 비스듬히 보여 드럼이 1 ~ 3 px 만 다른 자리에서
+    # 찍혀도 회색값이 크게 바뀝니다 (같은 드럼을 3 px 다르게 찍은 두 영상: 경계 6 ~ 18 px 에서 37 ~ 108, 30 px 안쪽부터 5 이하).
+    # 윤곽선 쪽 찌그러짐은 그 안쪽 표면, 다른 카메라, 색 영상 모델이 함께 봅니다. 0 = 드럼 영역 전체.
+    edge_px: 36
+    # 모델에 넣는 그림 (drum_vision.depth_shape): depth = 깊이 회색 (가까울수록 밝게) | normals = 표면 법선 (점 맵 기울기)
+    # | residual = 고역 잔차 (깊이 - residual_sigma_px 로 넓게 흐린 깊이, ±residual_scale_m -> 0 ~ 255).
+    # depth 는 드럼이 카메라 쪽으로 몇 mm 다가오기만 해도 그림 전체가 밝아집니다. normals · residual 은 그만큼은 빠집니다.
+    # input_by_view: 장면마다 다른 입력 (없는 장면은 input).
+    # Cam1 옆면은 residual 이 파손을 가장 많이 잡고 (시험 반쪽 23/23), 입구 윗면은 residual 이 링 · 라벨판의 작은 어긋남에
+    # 흔들려 ROS 실행의 정상 드럼이 임계값의 0.98 배까지 올라가 depth (0.67 배) 를 둡니다 (형상 채널 일반화 실험, 2026-12-15).
+    input: "residual"
+    input_by_view:
+      entrance_045: "depth"
+    normal_step_px: 3             # normals: 기울기를 잴 이웃 거리 (px)
+    residual_sigma_px: 12.0       # residual: 빼는 흐림의 크기 (px)
+    residual_scale_m: 0.01        # residual: 그림 끝 (0 · 255) 에 해당하는 잔차 (m)
+    # 기준에 D455 깊이 잡음 (gate_camera.yaml 의 sensor.noise.depth) 을 넣은 사본을 이만큼 더 넣음.
+    # 잡음 없는 영상의 점수는 그대로이고 (잡음 사본 패치가 가장 가까운 이웃이 되지 않음), D455 깊이 잡음을 넣은 시험 영상의
+    # 파손 검출이 residual 8 -> 19, depth 17 -> 20 / 23 으로 돌아옵니다.
+    noise_copies: 1
+    # 임계값: holdout = 기준 밖 정상 점수 (damage.threshold 규칙) | gap = 정상 점수와 파손 점수 사이 (로그 눈금에서 gap_position,
+    # 파손 쪽은 하위 gap_damaged_quantile 분위). gap 은 오염만 · 파손 드럼을 반씩 나눠 한쪽으로 정하고 다른 쪽으로 확인합니다.
+    # 정상 최대가 파손 하위 분위보다 높으면 (입구처럼 파손이 안 보이는 쪽을 향한 드럼이 많은 장면) holdout 으로 정합니다.
+    threshold: "gap"
+    gap_position: 0.5
+    gap_damaged_quantile: 0.1
+
+# 라벨 판독: OpenCV 판독기 (ros2_ws/src/drum_vision 의 drum_vision.label_reader, 기준 그림은 scene/assets/drum_overpack_band/textures).
+# 게이트 카메라로 라벨이 크게 잡히는 구간에서 찍습니다.
+label:
+  camera: "cam1"
+  # 라벨은 드럼 북쪽 면(Cam1 쪽)에 있고 Cam1 은 옆에서 거의 정면으로 봅니다 (config/gate_camera.yaml, drum_mix.yaml 의 drum_yaw_deg: 90).
+  # 판정 지점 앞 0.85 / 0.75 / 0.65 m 에서 라벨 폭 약 358 / 376 / 395 px. 이 위치들의 판독률은 아직 확인하지 않았습니다.
+  capture_upstream_from_gate_m: [0.85, 0.75, 0.65]
+  # 판독 결과가 이 상태면 우회 터널로 보냅니다. 못 읽은 것(RETAKE, 못 찾음)은 경로를 바꾸지 않고 기록만 합니다.
+  divert_on: ["MISMATCH", "UNREGISTERED", "CODE_CONFLICT"]
+
+# 판정이 제때 오지 않았을 때 외형을 어떻게 볼지: "divert" = 확인 못 한 드럼은 우회 터널로, "straight" = 정상으로 봄
+on_no_result: "divert"
+
+# 기준 만들기(calibrate): 라인을 한 번 돌려 정상 · 파손 드럼 영상을 모읍니다. 정상 영상의 일부로 기준을 만들고
+# 나머지 정상 영상으로 임계값을 정한 뒤, 파손 영상으로 얼마나 잡히는지 봅니다.
+calibration:
+  seed: 7                         # 실행 때의 seed (drum_mix.yaml) 와 다른 값
+  drums: 120                      # 정상 50, 오염만 22, 파손 48 개쯤 (모으는 데 20 분쯤)
+  damage_probability: 0.4
+  contamination_probability: 0.3  # 기준을 만들 때 오염 드럼의 비율 (파손과 따로 뽑음)
+  holdout_ratio: 0.35             # 정상 드럼 중 임계값을 정하는 데 쓰는 비율
+  # 모을 때 드럼마다 자리를 조금씩 흔듭니다 (0 = 안 함, 모을 때만). 찍는 위치 (벨트 방향, 장면마다) · 투입 위치 (벨트 옆 방향,
+  # 드럼마다) ± m, 드럼 방향 ± 도. 실행 조건 (창 · FPS · ROS) 에 따라 드럼이 몇 mm 다른 자리에서 찍혀도 버티게 흔듭니다.
+  # 방향을 흔들면 드럼이 최대 3.7 도 기울고 간격이 좁아져 뒤쪽 분기가 한 칸씩 어긋납니다 (드럼 15 개 시험: 흔들기 끔 0 개,
+  # 옆 위치만 0 개, 방향까지 8 개). 영상은 분기 전에 찍어 영향이 없지만, 분기 결과까지 보려면 INTAKE_COLLECT_JITTER=yaw_deg=0.
+  jitter:
+    capture_m: 0.005
+    lateral_m: 0.005
+    yaw_deg: 3.0
+
+# 실행 중 저장하는 영상 (artifacts/intake_inspection/live/): 최근 이만큼의 드럼만 남깁니다
+keep_drums: 40

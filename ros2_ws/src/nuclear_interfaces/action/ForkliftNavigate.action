@@ -1,0 +1,27 @@
+# Forklift C 목적지 주행 (nuclear_forklift_goal_nav 의 goal_nav 노드 -> Isaac Sim isaacsim/forklift_c/goal_nav).
+# 노드가 Isaac Sim 에 명령을 보내면, Isaac Sim 이 지금 자세에서 그 목적지까지 Hybrid A* 로 계획해 조향 제어기 + 속도 PID 로 따라갑니다.
+# 자세는 기준점 P (앞바퀴 축 가운데) 의 시설 좌표 (m) 와 지게차 방향 (포크가 향하는 쪽, +x = 0 도, 반시계 +).
+# Goal
+string destination              # 정해 둔 목적지 이름 (home, load_a, load_b, arm1_stack, empty_stack, storage_a1 ...). 비우면 pose
+float64[] pose                  # destination 이 비었을 때: [x, y, heading_deg]
+bool queue                      # true: 가던 목표 뒤에 줄 세움 | false: 가던 목표를 끊고 (그 목표는 preempted) 바로 감
+---
+# Result
+string outcome                  # arrived | failed | preempted (다른 목표로 바뀜) | cancelled | lost (Isaac Sim 과 끊김)
+string detail                   # 실패 · 취소 · 끊김 까닭
+float64[] final_pose            # 끝난 때의 자세 [x, y, heading_deg]
+float64 lateral_err_m           # 목적지 자세 기준 옆 오차 (왼쪽 +)
+float64 along_err_m             # 앞뒤 오차 (포크 쪽 +)
+float64 heading_err_deg
+float64 path_length_m           # 계획 경로 길이 (계획 전에 끝났으면 0)
+float64 drive_time_s            # 주행 시간 (시뮬레이션)
+float64 cte_rms_m               # 주행 중 옆 오차 RMS
+---
+# Feedback
+string state                    # queued | accepted | stopping | planning | planned | driving
+string detail
+float64[] pose                  # 지금 자세 [x, y, heading_deg]
+float64 speed_mps               # 포크 쪽 + (후진 -)
+float64 remaining_m             # driving 일 때 남은 경로 길이
+float64 path_length_m
+int32 queue_ahead               # queued 일 때 앞에 있는 목표 수 (가던 목표 포함)

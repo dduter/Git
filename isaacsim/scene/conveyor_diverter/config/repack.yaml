@@ -1,0 +1,129 @@
+# 재포장 라인: 첫 분기(우회 터널)로 빠진 드럼을 지우지 않고 핫셀 받침까지 물리 벨트로 보냅니다.
+#
+# 경로 · 받침 위치 · 셔터와 벨트 높이 · 폭 · 속도는 facility/config/facility_zones.yaml 을 따르고, 여기에는 치수만 적습니다.
+#   conveyors.<tunnel_key>.waypoints_xy       [첫 분기점, 굽이, 셔터, 받침]: 둘째 점이 굽이 모듈 중심, 셋째 점까지가 굽이 뒤 방향
+#   enclosures.<cell_key>.bypass_handoff_xy   핫셀 받침 (ARM #2 가 드럼을 집는 자리)
+#   gates.<shutter_key>                      핫셀 입구 셔터 (위로 올려 엶)
+# 벨트 · 레일 마찰과 레일 치수는 config/diverter.yaml 의 첫 분기(diverter) 값을 씁니다.
+tunnel:
+  tunnel_key: "enclosed_bypass_tunnel"
+  cell_key: "overpack_hot_cell"
+  shutter_key: "bypass_entry_shutter"
+  prim_name: "BypassTunnel"           # 반입 라인 prim (diverter.prim_path) 아래
+
+  # 굽이 모듈: 벨트 폭짜리 정사각 모듈 위에서 드럼이 굽이 안쪽 모서리를 중심으로 도는 회전 표면
+  # (PhysxSurfaceVelocityAPI 의 surfaceAngularVelocity). 드럼 중심은 반지름 = 벨트 폭의 절반인 원호를 따라 돕니다.
+  corner_post_m: 0.05                 # 굽이 안쪽 모서리의 작은 기둥 (드럼이 안쪽으로 파고들지 않게)
+
+  # 받침 구간: 굽이 뒤 벨트를 둘로 나눕니다. 받침 벨트는 드럼이 받침 중심에 오면 서고, 동쪽 벨트는 받침이 차 있을 때
+  # 다음 드럼을 받침 벨트 앞에서 붙잡습니다 (이때 굽이와 분기 벨트도 함께 섭니다).
+  stand_belt_before_m: 0.75           # 받침 벨트가 받침 중심보다 상류로 나간 길이 (그 앞은 동쪽 벨트)
+  end_overrun_m: 0.40                 # 받침 중심을 지나 벨트를 더 까는 길이. 끝에 막음판 (드럼 앞면과 6 cm)
+  end_bar_height_m: 0.15              # 막음판 높이 (벨트 위)
+  stop_time_s: 0.30                   # 벨트가 서는 데 걸리는 시간 (본선 끝 구간과 같음)
+  start_time_s: 0.30
+  restart_delay_s: 1.0                # 받침의 드럼이 치워진 뒤 받침 벨트를 다시 돌리기까지
+  hold_gap_m: 0.10                    # 붙잡힌 드럼의 앞면과 받침 벨트 입구 사이
+  occupied_radius_m: 0.45             # 받침 중심에서 이 안(수평 거리)에 드럼이 있으면 받침이 찬 것 (들어 올린 중에도)
+  takeaway_after_s: 6.0               # ARM #2 를 쓰지 않을 때: 받침에 선 드럼을 이 시간 뒤에 대역이 치웁니다 (0 이면 그대로 둠)
+  # 받침 정지 빔 (ARM #1 의 끝 빔과 같은 방식): 드럼 앞면이 빔을 끊으면 받침 벨트를 세우고, 빔이 풀리면 restart_delay_s 뒤
+  # 다시 돌립니다. 빔 자리는 드럼 중심이 받침 중심에 서도록 자동으로 정합니다 (몸통 반지름 - 빔 확정 지연 - 서는 거리).
+  # 0 이면 빔 없이 드럼 위치로 세웁니다 (이전 방식).
+  stand_beam_height_m: 0.20           # 벨트 위 높이 (레일보다 높고 드럼 아래 보강 링 0.27 m 보다 낮게)
+
+  shutter:
+    open_before_m: 1.6                # 드럼 앞면이 셔터에서 이만큼 앞에 오면 엽니다
+    close_after_m: 0.6                # 드럼 뒷면이 셔터를 이만큼 지나면 닫습니다
+
+# ARM #2 오버팩 셀: 받침에 선 드럼을 ARM #2 (FANUC M-900iB/700E + 방사형 갈고리 그리퍼, ARM #1 과 같은 로봇)가 집어
+# 오버팩 전용 팔레트 위의 320L 오버팩(scene/assets/drum_overpack_band 의 Overpack320L: 바닥 + 벽 32 장 충돌체)에 넣습니다.
+# 궤적은 fanuc_m900ib700e/facility_arm_controller.py 의 plan_arm2_overpack (넣는 자리는 오버팩의 실제 위치로 바꿔 줌).
+#
+# 오버팩 팔레트 레인 (facility_zones.yaml 의 pallet_lanes.<lane_key>): 팔레트와 오버팩은 충돌체가 있는 동적 강체이고,
+# 보이지 않는 벨트(표면 속도)가 실어 나릅니다.
+#   들어오는 벨트 (LaneIn)   spawn_xy 에서 적재 지점 앞까지 (+y). 빈 오버팩 하나가 끝에서 기다립니다
+#   이송대 (Transfer)        적재 지점의 정사각 모듈. 들어옴(+y) -> 적재 지점에 세움 -> 나감(+x) 으로 방향을 바꿉니다
+#   출구 벨트 (LaneExit)     적재 지점에서 출구 도크까지 (+x). 도크에 오면 섭니다. 핫셀 출구 에어록 문은 팔레트가 오면 엽니다
+# 동적 강제 전환: 적재 지점에 선 팔레트 · 오버팩은 kinematic 으로 고정하고, 내보낼 때 다시 동적으로 바꿔 벨트가 실어 갑니다.
+# 드럼과 그리퍼는 처음부터 끝까지 동적입니다: 그리퍼 갈고리가 접촉으로 들어 옮기고, 넣은 드럼도 오버팩 바닥에 그대로 놓입니다
+# (ARM #1 이 팔레트에 놓는 것과 같음). 도크에 선 오버팩은 dock_dwell_s 뒤 지게차가 가져간 것으로 칩니다.
+# ARM #2 가 집는 자리와 넣는 자리는 아래 locator 커튼으로 잰 값입니다 (PhysX 의 자세는 추정 오차를 기록하는 데만 씀).
+# 끄면(enabled: false) 받침의 드럼은 tunnel.takeaway_after_s 뒤에 대역이 치웁니다.
+cell:
+  enabled: true
+  robot_path: "/World/Robots/ARM2_Fanuc700E"
+  gripper_path: "/World/Robots/ARM2_RadialGripper"
+  cell_path: "/World/Robots/ARM2_OverpackCell"          # 레인 벨트 · 레일과 재생 중의 오버팩 팔레트(Units/)를 이 아래에
+  unit_class_path: "/OverpackUnitClass"                  # 오버팩 팔레트 원형 (class prim: 그려지지도, 물리에 들어가지도 않음)
+  lane_key: "south_overpack_lane"                       # facility_zones.yaml 의 pallet_lanes 아래: spawn_xy, load_xy, exit_dock_xy
+  pallet_source: "/World/Facility/Pallets/ActiveOverpackInCell"   # 시설의 오버팩 팔레트 (그림): 이 모양을 원형으로 씁니다
+  pallet_hide: ["OverpackBody", "HazardBand"]           # 그 위의 모형 오버팩 (원형에서 뺌)
+  deactivate:                                           # 이 USD 에서 끄는 시설 prim (시설 USD 는 그대로)
+    - "/World/Facility/Pallets/ActiveOverpackInCell"    # 적재 지점의 모형 (재생 중의 오버팩 팔레트가 대신함)
+    - "/World/Facility/Pallets/SealedExitDockSample"    # 출구 도크의 모형
+    - "/World/Facility/Conveyors/HotCell_ExitDock_Collider"   # 출구 도크의 고정 충돌체 (그 자리에 출구 벨트를 깜)
+  exit_door: "hotcell_exit_airlock"                     # facility_zones.yaml 의 gates 아래. 두 짝 미닫이 (axis y)
+  pallet_size_m: [1.14, 1.14, 0.15]                     # 시설 팔레트 (facility/mockup_pallet_factory.py 의 PALLET_1X1_SIZE)
+  pallet_mass_kg: 45.0
+  lane_belt_thickness_m: 0.10
+  guide_gap_m: 0.04               # 팔레트 옆면과 안내 레일 사이
+  guide_height_m: 0.08            # 안내 레일 높이 (레인 윗면 위)
+  guide_thickness_m: 0.06
+  friction: {static: 0.70, dynamic: 0.60}     # 레인 벨트 · 팔레트 접촉면
+  stop_time_s: 0.6                # 레인 벨트가 서는 시간 (드럼이 든 오버팩이 흔들리지 않게)
+  start_time_s: 1.0
+  # 들어오는 벨트 끝에서 기다리는 팔레트와 이송대 사이. ARM #2 가 드럼을 들고 도는 길(드럼 밑면 약 1.30 m, 오버팩 윗면 1.348 m)에서
+  # 비켜나게 둡니다: 0.70 이면 기다리는 오버팩 중심이 ARM #2 받침대에서 2.57 m (드럼 길 반지름 1.65 ~ 1.88 m)
+  hold_gap_m: 0.70
+  dock_restart_delay_s: 1.0
+  door_open_before_m: 1.4         # 팔레트 앞면이 문에서 이만큼 앞에 오면 엽니다
+  door_close_after_m: 0.3         # 팔레트 뒷면이 문을 이만큼 지나면 닫습니다
+  # ARM #2
+  settle_s: 0.6                   # 드럼이 받침에 선 뒤 집기 시작까지
+  transfer_s: 4.5                 # 넘기기 시간 (계획기 하한 4 초)
+  min_lift_m: 0.05                # 시험 들기(100 mm)에서 드럼이 이만큼 따라 올라와야 잡은 것
+  max_attempts: 2                 # 못 잡으면 다시 집어 보는 횟수. 넘으면 대역이 오버팩에 넣습니다 (지우지 않음)
+  # 넣은 뒤 판정: 드럼이 오버팩 안(중심이 안쪽 반지름 안, 밑면이 테두리 아래)에 들어갔으면 넣은 것으로 칩니다
+  # (벽에 기대거나 기울어도 그대로 둠). 아래 둘과 기울기 3 도 안이면 정확히 넣은 것(place_precise)으로 따로 기록합니다.
+  place_tolerance_m: 0.03         # 오버팩 중심에서 드럼 중심까지 (안쪽 여유 0.046 m)
+  place_height_tolerance_m: 0.03  # 드럼 바닥과 오버팩 안쪽 바닥 사이
+  # 위에서 놓기: 내려가다 오버팩 테두리에 스칠 것 같으면 바닥까지 내리지 않고 drop_release_height_m 높이에서 갈고리를 풉니다
+  # (오버팩 안에 완충재를 깔아 두었다고 가정). 0.15 m 면 드럼이 0.79 m 깊이까지 들어간 채로 놓이고, 갈고리 립은 테두리
+  # 위(밴드형 +45 mm, 플랜지형 +41 mm)에 남아 벽 틈 3.9 mm 에 들어가지 않습니다. 놓는 높이는 0.105 m(밴드형) 넘게 두세요.
+  #   auto    받침 위치 측정이 원통 검증을 못 지난 드럼(좌굴 · 눌림 등)이나, 위치를 검증하지 못한 오버팩일 때만
+  #   always  모든 드럼,  never  늘 바닥까지 내려 놓음
+  drop_release: auto
+  drop_release_height_m: 0.15     # 놓을 때 드럼 밑면 높이 (오버팩 안쪽 바닥 위). 드럼 높이 절반 이상은 안에 들어가야 함
+  seal_stand_in_s: 4.0            # 덮개 · V 밴드 잠금을 붙이기 전까지: 드럼을 넣고 이 시간 뒤에 내보냅니다
+  dock_dwell_s: 4.0               # 출구 도크에 선 뒤 지게차가 가져간 것으로 치기까지
+
+# ARM #2 위치 측정 (drum_locator.py, drum_locator_usd.py): ARM #1 의 끝 빔과 같은 광선 하나짜리 Lightbeam Sensor 를 나란히
+# 세운 커튼으로 원통 옆면에 맞은 점들을 얻고, 반지름을 아는 원을 맞춰 중심을 구합니다. 그리퍼 축은 z 축과 나란하게 두고
+# (지금과 같음) x, y 만 이 값으로 정합니다.
+#   받침     받침 벨트 왼쪽 · 오른쪽 · 끝(막음판 너머) 커튼 -> 드럼 몸통 중심. 드럼이 받침에 서고 cell.settle_s 뒤, 집을 때마다
+#   적재     이송대의 들어오는 방향 끝 쪽 · 나가는 방향 반대쪽 커튼 -> 오버팩 중심. 오버팩이 적재 지점에 서서 kinematic 이 된 뒤 한 번
+# 검증을 통과하지 못하면 retry_s 뒤 다시 잽니다. max_attempts 번 넘게 못 지나면 (찌그러진 드럼 등) 검증 없이 맞춘 값으로
+# 집고 넣습니다 (source: locator_unverified). 맞춘 값이 명목 자리에서 max_offset_m 넘게 멀면 PhysX 자세를 씁니다
+# (source: physx_fallback). 드럼을 지우지 않습니다.
+# 끄면(enabled: false) 커튼을 만들지 않고 PhysX 자세로 집고 넣습니다 (이전 방식).
+locator:
+  enabled: true
+  min_hits: 5                     # 커튼마다 원통에 맞아야 하는 광선 수
+  max_rms_m: 0.0015               # 맞춘 원에서 점까지 잔차 RMS (충돌체가 32 각기둥이라 0.3 ~ 0.6 mm 는 남음)
+  radius_tolerance_m: 0.003       # 반지름도 풀어 맞춘 값이 알려진 반지름에서 벗어나도 되는 폭 (다른 물체 · 기운 드럼 걸러냄)
+  max_offset_m: 0.12              # 중심이 명목 자리(받침 중심 / 적재 지점)에서 벗어나도 되는 거리
+  outlier_m: 0.006                # 원에서 이만큼 넘게 벗어난 점은 빼고 다시 맞춤
+  noise_m: 0.0005                 # 광선 거리 잡음 σ (PhysX raycast 는 오차가 없어 실제 거리 센서 수준으로 더함. 0 = 없음)
+  retry_s: 0.5
+  max_attempts: 3
+  stand:
+    height_above_belt_m: 0.45     # 받침 벨트 위 (드럼 보강 링 0.27 ~ 0.30, 0.57 ~ 0.61 m 사이의 몸통)
+    side_offset_m: 0.62           # 받침 중심에서 왼쪽 · 오른쪽 커튼까지 (레일 바깥)
+    end_offset_m: 0.62            # 받침 중심에서 끝 커튼까지 (막음판 너머)
+    rays: 15
+    curtain_length_m: 0.42        # 광선 간격 30 mm
+  overpack:
+    height_above_bottom_m: 0.50   # 오버팩 밑면 위 (벽 충돌체 0.01 ~ 0.948 m)
+    side_offset_m: 0.85           # 적재 지점에서 커튼까지 (이송대 안내 레일 0.61 ~ 0.67 m 바깥)
+    rays: 15
+    curtain_length_m: 0.56        # 광선 간격 40 mm

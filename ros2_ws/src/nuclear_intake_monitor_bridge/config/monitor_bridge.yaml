@@ -1,0 +1,22 @@
+# 검사 모니터 브리지 노드의 파라미터 (launch/monitor_bridge.launch.py 가 넘김). 노드는 /intake 네임스페이스에 뜹니다.
+# 모니터 쪽 주소 · 다시 연결 간격은 isaacsim/scene/monitoring/config/monitoring.yaml 의 feed 와 같은 값입니다.
+# 그 파일을 바꾸면 여기도 함께 고칩니다 (src/ 는 isaacsim/ 를 읽지 않으므로 값을 따로 둠).
+/intake/monitor_bridge:
+  ros__parameters:
+    host: "127.0.0.1"           # monitoring.yaml 의 feed.host (모니터는 이 PC 안에서만 받음)
+    port: 47614                 # monitoring.yaml 의 feed.port. 환경 변수 INTAKE_MONITOR_FEED_PORT 가 있으면 그 값 (모니터와 같은 규칙)
+    reconnect_s: 2.0            # monitoring.yaml 의 feed.reconnect_sec. 모니터가 없으면 이 간격부터 두 배씩 늘려 다시 붙어 봄
+    max_backoff_s: 10.0         # 다시 붙어 보는 간격의 상한
+    queue: 256                  # 보내지 못한 이벤트를 이만큼까지 쌓고, 넘치면 오래된 것부터 버림
+    source_prefix: "/manager/monitor"                # 받는 것은 모두 nuclear_manager 를 거쳐 (intake_link.py 의 intake_monitor_prefix).
+                                                      # 비우면 ("") 아래 원래 토픽에서 바로 받음 (manager 없이 시험할 때)
+    sim_namespace: "/intake/sim"                      # Isaac Sim 쪽 config/ros_control.yaml 의 namespace (layout · monitor 를 받음)
+    camera_nodes: ["cam1", "entrance"]               # 검사 서버 답(/intake/<이름>/inspection_reply)을 받을 카메라 노드
+    gate_verdict_topic: "/intake/conveyor/gate_verdict"
+    pickup_topic: "/intake/cam2/verdict"
+    forward_sim: true           # Isaac Sim 의 모니터 이벤트 (<sim_namespace>/monitor: 투입 · 촬영 · 나감 · 실시간 영상 · 적재 · 재포장 단계)
+    forward_replies: true       # 외형 판정 (이상 맵) · 라벨 판독 (판독 표시 그림) -> damage · label
+    forward_verdict: true       # conveyor 의 게이트 판정 -> verdict (카메라 노드가 판정한 드럼만)
+    verdict_resend_s: 0.0       # > 0 이면 이 시간 뒤 verdict 를 한 번 더 보냄. Isaac Sim 은 cams 를 넘기면 verdict 를 보내지 않으므로 0
+    forward_pickup: true        # Cam2 픽업 확인 -> 적재 탭의 cam2_pickup 단계
+    status_hz: 1.0

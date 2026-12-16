@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>암나사 구멍 볼트 허프 검출 확인</title>
+<meta name="claude:search" content="플랜지 오버팩 본체의 암나사 구멍과 덮개의 볼트 머리를 상단 깊이 카메라 영상에서 허프 원 변환으로 찾은 결과를 그림 세 장으로 보여 주는 확인 페이지입니다. 검출된 원, 허프 변환 입력 평면도, 구멍과 볼트를 맞추는 최소 회전각을 볼 수 있습니다. 비전 검출 검증 리포트입니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* 배치: 한 단 보고서. 위에 요약 수치, 아래로 그림 세 장과 읽는 법 */
+  --bg: #f4f5f3; --surface: #ffffff; --ink: #1c2422; --muted: #5d6966; --line: #d6dbd8;
+  --accent: #0f6e63; --good: #1d7a3e; --warn: #9a5b00;
+  --body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #141917; --surface: #1c2321; --ink: #e6ece9; --muted: #9aa8a4; --line: #2f3936; --accent: #5cc9bb; --good: #6fd08c; --warn: #e2b05a; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #141917; --surface: #1c2321; --ink: #e6ece9; --muted: #9aa8a4; --line: #2f3936; --accent: #5cc9bb; --good: #6fd08c; --warn: #e2b05a; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.65; }
+main { max-width: 1180px; margin: 0 auto; padding: 32px 20px 56px; display: flex; flex-direction: column; gap: 28px; }
+h1 { font-size: 26px; font-weight: 600; margin: 0 0 6px; text-wrap: balance; }
+h2 { font-size: 18px; font-weight: 600; margin: 0 0 4px; text-wrap: balance; }
+p { margin: 0; max-width: 68ch; }
+.lead { color: var(--muted); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+.tile .k { font-size: 13px; color: var(--muted); }
+.tile .v { font-family: var(--mono); font-size: 24px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--good); }
+.tile .n { font-size: 13px; color: var(--muted); }
+figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+figure .shot { overflow-x: auto; }
+figure img { display: block; max-width: 100%; height: auto; border-radius: 4px; }
+figcaption { display: flex; flex-direction: column; gap: 6px; }
+ol, ul { margin: 0; padding-left: 20px; max-width: 72ch; }
+li + li { margin-top: 4px; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; width: 100%; }
+.tablewrap { overflow-x: auto; }
+th, td { text-align: left; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; }
+td.num { font-family: var(--mono); }
+code { font-family: var(--mono); font-size: 0.9em; }
+.note { border-left: 3px solid var(--warn); padding: 4px 0 4px 14px; }
+section { display: flex; flex-direction: column; gap: 10px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>암나사 구멍 · 볼트 허프 검출 확인</h1>
+  <p class="lead">플랜지 오버팩 본체와 쌓아 둔 덮개만 놓고, 라인과 같은 높이(3.35 m) · 화각 · 해상도(1280×720)의 상단 카메라로 찍은 실제 렌더 영상입니다. 깊이에는 라인과 같은 잡음(σ 2 mm)을 더했습니다.</p>
+</header>
+
+<div class="tiles">
+  <div class="tile"><div class="k">본체 암나사 구멍</div><div class="v">8 / 8</div><div class="n">방위 오차 −0.01°</div></div>
+  <div class="tile"><div class="k">덮개 볼트 머리</div><div class="v">8 / 8</div><div class="n">방위 오차 −0.05°</div></div>
+  <div class="tile"><div class="k">구한 손목 회전각</div><div class="v">−12.96°</div><div class="n">참값 −13.00°</div></div>
+  <div class="tile"><div class="k">볼트 원 위 어긋남</div><div class="v">0.26 mm</div><div class="n">덮개 구멍 틈 0.75 mm 안</div></div>
+</div>
+
+<figure>
+  <div class="shot"><img src="body.png" alt="본체: 컬러 영상 위에 찾은 원, 깊이 높이 영상, 허프 입력 평면도" width="1860" height="620"></div>
+  <figcaption>
+    <h2>본체: 암나사 구멍</h2>
+    <p>왼쪽은 컬러 영상에 찾은 원(초록)을 얹은 것, 가운데는 깊이로 만든 높이 영상에 구멍으로 본 화소(흰색)를 찍은 것, 오른쪽은 허프 변환에 넣은 평면도입니다. 주황 원 두 개 사이가 볼트 원(반지름 378 mm ± 10 mm)이고, 이 띠 밖에서 찾은 원은 버립니다.</p>
+    <p>본체는 −3° 돌리고 적재 지점에서 (−30, −6) mm 벗어나게 놓았습니다. 입구 원 중심 오차 0.05 mm, 찾은 원의 평균 반지름 7.0 mm (구멍 반지름 7.1 mm).</p>
+  </figcaption>
+</figure>
+
+<figure>
+  <div class="shot"><img src="lid.png" alt="덮개: 컬러 영상 위에 찾은 원, 깊이 높이 영상, 허프 입력 평면도" width="1860" height="620"></div>
+  <figcaption>
+    <h2>덮개: 볼트 머리</h2>
+    <p>받침에 4 장을 쌓은 맨 위 덮개입니다 (자리 면 1.198 m, 10° 돌려 쌓음). 볼트는 덮개에 붙들린 높이라 머리가 플랜지 면 위로 솟아 있고, 그 솟은 화소로 원을 찾습니다. 덮개 원 중심 오차 0.01 mm, 찾은 원의 평균 반지름 14.1 mm (육각 머리 맞변 24 mm).</p>
+  </figcaption>
+</figure>
+
+<figure>
+  <div class="shot"><img src="match.png" alt="구멍과 볼트의 방위를 한 원에 겹쳐 그린 것: 회전 전과 후" width="1240" height="620"></div>
+  <figcaption>
+    <h2>맞추기: 가장 가까운 구멍까지의 최소 회전</h2>
+    <p>오버팩 입구 원의 중심과 덮개 원의 중심을 겹쳐 놓은 그림입니다. 파란 고리가 구멍, 주황 점이 볼트입니다. 왼쪽은 ARM #2 가 받침에서 적재 지점으로 90° 돌기만 했을 때, 오른쪽은 손목을 −12.96° 더 돌린 뒤입니다. 볼트 8 개가 모두 짝지어졌고 남는 차이는 가장 큰 것이 0.28° 입니다.</p>
+  </figcaption>
+</figure>
+
+<figure>
+  <div class="shot"><img src="wrist.png" alt="ARM #3 손목 카메라 영상 위에 구한 볼트 자리, 허프 입력 평면도" width="1612" height="620"></div>
+  <figcaption>
+    <h2>체결 정지 지점: ARM #3 손목 카메라로 볼트 좌표</h2>
+    <p>볼트 러너에 달린 D455 를 덮개 위 0.80 m 에 아래를 보게 세우고 찍은 한 장입니다. 초록 원은 허프 변환이 찾은 볼트 머리(7 개), 노란 원은 공구에 가려 안 보이는 3 번 볼트로, 찾은 머리들에 볼트 원을 맞춰 낸 자리입니다. 오버팩은 정지 지점에서 (+12, −8) mm 벗어나고 4° 돌아 있게 놓았습니다.</p>
+    <p>볼트 8 개 좌표의 오차는 가장 큰 것이 0.48 mm, 중심 0.46 mm, 돌아 있는 각 4.00° (참값 4.0°), 덮개 면 높이 0.26 mm 입니다. 깊이 잡음을 바꿔 8 번 다시 계산하면 0.3 ~ 0.8 mm 입니다. 로봇은 관절을 움직이지 않고 통째로 옮겨 카메라와 공구만 찍는 자세에 두었습니다.</p>
+  </figcaption>
+</figure>
+
+<section>
+  <h2>검출 순서</h2>
+  <ol>
+    <li>볼트 원 둘레 점들의 높이 중앙값을 플랜지 면으로 잡습니다.</li>
+    <li>면보다 8 mm 넘게 꺼진 화소를 구멍, 10 mm 넘게 솟은 화소를 볼트 머리로 표시합니다. 구멍은 화소의 시선이 면을 지나는 자리를 씁니다 (구멍 속을 본 화소는 훨씬 먼 곳에 맺히기 때문).</li>
+    <li>표시한 화소를 1 mm/px 평면도로 그려 <code>cv2.HoughCircles</code> 로 원을 찾고, 볼트 원 띠 안에 있는 것만 남깁니다.</li>
+    <li>두 중심을 겹친 뒤 볼트마다 가장 가까운 구멍을 짝지어 회전각을 구합니다. 구멍이 45° 마다 있어 손목은 22.5° 이하만 돕니다.</li>
+  </ol>
+</section>
+
+<section>
+  <h2>수치</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>대상</th><th>찾은 원</th><th>표시된 화소</th><th>방위 (검출)</th><th>방위 (참값)</th><th>오차</th><th>중심 오차</th></tr></thead>
+    <tbody>
+      <tr><td>본체 암나사 구멍</td><td class="num">8 / 8</td><td class="num">110</td><td class="num">19.49°</td><td class="num">19.50°</td><td class="num">−0.01°</td><td class="num">0.05 mm</td></tr>
+      <tr><td>덮개 볼트 머리</td><td class="num">8 / 8</td><td class="num">394</td><td class="num">32.45°</td><td class="num">32.50°</td><td class="num">−0.05°</td><td class="num">0.01 mm</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <h2>이 확인이 보여 주지 않는 것</h2>
+  <p class="note">한 가지 배치(본체 −3°, 덮개 10°)를 한 번 찍은 결과입니다. 로봇 팔이나 드럼이 구멍 일부를 가린 경우, 라인의 조명에서 찍은 경우, ARM #2 가 실제로 그 각만큼 돌려 덮는 동작, ARM #3 이 찍는 자세로 가서 구한 좌표로 소켓을 씌우는 동작은 여기서 확인하지 않았습니다. 컬러 영상은 검출에 쓰지 않고 깊이만 씁니다.</p>
+</section>
+</main>
+</body>
+</html>

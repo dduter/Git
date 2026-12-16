@@ -1,0 +1,175 @@
+#usda 1.0
+(
+    defaultPrim = "Overpack320L_FlangeClosed"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Overpack320L_FlangeClosed" (
+    kind = "assembly"
+)
+{
+    def Xform "body" (
+        prepend references = @./Overpack320L_FlangeBody.usda@
+    )
+    {
+        double3 xformOp:translate = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Xform "lid" (
+        prepend references = @./Overpack320L_FlangeLid.usda@
+    )
+    {
+        double3 xformOp:translate = (0, 0, 0.9550000000000001)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def "bolts"
+    {
+        def Xform "bolt_0" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (0.3492264632892664, 0.14465433743400394, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+
+        def Xform "bolt_1" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (0.14465433743400397, 0.3492264632892664, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+
+        def Xform "bolt_2" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (-0.1446543374340039, 0.3492264632892664, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+
+        def Xform "bolt_3" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (-0.3492264632892664, 0.144654337434004, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+
+        def Xform "bolt_4" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (-0.34922646328926643, -0.1446543374340039, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+
+        def Xform "bolt_5" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (-0.14465433743400383, -0.34922646328926643, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+
+        def Xform "bolt_6" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (0.14465433743400402, -0.3492264632892663, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+
+        def Xform "bolt_7" (
+            prepend references = @./M16_Bolt.usda@
+        )
+        {
+            float xformOp:rotateX = 180
+            float xformOp:rotateZ = 0
+            double3 xformOp:translate = (0.34922646328926643, -0.14465433743400385, 0.973)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:rotateX"]
+        }
+    }
+
+    def Scope "CollisionGroups"
+    {
+        def PhysicsCollisionGroup "ThreadMale" (
+            prepend apiSchemas = ["CollectionAPI:colliders"]
+        )
+        {
+            rel collection:colliders:includes = [
+                </Overpack320L_FlangeClosed/bolts/bolt_0/factory_bolt_loose/collisions>,
+                </Overpack320L_FlangeClosed/bolts/bolt_1/factory_bolt_loose/collisions>,
+                </Overpack320L_FlangeClosed/bolts/bolt_2/factory_bolt_loose/collisions>,
+                </Overpack320L_FlangeClosed/bolts/bolt_3/factory_bolt_loose/collisions>,
+                </Overpack320L_FlangeClosed/bolts/bolt_4/factory_bolt_loose/collisions>,
+                </Overpack320L_FlangeClosed/bolts/bolt_5/factory_bolt_loose/collisions>,
+                </Overpack320L_FlangeClosed/bolts/bolt_6/factory_bolt_loose/collisions>,
+                </Overpack320L_FlangeClosed/bolts/bolt_7/factory_bolt_loose/collisions>,
+            ]
+            rel physics:filteredGroups = [
+                </Overpack320L_FlangeClosed/CollisionGroups/Other>,
+                </Overpack320L_FlangeClosed/CollisionGroups/Lid>,
+            ]
+        }
+
+        def PhysicsCollisionGroup "ThreadFemale" (
+            prepend apiSchemas = ["CollectionAPI:colliders"]
+        )
+        {
+            rel collection:colliders:includes = </Overpack320L_FlangeClosed/body/threads>
+            rel physics:filteredGroups = </Overpack320L_FlangeClosed/CollisionGroups/Other>
+        }
+
+        def PhysicsCollisionGroup "Lid" (
+            prepend apiSchemas = ["CollectionAPI:colliders"]
+        )
+        {
+            rel collection:colliders:includes = </Overpack320L_FlangeClosed/lid>
+        }
+
+        def PhysicsCollisionGroup "Other" (
+            prepend apiSchemas = ["CollectionAPI:colliders"]
+        )
+        {
+            rel collection:colliders:includes = [
+                </Overpack320L_FlangeClosed/body/collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_0/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_0/factory_bolt_loose/shank_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_1/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_1/factory_bolt_loose/shank_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_2/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_2/factory_bolt_loose/shank_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_3/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_3/factory_bolt_loose/shank_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_4/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_4/factory_bolt_loose/shank_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_5/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_5/factory_bolt_loose/shank_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_6/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_6/factory_bolt_loose/shank_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_7/factory_bolt_loose/head_collision>,
+                </Overpack320L_FlangeClosed/bolts/bolt_7/factory_bolt_loose/shank_collision>,
+            ]
+        }
+    }
+}
+

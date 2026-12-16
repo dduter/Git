@@ -1,0 +1,91 @@
+# 팔레트 교체: 꽉 찬 팔레트를 Forklift C 가 저장 구역으로 옮기고, ARM #1 이 보충 스택의 빈 팔레트를 적재 자리에 놓습니다.
+#
+# 자리 · 경로는 facility/config/facility_zones.yaml 을 따르고, 여기에는 치수와 동작 값만 적습니다.
+#   pallet_zones.load_a / load_b          적재 자리 (ARM #1 이 드럼을 놓는 팔레트, 바닥 높이 floor_z_m)
+#   pallet_zones.arm1_pallet_stack        ARM #1 빈 팔레트 보충 스택 (자리 · 처음 장수 initial_count)
+#   pallet_zones.empty_pallet_stack       스택이 비면 지게차가 빈 팔레트 묶음을 가져오는 곳 (dispense_xy)
+#   storage_zones.A / B                   꽉 찬 팔레트를 내려놓는 저장 칸 (forklift_cell.storage_slots: 바닥 구획선이 있으면
+#                                         모형 팔레트가 없는 앞줄 구획, 없으면 slots_xy)
+#   robots.forklift_b                     지게차 대기 자리 (home_xy, fork_heading_deg). nav.home 이 있으면 그 값
+# 지게차 주행은 forklift_c/goal_nav (Hybrid A* + MPC + 속도 PID, 설정 config/goal_nav.yaml) 이고, 포크 넣기 · 들기 · 내리기 ·
+# 빼기는 forklift_c/goal_nav/pallet_ops.py 입니다. 아래 nav 는 goal_nav.yaml 을 이 라인에서만 덮어쓰는 값입니다.
+# project 의 Forklift B 코드 (forklift_b/forklift_rig.py · forklift_safety.py) 는 쓰지 않습니다.
+forklift:
+  forklift_path: "/World/Robots/ForkliftC"
+  pallets_path: "/World/Robots/IntakePallets"       # 적재 자리 · 보충 스택의 팔레트 (지게차 · ARM #1 이 옮김)
+  # 지게차 USD: forklift_c/goal_nav/cache_forklift_c.py 로 받은 사본 (scene/ 기준, 약 500 MB, git 에 올리지 않음).
+  # 없으면 usd_url (NVIDIA 에셋 서버) 을 참조합니다 (처음엔 느림).
+  usd_cache: "../forklift_c/usd/nvidia_forklift_c/Isaac/Robots/IsaacSim/ForkliftC/forklift_c.usd"
+  usd_url: "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Robots/IsaacSim/ForkliftC/forklift_c.usd"
+  # 시설 USD 의 정적 모형 (이 USD 에서만 끔): 지게차 자리표시 (Forklift B 모형), 적재 자리 · 보충 스택의 모형 팔레트와 그 충돌체
+  hide:
+    - "/World/Facility/TeammateRobots/ForkliftMockup"
+    - "/World/Facility/TeammateRobots/ForkliftB"
+    - "/World/Facility/Pallets/ActiveLoadA"
+    - "/World/Facility/Pallets/ActiveLoadB"
+    # 빈 팔레트 공급 벨트 끝의 모형 팔레트 (2026-12-15 북쪽 4 m 확장 맵, 보충 스택 자리)
+    - "/World/Facility/Pallets/SupplyBeltPallet"
+  # 이 이름으로 시작하는 prim: 이름만 쓰면 /World/Facility/Pallets 아래, 경로로 쓰면 그 부모 아래.
+  # 확장 맵은 보충 스택 자리에 빈 팔레트 공급 벨트(충돌체 있음)를 두므로, 이 라인은 벨트를 끄고 바닥 보충 스택을 그대로 씁니다
+  hide_prefix:
+    - "Arm1PalletStack_"
+    - "Arm1PalletDeckCollider_"
+    - "/World/Facility/Conveyors/PalletSupply_"
+  # 4 방향 팔레트 (forklift_b/forklift_rig.build_4way_dynamic_pallet_usd 와 같은 치수: 포크 입구 0.03 ~ 0.25 m)
+  pallet:
+    block_h_m: 0.25
+    stringer_h_m: 0.03
+    deck_h_m: 0.03                  # 윗면 = 바닥 + 0.31 m (ARM #1 이 드럼을 놓는 높이)
+    size_m: 1.36
+    mass_kg: 55.0
+  # ARM #1 이 빈 팔레트를 옮길 때: 팔레트 윗면이 TCP 아래 이만큼 (pallet_layout.PALLET_TOP_TCP_CANDIDATES_M 중 큰 값).
+  # 갈고리는 쓰지 않고 팔레트를 공구에 붙여 옮깁니다 (드럼처럼 접촉으로 들지 않음).
+  pallet_top_tcp_m: 0.26
+  refill_transfer_s: 5.0            # 넘기기 시간 (계획기 하한 4 초)
+  refill_clear_s: 1.0               # 지게차가 ARM #1 작업 범위(2.55 m)와 적재 자리에서 이만큼 벗어나 있어야 보충 시작
+  # 보충 스택이 비면 지게차가 empty_pallet_stack 에서 빈 팔레트 묶음(restock_count 장)을 가져와 쌓습니다. false 면 대역이 채움
+  restock: true
+  restock_count: 5
+  # 저장 칸이 다 찬 뒤 같은 칸에 다시 보낼 때 교체 명령을 내는 순간 먼저 있던 팔레트를 치웁니다 (반출 대역). false 면 그대로 겹쳐 둠
+  storage_clear: true
+  step_dt_max_s: 0.10               # 지게차 제어 한 번의 시간 상한 (화면이 멈칫했을 때)
+  # 목적지 주행 (forklift_c/goal_nav/config/goal_nav.yaml 을 덮어씀)
+  nav:
+    # home: [19.20, 10.20, 90.0]     # 대기 자리 (P x, y, 포크 방향 도). 없으면 facility_zones 의 robots.forklift_b
+    control_dt_s: 0.0333             # 조향 제어기 (MPC) · 속도 PID 주기 (화면 갱신마다 쌓아서 이 주기로 돌림)
+    open_doors: ["clean_auto_door"]  # 지게차가 지나는 자동문: 격자에 넣지 않고, 가까이 오면 엶 (문짝 충돌체는 USD 에서 끔)
+    amr_clear: ["pallet_supply"]     # AMR 지도에는 있지만 이 라인이 끈 것 (conveyors 이름): 빈 팔레트 공급 벨트 -> 바닥 보충 스택
+    pallet_stacks: ["empty_pallet_stack"]   # 고정 장애물로 넣는 팔레트 더미 (보충 스택 · 적재 자리 · 저장 칸은 놓인 대로 다시 그림)
+    stage_skip:                      # 격자의 장면 충돌체에서 뺄 것 (움직이는 것. ARM #1 은 받침대 ARM1_Pedestal 만 남김:
+      - "/World/Facility/Conveyors/IntakeLine/Drums"     #  처음 자세의 링크가 적재 자리 위에 걸쳐 있어 길을 막음)
+      - "/World/Robots/NovaCarter"
+      - "/World/Robots/ARM1_Fanuc700E"
+      - "/World/Robots/ARM1_RadialGripper"
+      - "/World/Robots/ARM1_Fanuc700E_gripper_mount"
+    storage_fork: "+y"               # 저장 칸에 내려놓을 때 포크 방향 (통로 entry_xy 가 남쪽)
+    empty_pad_fork: "+y"             # 빈 팔레트 패드에서 들 때 (남쪽에서 4 방향 진입)
+    arm1_stack_run_in_m: 1.0         # 보충 스택에 내려놓을 때 곧게 들어가는 거리 (기본 2.5 m 면 차체 뒤가 빈 팔레트 더미에 닿음)
+    pallet_margin_m: 0.05            # 놓인 팔레트를 격자에 그릴 때 둘레 여유
+    snap_m: 0.25                     # 내려놓은 팔레트가 목표 칸에서 이만큼 안이면 칸 가운데로 맞춤
+    interlock:
+      arm1_reach_m: 2.55             # 차체 (+ 실은 팔레트) 가 ARM #1 베이스에서 이 거리 안이면 ARM #1 멈춤 (ISO 10218-2)
+      dock_m: 1.0                    # 적재 자리 가운데에서 이 거리 안이면 그 자리의 ARM #1 작업 멈춤
+    others:                          # 같은 곳을 다니는 다른 로봇 (순찰 Nova Carter: 지게차가 2.6 m 안이면 Carter 가 섬)
+      radius_m: 0.45                 # 그 로봇을 격자에 그릴 반 폭
+      body_clear_m: 0.6              # 차체 (+ 실은 팔레트) 에서 이 거리 + radius_m 안이면 지게차를 세움
+      path_clear_m: 0.0              # 주행 경로 앞 look_ahead_m 안에서 경로 + 차체 반 폭 + radius_m + 이 값 안이면 세움
+      look_ahead_m: 6.0
+      replan_after_s: 2.0            # 세운 뒤 이만큼 지나면 그 로봇을 장애물로 넣어 다시 계획
+    door:
+      open_radius_m: 7.0             # 지게차 원점이 문 가운데에서 이 거리 안이면 엶
+      hold_radius_m: 3.6             # 이 거리 안인데 문이 open_fraction_go 만큼 안 열렸으면 세움
+      open_fraction_go: 0.95
+      slide_speed_mps: 0.6
+  # 포크로 팔레트 다루기 (forklift_c/goal_nav/pallet_ops.ForkHandling)
+  handling:
+    hold_x_m: 1.55                   # 실은 팔레트 가운데가 USD 원점 앞 이만큼 (캐리지 앞면 0.821 + 반 폭 0.68 + 0.05)
+    lift_contact_m: 0.14             # 포크 윗면이 팔레트 밑판에 닿는 리프트 높이 (포크 판 윗면 0.14, 밑판 아래 0.28)
+    carry_lift_m: 0.30               # 싣고 다닐 리프트 높이
+    lift_rate_mps: 0.15
+    creep_speed_mps: 0.20            # 포크 넣기 · 빼기 속도
+    retreat_extra_m: 0.30

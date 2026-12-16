@@ -1,0 +1,153 @@
+# 반입 검사 D455 두 대 (들어오는 200L 드럼의 손상 검사 · 라벨 판독용). 둘 다 벨트 축 위에서 비스듬히 내려다봅니다.
+#
+#   gate      스캐너 게이트 상판의 입구 쪽 면 가운데에서 입구 쪽을 내려다봄 -> 드럼의 앞면(라벨)과 윗면
+#   entrance  입구 개구부 위 가운데에서 나가는 쪽을 내려다봄              -> 드럼의 뒷면과 윗면(덮개 · 밴드)
+#
+# 거리의 기준점은 facility/config/facility_zones.yaml 의 conveyors.intake_mainline.scanner_xy 입니다 (선량을 계측하고
+# 경로를 정하는 판정 지점). 여기서는 이 점을 "게이트"라고 부르고, 기준점과 벨트 높이, 입구 방향(spawn_xy 쪽)은 그 파일에서 읽습니다.
+# 게이트 구조물(기둥 · 상판)은 아래 gate_structure 대로 기준점보다 하류에 세웁니다.
+# 입구 벽(안쪽 면 x = 0.8, 개구부 위 끝 z = 1.85, 테두리 z 1.96 까지)의 치수는 facility/facility_builder.py 에 고정돼 있고
+# entrance 의 mount 오프셋이 그 값에 맞춰져 있습니다. 형상을 바꾸면 여기도 함께 고칩니다.
+
+# 게이트 구조물: 시설 USD 의 스캐너 게이트(source_prims)는 이 라인의 USD 에서만 끄고, 같은 단면으로 옮겨 다시 만듭니다
+# (시설 쪽 파일은 바꾸지 않습니다). 시설의 원래 게이트: 기준점에 서 있고 기둥 높이 2.24 m, 상판 z 2.07 ~ 2.29 m.
+#   - 0.30 m 하류로: 카메라가 반입 터널을 다 빠져나온 드럼을 보게
+#   - 상판을 0.29 m 낮춤: 카메라가 라벨에 가까워지게 (드럼 위 끝 z 1.53 m 와 상판 아래 사이 0.25 m)
+gate_structure:
+  prim_path: "/World/Facility/Equipment/IntakeGate"
+  source_prims:                           # 끄는 시설 prim 과, 새 부품이 재질을 물려받는 곳
+    post_north: "/World/Facility/Conveyors/Scanner_PostN"
+    post_south: "/World/Facility/Conveyors/Scanner_PostS"
+    top: "/World/Facility/Conveyors/Scanner_Top"
+    trim: "/World/Facility/Conveyors/Scanner_HazardTrim"
+  shift_downstream_m: 0.30                # 기준점(scanner_xy)에서 하류로
+  post_lateral_m: 0.64                    # 벨트 축에서 기둥 중심까지
+  post_section_m: [0.34, 0.16]            # 기둥 단면 (벨트 방향, 가로)
+  post_height_m: 1.95
+  top_m: [0.42, 1.48, 0.22]               # 상판 (벨트 방향, 가로, 높이)
+  top_center_height_m: 1.89               # 상판 z 1.78 ~ 2.00
+  trim_m: [0.44, 1.50, 0.06]              # 상판 위 노란 띠
+  drum_clearance_m: 0.20                  # 드럼 위 끝과 상판 아래 사이에 이만큼은 남아야 합니다
+
+sensor:
+  model: "Intel RealSense D455"
+  # 본체를 무엇으로 그릴지
+  #   simple  상자 + 렌즈 자리 표시 + 컬러 카메라 prim 하나 (기본). 에셋 파일이 없어도 됩니다.
+  #   asset   NVIDIA 공식 D455 에셋 (asset_usd). 카메라 prim 여러 개와 IMU 가 함께 들어옵니다.
+  body: "simple"
+  # NVIDIA 공식 에셋 캐시 (Git 제외). scene/ 기준 경로. body: asset 일 때만 씁니다. 없으면 scene/flange_closure/cache_assets.py 로 받습니다.
+  asset_usd: "assets/sensors/nvidia_realsense/Isaac/Sensors/Intel/RealSense/rsd455.usd"
+  # 컬러 카메라 prim (센서 prim 아래 경로. 에셋의 이름을 simple 에서도 그대로 씁니다)과,
+  # 센서 원점(앞 유리 중앙) 기준 그 위치 (센서 좌표: x 앞, y 왼쪽, z 위)
+  color_camera_prim: "RSD455/Camera_OmniVision_OV9782_Color"
+  color_camera_offset_m: [0.0, -0.0115, 0.0]
+  # 에셋 컬러 카메라 값 그대로 (화각 약 90.5 x 64.9 도). 해상도는 정사각 픽셀이 되는 16:10.
+  # 카메라마다 cameras.<이름>.resolution 으로 따로 줄 수 있습니다 (같은 16:10 이어야 화각이 그대로입니다).
+  focal_length_mm: 1.93
+  horizontal_aperture_mm: 3.896
+  vertical_aperture_mm: 2.453
+  resolution: [1280, 800]
+  # 본체가 차지하는 상자 (센서 좌표). 에셋의 Case_front ~ Case_back mesh 범위: 폭 124 x 높이 29 x 깊이 26 mm
+  body_box_m:
+    min: [-0.026, -0.062, -0.0145]
+    max: [0.0, 0.062, 0.0145]
+
+# 받침 (두 카메라 공통): 면에 붙는 판 -> 봉 -> 볼 조인트 -> 봉 -> 카메라 뒷면 받이. 카메라 본체는 받이에만 닿습니다.
+  # 저장하는 영상에 넣는 센서 잡음 (sensor_noise.py). 렌더링한 영상은 잡음이 없어 실제 센서보다 판정이 쉬워집니다.
+  # 값은 D455 제원과 일반적인 수치로 잡은 것이라, 실물 카메라로 찍어 맞추면 더 좋습니다. 바꾸면 모델 기준을 다시 만듭니다.
+  noise:
+    enabled: true
+    seed: 0
+    color:
+      shot_noise_at_white: 0.02      # 선형 밝기 1.0 에서의 광자 잡음 표준편차 (중간 회색에서 약 2.6 / 255)
+      read_noise: 0.0008             # 밝기와 무관한 읽기 잡음 (선형 밝기)
+      correlation_px: 0.6            # 이웃 픽셀끼리 닮은 정도
+    depth:
+      baseline_m: 0.095              # 두 적외선 영상기 사이 거리
+      focal_px: 640.0                # 깊이 영상기 초점 거리 (1280 폭 기준)
+      subpixel_sigma_px: 0.08        # 시차 잡음. 거리 z 에서 z^2 * 이 값 / (focal_px * baseline_m): 0.8 m 에서 0.8 mm, 1.3 m 에서 2.2 mm
+      correlation_px: 1.5
+      depth_unit_m: 0.001            # 출력 눈금 1 mm
+      min_distance_m: 0.52
+      max_distance_m: 10.0
+      occlusion_shadow: true         # 가까운 물체 왼쪽에 값이 없는 띠
+      edge_dropout_probability: 0.5  # 깊이가 끊기는 경계가 빠질 확률
+      edge_step_ratio: 0.05
+
+mount_hardware:
+  plate_m: [0.008, 0.08, 0.08]        # 판 (두께, 폭, 높이)
+  arm_radius_m: 0.008
+  ball_radius_m: 0.014
+  cradle_m: [0.005, 0.090, 0.024]     # 받이 (두께, 폭, 높이): 본체 뒷면의 M4 구멍 자리를 덮는 크기
+  stem_length_m: 0.024                # 받이에서 볼 조인트 중심까지
+  color_rgb: [0.12, 0.12, 0.13]
+
+# 공통 표기
+#   upstream_from_gate_m      게이트 중심에서 입구 쪽으로 잰 거리 (음수 = 게이트를 지난 쪽)
+#   lateral_from_belt_axis_m  벨트 축에서 옆으로 (+ = 입구를 볼 때 오른쪽 = 북쪽)
+#   capture_upstream_from_gate_m  이 카메라로 찍을 때 드럼 중심이 놓이는 위치들. 첫 번째가 look_at(검사 지점)과 같아야 합니다.
+cameras:
+  # 시설의 Cam1 (facility_zones.yaml 의 vision_cameras.cam_1_intake_scanner): 벨트 북쪽 옆에서 드럼 옆면(라벨)을 보는 RGB 카메라.
+  # 광학계(초점 24 mm, 가로 조리개 20.955 mm, 1920 x 1080)와 드럼을 보는 상대 자세(드럼 중심에서 하류 0.30 m · 옆 1.20 m · 높이 1.26 m)를
+  # 시설 설정에서 그대로 읽습니다. 팀의 YOLO 가중치가 이 시점으로 학습됐습니다.
+  # 시설의 Cam1 은 판정 지점을 0.50 m 지난 드럼(x = 2.55)을 보지만, 이 라인은 판정 전에 찍어야 분기를 정할 수 있어서
+  # 자세를 통째로 상류로 옮겨 답니다 (look_at_upstream_from_gate_m 의 드럼을 봄). 시설의 Cam1 prim 은 건드리지 않습니다.
+  # 깊이는 렌더러에서 같은 시점으로 읽은 값입니다 (실제 Cam1 은 컬러 카메라).
+  cam1:
+    prim_path: "/World/Facility/Equipment/IntakeCam1"
+    facility_camera: "cam_1_intake_scanner"
+    housing_m: [0.14, 0.16, 0.14]         # 카메라 뒤의 함체 (앞뒤, 폭, 높이)
+    look_at_upstream_from_gate_m: 0.75
+    capture_upstream_from_gate_m: [0.75]
+  entrance:
+    prim_path: "/World/Facility/Equipment/EntranceD455"
+    mount:
+      # 입구 벽 안쪽 면에서 0.10 m 나온 곳, 개구부 위 가운데 (벨트 축 위). gate 카메라와 마주 보며 드럼의 뒷면 · 윗면을 내려다봅니다.
+      upstream_from_gate_m: 1.15
+      surface_upstream_from_gate_m: 1.25    # 받침을 고정하는 면: 입구 벽의 안쪽 면 (x = 0.8)
+      lateral_from_belt_axis_m: 0.0
+      height_m: 2.10
+    look_at:
+      upstream_from_gate_m: 0.25
+      height_above_belt_m: 0.44
+    # 드럼이 판정 지점 0.45 m 앞에 있을 때 한 번 찍습니다. 전에는 0.25 m 에서도 찍었지만(뒷면이 더 보임), 수집분 120 개에서
+    # 두 장면이 잡는 드럼이 같아 하나로 줄였습니다 (2026-12-14). 카메라가 보는 곳(look_at 0.25 m)은 그대로 둡니다:
+    # 방향을 바꾸면 영상이 달라져 모델 기준을 다시 만들어야 합니다.
+    capture_upstream_from_gate_m: [0.45]
+
+# 검사 조명: 첫 검출부(Cam1 · 입구 D455)를 밝히는 등기구. 이 라인의 USD 에서만 더하고 시설 USD 는 바꾸지 않습니다.
+# 시설 천장 등기구 (facility_builder.py 의 Lighting: 천장 아래 6.23 m, 2.2 x 0.5 m, 세기 180000, 색 0.93 0.96 1.0)는 예전 맵 자리
+# 그대로라 1.2 배 맵에서는 검사 지점에서 가장 가까운 것 (HallWest 6.0, 13.3)도 9.7 m 떨어져 (예전 7.6 m) 드럼 옆면이 어둡습니다.
+# 색은 시설 등기구와 같게 하고, 정반사가 카메라에 들어오지 않게 둡니다.
+#   overhead  검사 지점 두 곳 위에 매단 선형 등기구 (시설 등기구와 같은 함체 · 확산판 모양): 드럼 윗면 · 옆면 위쪽. 입구 D455 는
+#             덮개를 비스듬히 내려다보는데, 등기구가 카메라보다 하류 2.0 m 안쪽에 있으면 덮개에서 반사된 빛이 렌즈에 오지 않음
+#   cam1_key  Cam1 쪽 위에서 드럼 옆면(라벨)을 비스듬히 비추는 판 조명. 둥근 옆면에서 반사된 빛이 카메라 높이(1.26 m)에 오려면
+#             조명이 그 높이 가까이 있어야 하므로, 판 아래 끝을 2.0 m 위로 두면 라벨 · 바코드에 번들거림이 생기지 않음
+# 위치 표기는 카메라와 같습니다 (upstream_from_gate_m, lateral_from_belt_axis_m, height_m 은 바닥에서). look_at 이 없으면 바로 아래를 비춥니다.
+# 세기는 UsdLux 의 intensity (시설 등기구와 같은 단위). 바꾸면 모델 기준을 다시 만듭니다 (intake_line.sh --rebuild --calibrate-only).
+lighting:
+  enabled: true
+  prim_path: "/World/Facility/Equipment/IntakeInspectionLights"
+  color_rgb: [0.93, 0.96, 1.0]
+  lights:
+    overhead:
+      upstream_from_gate_m: 0.50
+      lateral_from_belt_axis_m: 0.10
+      height_m: 2.70
+      size_m: [1.40, 0.36]                # 벨트 방향, 가로
+      intensity: 9000.0
+      fixture: true                       # 함체 · 확산판을 그림
+    cam1_key:
+      upstream_from_gate_m: 0.60
+      lateral_from_belt_axis_m: 1.00
+      height_m: 2.25
+      size_m: [1.20, 0.40]
+      look_at: {upstream_from_gate_m: 0.75, lateral_from_belt_axis_m: 0.0, height_above_belt_m: 0.44}
+      intensity: 40000.0
+      fixture: false
+
+# 화각 검사에 쓰는 드럼 외형 (scene/assets/drum_overpack_band/make_drum_assets.py 의 값)
+drum:
+  radius_m: 0.2925                    # 바닥 이음부 외경 585 mm (가장 넓은 곳)
+  body_radius_m: 0.2835               # 몸체 외경 567 mm (깊이 값 확인용)
+  height_m: 0.884

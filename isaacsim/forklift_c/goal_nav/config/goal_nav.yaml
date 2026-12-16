@@ -1,0 +1,242 @@
+# Forklift C 목적지 명령 주행 (goal_nav.sh): 목적지는 이름으로만 정해 두고, 명령이 들어오면 지금 자세에서 그 목적지까지
+# Hybrid A* (scene/forklift_nav 의 격자 · 계획기) 로 경로를 만들어 조향 제어기 + 속도 PID 로 따라갑니다.
+#
+# project 의 지게차 코드 (forklift_b/forklift_rig.py · forklift_safety.py, conveyor_diverter/forklift_cell*.py,
+# ForkliftTransport 액션) 는 쓰지 않습니다. 장면은 intake_line.sh 의 맵 (project 순찰 개편 맵, 로봇팔 3 대를 뺌) 이고, Forklift B 는 끄고
+# NVIDIA 공식 Forklift C 를 따로 둡니다.
+#
+# 자세는 기준점 P (앞바퀴 축 가운데) 와 지게차 방향 (포크가 향하는 쪽, +X = 0 도) 입니다. forklift_nav 와 같은 규약.
+# 자리 (팔레트 · 저장 칸 · 문) 는 scene/facility/config/facility_zones.yaml 을 읽습니다 (destinations 의 at · fork).
+
+scene:
+  line_usd: "facility/facility_intake_line.usd"   # scene/ 기준. intake_line.sh 가 만드는 재생용 USD (없으면 intake_line.sh --rebuild)
+  remove_prims:                                      # 뺄 것: 로봇팔 3 대와 그리퍼 · 장착 조인트, Forklift B 와 그 자리표시
+    - "/World/Robots/ARM1_Fanuc700E"
+    - "/World/Robots/ARM1_RadialGripper"
+    - "/World/Robots/ARM1_Fanuc700E_gripper_mount"
+    - "/World/Robots/ARM2_Fanuc700E"
+    - "/World/Robots/ARM2_RadialGripper"
+    - "/World/Robots/ARM2_Fanuc700E_gripper_mount"
+    - "/World/Robots/ARM3_P3020"
+    - "/World/Robots/ForkliftB"
+    - "/World/Facility/TeammateRobots/ForkliftMockup"
+    - "/World/Facility/TeammateRobots/ForkliftB"
+  scripted_prims:                                    # 라인을 돌리는 behavior script 를 끔
+    - "/World/Facility/Conveyors/IntakeLine"
+  pallet_prims:                                      # --pallets 에 없는 것은 끔
+    a: "/World/Robots/IntakePallets/LoadA"
+    b: "/World/Robots/IntakePallets/LoadB"
+  # 열어 둘 문 (facility_zones.yaml 의 gates). 문을 여는 제어기가 없어서 장면에서 문짝 prim 을 끄고 격자에도 넣지 않습니다.
+  # 여기 없는 자동문은 닫힌 것으로 격자에 넣습니다 (closed_doors).
+  open_doors: ["clean_auto_door", "quarantine_auto_door"]
+  physics_hz: 60
+  stage_obstacles: true                              # 장면 충돌체 (바닥 위 0.06 ~ 2.6 m) 를 격자에 한 번 더 더함
+  stage_z_range_m: [0.06, 2.6]
+  stage_skip_prefix: ["/World/Robots/ForkliftC", "/World/defaultGroundPlane"]
+
+forklift_c:
+  prim_path: "/World/Robots/ForkliftC"
+  # USD: --forklift-usd > 캐시 (cache_forklift_c.py 로 받은 것, forklift_c/ 기준) > NVIDIA 에셋 서버 (스트리밍, 처음엔 느림)
+  usd_cache: "usd/nvidia_forklift_c/Isaac/Robots/IsaacSim/ForkliftC/forklift_c.usd"
+  usd_url: "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Robots/IsaacSim/ForkliftC/forklift_c.usd"
+  geometry:                                          # forklift_c.usd 에서 읽은 몸체 좌표 (m, 포크 쪽 +X). forklift_c_model.py 참고
+    front_axle_x_m: 0.2688
+    front_track_half_m: 0.5974
+    front_wheel_radius_m: 0.323
+    kingpin_x_m: -1.3859
+    kingpin_half_m: 0.4061
+    rear_wheel_x_m: -1.3833
+    rear_wheel_half_m: 0.6223
+    rear_wheel_radius_m: 0.2565
+    steer_joint_limit_deg: 45.0
+    steer_joint_sign: 1.0                            # rotator 관절 + = 위에서 보아 반시계 (USD 에서 읽음, Isaac 미확인)
+    drive_joint_sign: 1.0                            # 바퀴 관절 + = 포크 쪽으로 굴러감 (USD 에서 읽음, Isaac 미확인)
+    body_front_x_m: 1.867
+    body_rear_x_m: -1.867
+    body_half_width_m: 0.682
+    fork_center_x_m: 1.32
+  # 구동 바퀴: front = 앞바퀴 둘 (고정 축, 실제 카운터밸런스 지게차와 같음, 뒷바퀴는 자유 회전), all = 네 바퀴 모두
+  # (뒷바퀴는 잰 조향각으로 속도를 나눔). 원본 USD 는 뒷바퀴에만 감쇠 10000 이 있어 그대로 두면 브레이크가 됩니다.
+  drive_wheels: front
+  drive_kd: 2.0e5                                    # 바퀴 속도 구동 감쇠 (kp 0). 원본의 acceleration 형 구동은 force 형으로 바꿈
+  steer_kp: 1.0e7                                    # rotator 위치 구동 (원본 값)
+  steer_kd: 1.0e3
+  lift_kp: 1.0e6                                     # 리프트는 0 에 둠
+  lift_kd: 1.0e4
+  # 원본 USD 에는 질량이 없어 충돌 형상 부피 x 기본 밀도로 정해짐. 3 t 급 카운터밸런스 지게차 어림값으로 덮어씀 (세션 레이어)
+  mass_kg:
+    body: 3800.0
+    lift: 450.0
+
+map:
+  yaml: "ros2_ws/src/nuclear_fleet_nav/maps/facility.yaml"   # 저장소 기준. Nova Carter Nav2 가 쓰는 지도 (0.05 m, 43.2 x 24 m)
+
+extra_obstacles:                                     # AMR 지도에는 비어 있지만 반입 라인 장면에는 있는 것
+  closed_doors: []                                   # scene.open_doors 에 없는 자동문을 run 이 채움
+  pallet_stacks: ["arm1_pallet_stack", "empty_pallet_stack"]
+
+vehicle:                                             # 조향 제어기 · 궤적용 (기하는 forklift_c.geometry 에서 채움)
+  steer_limit_rad: 0.66                              # 자전거 조향 한계. 애커먼으로 안쪽 바퀴가 45 도에 닿는 값 0.677 보다 조금 작게
+  steer_rate_rad_s: 1.0
+  spawn_z_m: 0.02
+
+footprint:                                           # 차체 외곽 (P 기준). front · rear · half_width 는 geometry 에서 채움 (1.598 / 2.136 / 0.682)
+  margin_m: 0.15
+  n_discs: 6                                         # 차가 길어 원을 6 개로 덮음 (원 반지름 0.90 m)
+
+planner:                                             # Hybrid A* (scene/forklift_nav/hybrid_astar.py)
+  xy_res_m: 0.25
+  heading_bins: 72
+  step_m: 0.7
+  kappa_ratio: 0.75                                  # 계획 곡률 상한 = 이 비율 x 최대 조향 곡률 (0.75 x 0.47 = 0.35 1/m, 반지름 2.84 m)
+  n_curvatures: 5
+  allow_reverse: true
+  reverse_cost: 2.0
+  switch_cost_m: 6.0
+  steer_cost: 0.4
+  steer_change_cost: 0.6
+  heuristic_weight: 1.3
+  sub_samples: 4
+  connect_dist_m: 12.0
+  connect_every: 5
+  goal_tol_m: 0.30
+  goal_tol_deg: 6.0
+  max_expansions: 250000
+  max_time_s: 30.0
+
+dock:                                                # pickup · drop 목적지의 곧은 진입
+  standoff_m: 0.30                                   # pickup: 포크 끝 ~ 팔레트 앞면
+  run_in_m: 2.5                                      # A* 목표 (approach) ~ 마지막 자세 곧은 진입
+  run_in_speed_mps: 0.30
+
+goal:
+  arrived_tol_m: 0.10                                # 명령을 받았을 때 이미 이만큼 안이면 움직이지 않고 도착으로
+  arrived_tol_deg: 3.0
+  escape_max_m: 2.5                                  # 출발 자세가 계획 여유 안쪽이면 (팔레트 앞 standoff 자리 등) 이 거리까지 곧게 (뒤 먼저) 빼서 계획
+  final_min_clearance_m: 0.05                        # 목적지 자세에서 차체 사각형 둘레 ~ 장애물 최소 거리
+  event_path_step_m: 0.25                            # planned 이벤트에 붙이는 경로 점 간격 (ROS 2 노드가 nav_msgs/Path 로 냄)
+
+# 목적지. kind:
+#   pickup  팔레트 · 스택 가운데 at 을 향해 포크를 fork 방향으로, 포크 끝이 팔레트 앞면에서 dock.standoff_m 떨어진 자리에 섬
+#   drop    포크 가운데가 at 위에 오게 섬 (팔레트를 내려놓을 자리)
+#   park    기준점 P 가 at, 방향 fork
+# at: facility_zones.yaml 의 점 경로 (목록은 숫자) 또는 [x, y]. fork: "+x" · "-x" · "+y" · "-y", 도 (숫자), 또는 점 경로.
+# 명령에서는 이름 대신 자세 (x, y, 도) 를 줄 수도 있습니다 (park 와 같음).
+destinations:
+  home:        {kind: park,   at: robots.forklift_b.home_xy,              fork: robots.forklift_b.fork_heading_deg, label: "대기 자리"}
+  load_a:      {kind: pickup, at: pallet_zones.load_a.center_xy,          fork: pallet_zones.load_a.refill_approach_dir, label: "적재 자리 A 팔레트"}
+  load_b:      {kind: pickup, at: pallet_zones.load_b.center_xy,          fork: pallet_zones.load_b.refill_approach_dir, label: "적재 자리 B 팔레트"}
+  arm1_stack:  {kind: pickup, at: pallet_zones.arm1_pallet_stack.center_xy, fork: pallet_zones.arm1_pallet_stack.refill_approach_dir, label: "ARM #1 보충 스택"}
+  empty_stack: {kind: pickup, at: pallet_zones.empty_pallet_stack.center_xy, fork: "+y", label: "빈 팔레트 스택"}
+  # 저장 칸: facility_zones 의 바닥 구획선 칸 (floor_slot_markers_xy) 중 지금 맵에서 비어 있는 칸만. 모형 팔레트가 있는 칸 (slots_xy) 은 뺌
+  # 격리 앞줄 (y 6.20) 은 진입 구간 시작 자리에서 차체 뒤가 남쪽 벽에 닿지 않게 run_in_m 을 줄임 (청정 칸은 4 m 확장 맵에서 여유가 있어 기본 2.5 m)
+  storage_a1:  {kind: drop,   at: storage_zones.A.floor_slot_markers_xy.2,  fork: "+y", label: "저장 A 앞줄 서쪽"}
+  storage_a2:  {kind: drop,   at: storage_zones.A.floor_slot_markers_xy.3,  fork: "+y", label: "저장 A 앞줄 동쪽"}
+  storage_b1:  {kind: drop,   at: storage_zones.B.floor_slot_markers_xy.2,  fork: "+y", label: "저장 B 앞줄 서쪽"}
+  storage_b2:  {kind: drop,   at: storage_zones.B.floor_slot_markers_xy.3,  fork: "+y", label: "저장 B 앞줄 동쪽"}
+  storage_b3:  {kind: drop,   at: storage_zones.B.floor_slot_markers_xy.0,  fork: "+y", label: "저장 B 뒷줄 서쪽"}
+  storage_q1:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.2, fork: "+y", run_in_m: 1.5, label: "격리 Q1 앞줄 서쪽"}
+  storage_q2:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.3, fork: "+y", run_in_m: 1.5, label: "격리 Q1 앞줄 동쪽"}
+  storage_q3:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.0, fork: "+y", label: "격리 Q1 뒷줄 서쪽"}
+  storage_q4:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.1, fork: "+y", label: "격리 Q1 뒷줄 동쪽"}
+  storage_q5:  {kind: drop,   at: storage_zones.Q2.floor_slot_markers_xy.2, fork: "+y", run_in_m: 1.5, label: "격리 Q2 앞줄 서쪽"}
+  storage_q6:  {kind: drop,   at: storage_zones.Q2.floor_slot_markers_xy.3, fork: "+y", run_in_m: 1.5, label: "격리 Q2 앞줄 동쪽"}
+
+start_pose: [19.20, 10.20, 90.0]                     # 시작 자세 (P x, y, 도). --start 가 우선
+
+command:                                             # 명령 받는 곳 (send_goal.py, 또는 nc 로 한 줄씩)
+  host: "127.0.0.1"                                  # 이 컴퓨터에서만 받음
+  port: 47820
+
+ros:                                                 # --ros (goal_nav.sh --ros): ROS 2 토픽으로도 명령을 받음 (ros_link.py, std_msgs/String JSON)
+  namespace: "/forklift_c/sim"                       # command (받음) · reply · events · state · destinations (냄)
+  state_hz: 10.0                                     # state 토픽 주기 (시뮬레이션 시간)
+  node_name: "forklift_c_sim_link"
+
+speed:
+  forward_max_mps: 0.8
+  reverse_max_mps: 0.3
+  min_mps: 0.08
+  lateral_accel_mps2: 0.30
+  accel_mps2: 0.30
+  decel_mps2: 0.40
+  steer_rate_frac: 0.6
+  steer_rate_window_m: 0.5
+
+path_gen:
+  ds_m: 0.05
+  tangent_scale: 1.0
+  continuity: g1                                     # g2 (--smooth) 면 5 차 Hermite 로 곡률이 이어지게
+  g2_min_clearance_m: 0.10
+
+controllers:                                         # 조향 제어기 (forklift_b/path_tracking/trackers.py). 이득은 forklift_nav 와 같은 물리 단위
+  stanley:
+    k_cte: 1.2
+    k_heading: 1.0
+    k_soft_mps: 0.4
+    k_i_cte: 0.05
+    i_cte_limit_rad: 0.10
+  lqi:
+    max_int_m2: 0.15
+    max_cte_m: 0.10
+    max_heading_rad: 0.15
+    max_curv_err: 1.0
+    max_curv_cmd: 0.20
+    steer_tau_s: 0.08
+    speed_floor_mps: 0.15
+    speed_step_mps: 0.05
+    ff_preview_s: 0.10
+    i_limit_curv: 0.15
+  mpc:
+    horizon_steps: 25
+    step_s: 0.08
+    max_cte_m: 0.03
+    max_heading_rad: 0.15
+    max_curv_dev: 0.20
+    max_curv_rate_per_m: 1.0
+    steer_tau_s: 0.08
+    speed_floor_mps: 0.15
+    kf_meas_cte_m: 0.01
+    kf_meas_heading_rad: 0.005
+    kf_meas_curv: 0.01
+    kf_proc_curv: 0.05
+    kf_proc_dist: 0.02
+    disturbance_limit: 0.3
+    use_disturbance: 1.0
+
+speed_pid:                                           # 기준점 P 속도 명령 = v_ref + PID (바퀴마다 나누는 것은 forklift_c_model.wheel_rates)
+  kp: 0.6
+  ki: 0.4
+  kd: 0.02
+  i_limit: 0.3
+  out_limit: 0.5
+  d_filter_s: 0.05
+
+tracking:
+  controller: mpc                                    # 기본 조향 제어기 (어제 벤치마크에서 가장 정확). --controller 가 우선
+  goal_tol_m: 0.05
+  stop_speed_mps: 0.03
+  align_tol_rad: 0.05
+  align_timeout_s: 3.0
+
+kinematic_model:                                     # run_cpu.py 의 구동기 지연
+  steer_time_constant_s: 0.08
+  speed_time_constant_s: 0.25
+  wheel_slip: 0.10
+
+evaluation:
+  settle_m: 3.0
+  cte_ok_m: 0.10
+  heading_ok_deg: 3.0
+  timeout_factor: 3.0
+  timeout_extra_s: 30.0
+
+viewer:                                              # OpenCV 지도 창 (scene/forklift_nav/map_viewer.py). 끄려면 --no-viewer
+  enabled: true
+  scale: 1.5
+  rate_hz: 20
+  cpu_speed: 3.0                                     # run_cpu.py 에서 창이 있을 때 실제 시간의 몇 배로
+
+draw:
+  grid_step_m: 1.0
+  footprint_every_m: 1.5

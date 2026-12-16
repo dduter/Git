@@ -1,0 +1,15 @@
+# Goal: KUKA #1 Eye-in-Hand multi-angle scan & sort to Clean pallet dock or Repack rail
+string drum_id
+bool scan_only
+string target_lane         # "CLEAN" or "QUARANTINE" (used after evaluation)
+geometry_msgs/Pose drum_pose_world
+---
+# Result
+bool success
+string error_code          # "OK", "SCAN_FAIL", "GRASP_FAIL", "HANDOFF_INTERLOCK", "SAFETY_STOP"
+string final_lane
+float32 elapsed_sec
+---
+# Feedback
+string current_phase       # "SCAN_TOP", "SCAN_SIDE_1", "SCAN_SIDE_2", "SCAN_SIDE_3", "GRASP", "PLACE"
+float32 progress_ratio

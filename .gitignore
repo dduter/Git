@@ -1,0 +1,46 @@
+# ROS 2 빌드 및 런타임 로그
+build/
+install/
+log/
+logs/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# 실행 산출물 (디렉토리는 유지)
+isaacsim/**/artifacts/*
+!isaacsim/**/artifacts/.gitkeep
+
+# 다운로드 가능한 대용량 NVIDIA 공식 에셋 캐시 및 런타임 익스포트 USD
+isaacsim/scene/assets/*/nvidia_*/
+isaacsim/scene/assets/nvidia_*/
+isaacsim/forklift_c/usd/nvidia_*/
+isaacsim/scene/assets/drum_overpack_band/generated_labels/
+isaacsim/scene/assets/drum_overpack_band/rep_output/
+isaacsim/scene/assets/drum_overpack_band/yolo_dataset/
+isaacsim/scene/assets/drum_overpack_band/runs_drum/
+isaacsim/scene/assets/drum_overpack_band/ground_truth.csv
+runs_drum/
+isaacsim/scene/facility/*.usd
+
+# 이상 탐지 모델 가중치(약 2.9 GB, models.load 로 다시 받음)와 모델용 venv
+isaacsim/scene/intake_inspection/models/weights/
+.venv-models/
+
+# intake_line.sh 가 쓰지 않는 단독 확인용 스크립트 (로컬 전용)
+isaacsim/scene/conveyor_diverter/run_diverter.py
+isaacsim/scene/intake_inspection/view_gate_camera.py
+isaacsim/scene/intake_inspection/render_label_views.py
+isaacsim/scene/intake_inspection/eval_label_views.py
+
+# Omniverse collect 결과
+Collected_*/
+.collect.mapping.json
+
+# 로컬 환경
+.DS_Store
+.claude/
