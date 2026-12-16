@@ -58,6 +58,13 @@ async def run(args):
         from conveyor_diverter import physx_output
 
         physx_output.apply(lambda text: print(text, flush=True))
+        # INTAKE_PATROL_LIDAR=physx (기본): 순찰 Carter 의 앞 2D 라이다를 PhysX 로 (세션 레이어, nova_carter/intake_patrol.py)
+        isaacsim_dir = str(Path(__file__).resolve().parents[2])
+        if isaacsim_dir not in sys.path:
+            sys.path.append(isaacsim_dir)
+        from nova_carter import intake_patrol
+
+        intake_patrol.prepare_lidar(omni.usd.get_context().get_stage(), lambda text: print(text, flush=True))
         if not (args.play or args.drums or args.sec or args.collect):
             return
         timeline = omni.timeline.get_timeline_interface()

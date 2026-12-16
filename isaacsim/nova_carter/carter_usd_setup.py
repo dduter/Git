@@ -210,6 +210,131 @@ def configure_carter_ros2_namespace(
     return patched
 
 
+# 앞 2D 라이다를 PhysX 광선 라이다로 (use_physx_front_lidar)
+PHYSX_LIDAR_REL = "chassis_link/physx_front_2d_lidar"
+PHYSX_LIDAR_GRAPH_REL = "ros_physx_lidar"
+RTX_FRONT_LIDAR_NODES = ("ros_lidars/front_2d_lidar_render_product", "ros_lidars/publish_front_2d_lidar_scan")
+FRONT_LIDAR_SPEC = dict(min_range=0.05, max_range=30.0, horizontal_resolution_deg=0.1125, rotation_hz=10.0)  # RTX 와 같은 값
+
+
+def _front_lidar_prim(stage, robot_prim_root: str, frame_id: str):
+    """RTX 앞 2D 라이다 prim: 렌더 제품 노드의 cameraPrim, 없으면 이름이 frame_id 인 prim."""
+    from pxr import Usd
+
+    node = stage.GetPrimAtPath(f"{robot_prim_root}/{RTX_FRONT_LIDAR_NODES[0]}")
+    rel = node.GetRelationship("inputs:cameraPrim") if node else None
+    targets = rel.GetTargets() if rel else []
+    if targets and stage.GetPrimAtPath(targets[0]):
+        return stage.GetPrimAtPath(targets[0])
+    root = stage.GetPrimAtPath(robot_prim_root)
+    for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()) if root else ():
+        if prim.GetName() == frame_id:
+            return prim
+    return None
+
+
+def use_physx_front_lidar(stage, robot_prim_root: str = "/World/Robots/NovaCarter", namespace: str = "/nova_carter", *,
+                          frame_id: str = "front_2d_lidar", layer=None) -> Optional[str]:
+    """앞 2D 라이다를 RTX 에서 PhysX 광선 라이다로 바꿉니다. 재생을 누르기 전에 부릅니다.
+
+    RTX 라이다는 렌더 스레드에서 렌더 제품을 하나 더 그리고 결과를 읽어 옵니다 (반입 라인은 렌더 스레드가 병목).
+    PhysX 라이다는 물리 스텝에서 충돌체에 광선을 쏩니다 (한 바퀴 3200 개, 10 Hz). 같은 자리 (RTX 라이다 prim 의 자세를
+    chassis_link 기준으로 옮김) · 같은 /<namespace>/scan · frame_id · 360 도 · 0.05 ~ 30 m · 10 Hz 로 냅니다.
+    다른 점: 충돌체만 봅니다 (볼라드 · 탱크 같은 장식은 안 보임), 맞지 않은 광선은 -1 대신 최대 거리.
+    layer 를 주면 (세션 레이어) 거기에만 씁니다. 만든 라이다 prim 경로를 돌려줍니다. 그래프를 만들지 못하면 만든 것을
+    지우고 RTX 를 그대로 둔 채 예외를 냅니다. RTX 렌더 제품 노드는 inputs:enabled=False (에셋의 원래 상태) 로 끕니다.
+    """
+    import contextlib
+
+    import omni.graph.core as og
+    import omni.kit.commands
+    import usdrt.Sdf
+    from pxr import Gf, Usd, UsdGeom
+
+    ns_clean = namespace.strip("/")
+    ns_prefix = f"/{ns_clean}" if ns_clean else ""
+    rtx = _front_lidar_prim(stage, robot_prim_root, frame_id)
+    chassis = stage.GetPrimAtPath(f"{robot_prim_root}/chassis_link")
+    if rtx is None or not chassis:
+        raise RuntimeError(f"{robot_prim_root} 에서 RTX 앞 라이다 ({frame_id}) 나 chassis_link 를 찾지 못했습니다")
+    cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+    local = Gf.Transform(cache.GetLocalToWorldTransform(rtx) * cache.GetLocalToWorldTransform(chassis).GetInverse())
+    path = f"{robot_prim_root}/{PHYSX_LIDAR_REL}"
+    graph_path = f"{robot_prim_root}/{PHYSX_LIDAR_GRAPH_REL}"
+    spec = FRONT_LIDAR_SPEC
+    edit = Usd.EditContext(stage, layer) if layer is not None else contextlib.nullcontext()
+    with edit:
+        try:
+            if not stage.GetPrimAtPath(path):
+                ok, _ = omni.kit.commands.execute(
+                    "RangeSensorCreateLidar", path=path, parent=None, min_range=spec["min_range"],
+                    max_range=spec["max_range"], draw_points=False, draw_lines=False, horizontal_fov=360.0,
+                    vertical_fov=30.0, horizontal_resolution=spec["horizontal_resolution_deg"], vertical_resolution=4.0,
+                    rotation_rate=spec["rotation_hz"], high_lod=False, yaw_offset=0.0, enable_semantics=False,
+                    translation=Gf.Vec3d(local.GetTranslation()), orientation=Gf.Quatd(local.GetRotation().GetQuat()))
+                if not ok or not stage.GetPrimAtPath(path):
+                    raise RuntimeError("RangeSensorCreateLidar 가 라이다 prim 을 만들지 못했습니다")
+            if not stage.GetPrimAtPath(graph_path):
+                keys = og.Controller.Keys
+                beams = ("azimuthRange", "depthRange", "horizontalFov", "horizontalResolution", "intensitiesData",
+                         "linearDepthData", "numCols", "numRows", "rotationRate")
+                og.Controller.edit(
+                    {"graph_path": graph_path, "evaluator_name": "execution"},
+                    {
+                        keys.CREATE_NODES: [
+                            ("Tick", "omni.graph.action.OnPlaybackTick"),
+                            ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+                            ("SimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+                            ("ReadBeams", "isaacsim.sensors.physx.IsaacReadLidarBeams"),
+                            ("Publish", "isaacsim.ros2.bridge.ROS2PublishLaserScan"),
+                        ],
+                        keys.SET_VALUES: [
+                            ("Context.inputs:useDomainIDEnvVar", True),
+                            ("ReadBeams.inputs:lidarPrim", [usdrt.Sdf.Path(path)]),
+                            ("Publish.inputs:topicName", "scan"),
+                            ("Publish.inputs:nodeNamespace", ns_prefix),
+                            ("Publish.inputs:frameId", frame_id),
+                        ],
+                        keys.CONNECT: [
+                            ("Tick.outputs:tick", "ReadBeams.inputs:execIn"),
+                            ("ReadBeams.outputs:execOut", "Publish.inputs:execIn"),     # 한 바퀴를 다 돌면
+                            ("Context.outputs:context", "Publish.inputs:context"),
+                            ("SimTime.outputs:simulationTime", "Publish.inputs:timeStamp"),
+                            *[(f"ReadBeams.outputs:{name}", f"Publish.inputs:{name}") for name in beams],
+                        ],
+                    },
+                )
+        except BaseException:
+            for leftover in (graph_path, path):
+                if stage.GetPrimAtPath(leftover):
+                    stage.RemovePrim(leftover)
+            raise
+        for rel in RTX_FRONT_LIDAR_NODES:
+            node = stage.GetPrimAtPath(f"{robot_prim_root}/{rel}")
+            attr = node.GetAttribute("inputs:enabled") if node else None
+            if attr and attr.IsValid():
+                attr.Set(False)
+    print(f"[carter_usd_setup] 앞 2D 라이다: RTX ({rtx.GetPath()}) 대신 PhysX 라이다 {path} -> {ns_prefix}/scan "
+          f"(frame {frame_id}, {spec['rotation_hz']:g} Hz)")
+    return path
+
+
+def lidar_scan_stats(path: str) -> Optional[dict]:
+    """PhysX 라이다의 마지막 스캔 요약 (재생 중): 광선 수, 최소 거리 근처 (몸체 안에서 쏨) · 최대 거리 (맞지 않음) 비율."""
+    import numpy as np
+    from isaacsim.sensors.physx import _range_sensor
+
+    li = _range_sensor.acquire_lidar_sensor_interface()
+    if not li.is_lidar_sensor(path):
+        return None
+    depth = np.asarray(li.get_linear_depth_data(path), dtype=float).ravel()
+    if depth.size == 0:
+        return dict(rays=0)
+    spec = FRONT_LIDAR_SPEC
+    return dict(rays=int(depth.size), near=float(np.mean(depth <= spec["min_range"] + 0.01)),
+                miss=float(np.mean(depth >= spec["max_range"] - 0.01)), median_m=float(np.median(depth)))
+
+
 def create_ros2_clock_graph(stage, graph_path: str = "/World/ROS2Clock") -> None:
     """시뮬레이션 시간을 `/clock` 으로 발행합니다 (센서 타임스탬프와 같은 시간).
 

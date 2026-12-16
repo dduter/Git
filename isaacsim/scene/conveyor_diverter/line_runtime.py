@@ -1034,7 +1034,7 @@ class IntakeLineRuntime:
         (_arm_drums: 바닥 아래에서 옮기는 것과 동적으로 바꾸는 것을 한 프레임에 하면 PhysX 가 옮기기 전에 놓을 수 있음)."""
         index = info.index
         path = f"{self.drums_root}/Drum_{index:04d}"
-        pooled = self._pool.pop(index, None) if prepared is None else None
+        pooled = self._unpool(index) if prepared is None else None
         sx, sy = self._spawn_xy(info)
         if pooled is not None:
             with Usd.EditContext(self.stage, self.stage.GetRootLayer()):
@@ -1091,7 +1091,7 @@ class IntakeLineRuntime:
     def _prebuild(self) -> None:
         """재생을 시작할 때 드럼 prebuild 개 (feed_buffer.yaml, 70) 를 한꺼번에 만들어 바닥 아래 (rigid_park.PARK_Z) 에 kinematic 으로
         세워 둡니다. 투입할 때는 옮기기만 하므로 재생 중에 prim 을 만들지 않습니다 (만들 때마다 수십 ~ 수백 ms 튀고, 만든 뒤
-        PhysX 가 장면을 다시 읽음). 다 쓰면 그 뒤 드럼은 전처럼 쓸 때 만듭니다."""
+        PhysX 가 장면을 다시 읽음). 다 쓰면 그 뒤 드럼은 전처럼 쓸 때 만듭니다. 꺼낼 때까지 숨겨 렌더 장면에서 뺍니다 (_unpool)."""
         from . import feed_buffer as fb
 
         try:
@@ -1106,13 +1106,22 @@ class IntakeLineRuntime:
         start = perf_counter()
         for k in range(n):
             info = self.mix.drum(k + 1)
-            self._pool[info.index] = self._make_drum(info, xy=self._pool_xy(k), kinematic=True, z=park.PARK_Z)
-        self.notify(f"[intake] 드럼 {n} 개 (#1 ~ #{n}) 를 미리 만들어 바닥 아래에 세워 둠 ({perf_counter() - start:.1f} s): "
-                    f"투입할 때는 옮기기만 합니다")
+            path = self._make_drum(info, xy=self._pool_xy(k), kinematic=True, z=park.PARK_Z)
+            park.set_visible(self.stage, path, False)
+            self._pool[info.index] = path
+        self.notify(f"[intake] 드럼 {n} 개 (#1 ~ #{n}) 를 미리 만들어 바닥 아래에 숨겨 세워 둠 ({perf_counter() - start:.1f} s): "
+                    f"투입할 때는 옮기고 보이게만 합니다")
+
+    def _unpool(self, index: int) -> Optional[str]:
+        """미리 만든 드럼을 꺼내 보이게 합니다 (없으면 None)."""
+        path = self._pool.pop(index, None)
+        if path is not None:
+            park.set_visible(self.stage, path, True)
+        return path
 
     def _take_drum(self, info, xy) -> str:
         """투입 버퍼에 줄 세울 드럼: 미리 만든 것이면 그 자리로 옮기고 (kinematic 그대로), 없으면 만듭니다."""
-        path = self._pool.pop(info.index, None)
+        path = self._unpool(info.index)
         if path is None:
             return self._make_drum(info, xy=xy, kinematic=True)
         with Usd.EditContext(self.stage, self.stage.GetRootLayer()):

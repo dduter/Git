@@ -94,7 +94,7 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_manager bringup.launch.py gate_cameras:=fa
 ### 네트워크
 
 - 두 PC 는 같은 `ROS_DOMAIN_ID` · RMW 를 쓰고 서로 멀티캐스트 (DDS 찾기) 가 되어야 합니다 (방화벽).
-- 영상 한 장이 3 ~ 4 MB (Cam1 1280 x 800 rgb8 + 32FC1) 라 UDP 로 조각나 갑니다. 놓치는 조각이 많으면 받는 PC 의 소켓 버퍼를
+- 영상 한 장이 약 2.8 MB (Cam1 800 x 500 rgb8 1.2 MB + 32FC1 1.6 MB, 2026-12-16 전 1280 x 800 은 2.56 배) 라 UDP 로 조각나 갑니다. 놓치는 조각이 많으면 받는 PC 의 소켓 버퍼를
   늘립니다 (예: `sudo sysctl -w net.core.rmem_max=33554432 net.core.rmem_default=33554432`).
 
 ## 검사 서버 (`docker/inspection_server/`)

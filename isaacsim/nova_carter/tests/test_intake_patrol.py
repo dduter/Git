@@ -47,3 +47,12 @@ def test_carter_home_is_clear_of_the_forklift_home():
     cx, cy = cfg["robots"]["patrol_carter"]["home_safe_xy"]
     fx, fy = cfg["robots"]["forklift_b"]["home_xy"]
     assert ((cx - fx) ** 2 + (cy - fy) ** 2) ** 0.5 > 5.0
+
+
+def test_lidar_mode_defaults_to_rtx(monkeypatch):
+    monkeypatch.delenv(ip.LIDAR_ENV, raising=False)
+    assert ip.lidar_mode() == "rtx"
+    assert ip.lidar_mode("RTX") == "rtx"
+    assert ip.lidar_mode("physx") == "physx"
+    with pytest.raises(ValueError):
+        ip.lidar_mode("lidar")

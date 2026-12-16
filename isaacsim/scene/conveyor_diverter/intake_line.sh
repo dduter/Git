@@ -14,7 +14,7 @@
 #   순찰              Nova Carter 가 청정 저장 구역 -> 순찰 에어록 -> 격리 저장 구역을 돎 (nova_carter/intake_patrol.py, --patrol)
 #   제염 루프         제염 드럼을 세척대로 보내 씻고 선량을 다시 재서 본선 · 우회 터널로 (config/decon.yaml, Isaac Sim 안의 제어에서만)
 #   ROS 2 발행        도메인 129 로 로봇 관절 상태 · 검사 카메라 · /clock (--no-ros 로 끔). 라인 제어는 Isaac Sim 안 (--control local)
-#   검사 카메라       Cam1 1280 x 800, 찍을 때만 렌더, 영상은 CPU 로 복사, 센서 잡음 끔. 창 없이 돌릴 때는 60 Hz 상한을 풂
+#   검사 카메라       Cam1 · 입구 800 x 500, 찍을 때만 렌더, 영상은 CPU 로 복사, 센서 잡음 끔. 창 없이 돌릴 때는 60 Hz 상한을 풂
 #
 # 검사 기준 (intake_inspection/config/inspection.yaml): 형상 채널 일반화 실험 (2026-12-15) 에서 채택한 기준.
 #   모을 때 드럼 자리를 흔들고 (투입 위치 ±5 mm, 방향 ±3 도, 찍는 위치 ±5 mm), 형상 채널은 Cam1 고역 잔차 · 입구 깊이 회색,
@@ -52,6 +52,8 @@
 #   --ui-log            라인의 알림([intake] ...)을 Isaac Sim 창 아래에도 띄웁니다 (기본은 터미널 · 기록 파일에만)
 #   INTAKE_PHYSX_FABRIC=off  PhysX 결과를 예전처럼 USD 에 되씁니다. 기본(on)은 Fabric 에만 써서 메인 스레드 시간을 줄입니다
 #                            (physx_output.py, README 의 "성능")
+#   INTAKE_PATROL_LIDAR=physx  순찰 Carter 앞 2D 라이다를 PhysX 광선으로 (기본 rtx). 이 Carter 는 라이다 자리가 충돌체 안이라
+#                       광선이 모두 0.05 m 에서 맞아 순찰이 안 됩니다 (2026-12-16 확인, nova_carter/intake_patrol.py)
 #   INTAKE_REPACK · INTAKE_SEAL · INTAKE_FORKLIFT · INTAKE_DECON=off   그 기능을 뺀 라인 (확인용. 바꿨으면 --rebuild)
 #   --patrol 값 (INTAKE_PATROL)  순찰 Nova Carter: on (Isaac Sim 안의 내장 순찰) | ros (Nav2 + 순찰 노드가 몰음: intake.launch.py 가
 #                       함께 띄움, 순찰만이면 ROS_DOMAIN_ID=129 ros2 launch nuclear_fleet_nav patrol.launch.py auto_start:=true)
@@ -104,7 +106,7 @@ CAL_LOG_DIR="$LOG_DIR/calibration"
 
 # 검사 카메라 (intake_inspection/gate_camera.py · sensor_noise.py · live_inspection.py). 모델 기준도 이 값으로 모은 것이라,
 # 바꿨으면 --rebuild --calibrate-only 로 기준을 다시 만듭니다.
-export INTAKE_CAMERA_RESOLUTION="${INTAKE_CAMERA_RESOLUTION:-cam1=1280x800}"   # Cam1 1280 x 800 (가로 화각은 설정 그대로)
+export INTAKE_CAMERA_RESOLUTION="${INTAKE_CAMERA_RESOLUTION:-cam1=800x500}"    # Cam1 800 x 500 (가로 화각은 설정 그대로, 입구는 gate_camera.yaml)
 export INTAKE_SENSOR_NOISE="${INTAKE_SENSOR_NOISE:-off}"        # 저장 · 판정하는 영상에 센서 잡음을 넣지 않음
 export INTAKE_CAMERA_GATING="${INTAKE_CAMERA_GATING:-on}"       # 드럼이 촬영 위치 0.10 m 앞에 오면 켜고 다 찍으면 끔
 export INTAKE_CAMERA_DEVICE="${INTAKE_CAMERA_DEVICE:-cpu}"      # 켜진 프레임마다 영상을 CPU 로 복사
@@ -252,6 +254,8 @@ fi
 unset PYTHONPATH AMENT_PREFIX_PATH COLCON_PREFIX_PATH
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 export INTAKE_PHYSX_FABRIC="${INTAKE_PHYSX_FABRIC:-on}"     # PhysX 결과를 Fabric 에만 (off: USD 에 되씀)
+export INTAKE_PATROL_LIDAR="${INTAKE_PATROL_LIDAR:-rtx}"    # 순찰 Carter 앞 2D 라이다: rtx | physx (physx 는 몸체 안이라 안 됨)
+case "$INTAKE_PATROL_LIDAR" in physx|rtx) ;; *) die "INTAKE_PATROL_LIDAR 는 physx 또는 rtx 입니다: $INTAKE_PATROL_LIDAR" ;; esac
 [[ -n "$PORT" ]] && export INTAKE_INSPECTION_PORT="$PORT"
 [[ -n "$MONITOR_PORT" ]] && export INTAKE_MONITOR_HTTP_PORT="$MONITOR_PORT"
 mkdir -p "$LOG_DIR"

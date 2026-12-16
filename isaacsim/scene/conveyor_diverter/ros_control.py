@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 import queue
 import threading
+import time
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import yaml
@@ -429,14 +430,17 @@ class SimControlLink:
     """재생 중의 ROS 2 제어 연결. 보내기는 부른 스레드(물리 스텝 · 프레임)에서, 받기는 따로 도는 executor 스레드에서 합니다.
 
     받은 명령은 마지막 것만 두고 (latest_line_cmd), 경로 판정 · 투입 요청은 큐에 쌓아 실행부가 프레임마다 꺼냅니다.
+    받기는 단일 스레드 executor 두 개입니다: 토픽 (intake_sim_link) 과 투입 서비스 (intake_sim_link_feed, 답을 프레임까지
+    기다림). 메시지 · 요청이 올 때만 깹니다. 예전의 MultiThreadedExecutor + spin_once(0.05) 순환은 실행 중인 콜백 그룹의
+    메시지를 계속 준비됨으로 보고 헛돌아, Isaac Sim 메인 스레드와 GIL 을 다투며 한 코어의 35 % 를 썼습니다.
     """
 
     def __init__(self, config: ControlConfig, *, belts: Sequence[str], diverters: Dict[str, float], routes: Sequence[str],
                  parts: Sequence[str] = ("line",), on_error: Optional[Callable[[str], None]] = None):
         import rclpy
-        from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
         from rclpy.context import Context
-        from rclpy.executors import MultiThreadedExecutor
+        from rclpy.executors import SingleThreadedExecutor
+        from rclpy.task import Future
         from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
         from rclpy.signals import SignalHandlerOptions
         from sensor_msgs.msg import Image
@@ -484,33 +488,43 @@ class SimControlLink:
                 self._pub[name] = self._node.create_publisher(String, config.topic(name), qos)
             for name in self._images:                           # 영상 (Cam2 깊이): 요청마다 한 장
                 self._pub[name] = self._node.create_publisher(Image, config.topic(name), reliable(5))
-            topics_group, service_group = MutuallyExclusiveCallbackGroup(), MutuallyExclusiveCallbackGroup()
-            self._node.create_subscription(String, config.topic("line_cmd"), self._on_line_cmd, reliable(10),
-                                           callback_group=topics_group)
-            self._node.create_subscription(String, config.topic("routes"), self._on_route, reliable(50),
-                                           callback_group=topics_group)
+            self._node.create_subscription(String, config.topic("line_cmd"), self._on_line_cmd, reliable(10))
+            self._node.create_subscription(String, config.topic("routes"), self._on_route, reliable(50))
             for name in self._in:
                 self._node.create_subscription(String, config.topic(name), lambda msg, name=name: self._on_inbox(name, msg),
-                                               reliable(50), callback_group=topics_group)
-            # 투입은 실행부가 프레임에서 하므로 답을 기다립니다. 명령 구독을 막지 않게 따로 도는 콜백 그룹에 둡니다.
-            self._node.create_service(Trigger, config.topic("feed"), self._on_feed, callback_group=service_group)
-            self._executor = MultiThreadedExecutor(num_threads=2, context=self._context)
-            self._executor.add_node(self._node)
+                                               reliable(50))
+            # 투입은 실행부가 프레임에서 하므로 답을 기다립니다. 명령 받기를 막지 않게 노드 · executor · 스레드를 따로 둡니다.
+            self._feed_node = rclpy.create_node(NODE_NAME + "_feed", context=self._context)
+            self._feed_node.create_service(Trigger, config.topic("feed"), self._on_feed)
+            self._executors = []
+            for node in (self._node, self._feed_node):
+                executor = SingleThreadedExecutor(context=self._context)
+                executor.add_node(node)
+                self._executors.append(executor)
         except BaseException:
             rclpy.shutdown(context=self._context)
             raise
-        self._thread = threading.Thread(target=self._spin, name="intake-ros2-control", daemon=True)
-        self._thread.start()
+        self._stop = Future()                                   # close 가 끝내면 받기 스레드가 깨어 돌아옵니다
+        self._threads = [threading.Thread(target=self._spin, args=(executor, what), name=name, daemon=True)
+                         for executor, what, name in ((self._executors[0], "받기", "intake-ros2-control"),
+                                                      (self._executors[1], "투입 서비스", "intake-ros2-feed"))]
+        for thread in self._threads:
+            thread.start()
 
     # ------------------------------------------------------------------ 받기 (executor 스레드)
-    def _spin(self) -> None:
+    def _spin(self, executor, what: str) -> None:
+        """메시지 · 요청이 올 때만 깨어 콜백을 부릅니다. close 가 self._stop 을 끝내면 돌아옵니다."""
+        from rclpy.executors import ExternalShutdownException, ShutdownException
+
         while not self._closed:
             try:
-                self._executor.spin_once(timeout_sec=0.05)
+                executor.spin_until_future_complete(self._stop)
+            except (ExternalShutdownException, ShutdownException):
+                return
             except Exception as exc:
                 if self._closed:
                     return
-                self._on_error(f"ROS 2 제어 받기: {exc!r}")
+                self._on_error(f"ROS 2 제어 {what}: {exc!r}")
 
     def _bad(self, what: str, exc: Exception) -> None:
         self._bad_messages += 1
@@ -547,8 +561,14 @@ class SimControlLink:
             return response
         item = FeedRequest()
         self._feed_queue.put(item)
-        if item.wait(self.config.feed_timeout):
+        deadline = time.monotonic() + self.config.feed_timeout
+        while not item.wait(0.1):                               # 기다리는 동안 닫히면 바로 답함
+            if self._closed or time.monotonic() >= deadline:
+                break
+        if item.wait(0.0):
             response.success, response.message = item.success, item.message
+        elif self._closed:
+            response.success, response.message = False, "재생이 끝났습니다"
         else:
             response.success, response.message = False, f"{self.config.feed_timeout:g} s 안에 답이 없음 (재생이 멈춰 있음)"
         return response
@@ -664,9 +684,13 @@ class SimControlLink:
         self._closed = True
         for item in self.take_feed_requests():                  # 기다리는 투입 요청에 답하고 닫습니다
             item.answer(False, "재생이 끝났습니다")
-        self._thread.join(timeout)
+        self._stop.set_result(True)                             # 받기 스레드를 깨움 (executor 가 wake)
+        for thread in self._threads:
+            thread.join(timeout)
         try:
-            self._executor.shutdown(timeout_sec=timeout)
+            for executor in self._executors:
+                executor.shutdown(timeout_sec=timeout)
+            self._feed_node.destroy_node()
             self._node.destroy_node()
         finally:
             self._rclpy.shutdown(context=self._context)

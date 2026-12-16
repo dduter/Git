@@ -43,10 +43,12 @@ sensor:
   color_camera_offset_m: [0.0, -0.0115, 0.0]
   # 에셋 컬러 카메라 값 그대로 (화각 약 90.5 x 64.9 도). 해상도는 정사각 픽셀이 되는 16:10.
   # 카메라마다 cameras.<이름>.resolution 으로 따로 줄 수 있습니다 (같은 16:10 이어야 화각이 그대로입니다).
+  # 800 x 500 (2026-12-16, 1280 x 800 에서 내림): 찍을 때 읽고 보내는 픽셀이 2.56 배 적습니다. 1280 영상을 줄여 본 시험에서 라벨
+  # 판독 (드럼 119/120) 과 파손 · 오염 판정 (75/75) 이 1280 과 같았습니다. 바꾸면 inspection.yaml 의 _px 값과 기준도 함께 바꿉니다.
   focal_length_mm: 1.93
   horizontal_aperture_mm: 3.896
   vertical_aperture_mm: 2.453
-  resolution: [1280, 800]
+  resolution: [800, 500]
   # 본체가 차지하는 상자 (센서 좌표). 에셋의 Case_front ~ Case_back mesh 범위: 폭 124 x 높이 29 x 깊이 26 mm
   body_box_m:
     min: [-0.026, -0.062, -0.0145]

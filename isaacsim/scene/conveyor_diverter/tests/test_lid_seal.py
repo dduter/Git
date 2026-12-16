@@ -347,3 +347,30 @@ def test_drive_pins_stand_inside_the_socket_flats():
         a = math.radians(30 + 60 * k)
         reach = pins[2 * k:2 * k + 2, :2] @ np.array([math.cos(a), math.sin(a)]) - p3020.DRIVE_PIN_RADIUS_M
         assert np.all(reach < socket_half) and np.all(reach > head_half)
+
+
+def test_torque_stop_cuts_after_too_many_spindle_turns(flange):
+    # 소켓이 머리에 덜 씌워지면 슬라이드가 그대로라 깊이를 못 보고 토크도 오르지 않음: 회전 수로 끔 (48 바퀴 돈 일)
+    spec = ls.load_seal()
+    hz = 120.0
+    stop, _ = _stop(spec, hz=hz)
+    free = spec.rpm * math.pi / 30.0
+    limit = spec.stop_turns * spec.seat_turns
+    assert spec.seat_turns == pytest.approx(spec.dims["bolt"]["travel"] / spec.pitch)
+    steps_to_limit = int(math.ceil(limit * 2.0 * math.pi / (free * 0.99) * hz))
+    for step in range(1, steps_to_limit):
+        assert not stop.update(step, free * 0.99, 0.020)                # 자리 위 15 mm 에 머문 슬라이드
+    assert stop.update(steps_to_limit, free * 0.99, 0.020) and stop.by == "turns"
+    assert stop.turned == pytest.approx(limit, abs=0.05)
+    stop.start(steps_to_limit + 1)                                      # 다시 조이면 처음부터 셈
+    assert stop.turned == 0.0 and stop.by is None
+
+
+def test_bolt_seated_accepts_bolts_driven_to_the_bottom(flange):
+    spec = ls.load_seal()
+    assert ls.bolt_seated(spec, 0.0)
+    assert ls.bolt_seated(spec, spec.seated_within)
+    assert not ls.bolt_seated(spec, spec.seated_within + 0.0005)          # 덜 들어감
+    assert ls.bolt_seated(spec, -0.0042)                                  # 나사 관절 바닥 (체결 높이 4 mm 아래): 다 들어감
+    assert not ls.bolt_seated(spec, -spec.seated_below - 0.0005)
+    assert not ls.bolt_seated(spec, None)

@@ -127,7 +127,7 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_intake intake.launch.py             # 셸 
 | | lid_turn | 구멍 방위 · 볼트 방위 (카메라 / 시뮬레이터 자세), 손목을 돌릴 각, 짝지은 볼트 · 남는 차이 | – |
 | | lid | 덮은 쪽(ARM #2 / 대역), 덮개 중심 · 높이 ≤ `lid_seat_tolerance_m`, 볼트 중심 · 높이 ≤ 3 mm (`config/seal.yaml`) | – |
 | | bolt_view | 찾은 볼트 머리 ≥ `min_found` 개(허프 원 검출), 맞춘 자리 차이, 돌아 있는 각 | ARM #3 손목 카메라 |
-| | bolts | 체결된 볼트 8/8, 조인 좌표의 출처, 볼트별 멈춘 이유(토크 감지 / 깊이 도달 / 시간 초과) · 토크 · 시간 · 머리 높이 오차 ≤ `seated_within_m` · 체결력 · 다시 조임 | – |
+| | bolts | 체결된 볼트 8/8, 조인 좌표의 출처, 볼트별 멈춘 이유(토크 감지 / 깊이 도달 / 회전 수 도달 / 시간 초과) · 토크 · 시간 · 머리 높이 오차 ≤ `seated_within_m` · 체결력 · 다시 조임 | – |
 
 - 오버팩 쪽 단계 · 사진(overpack, lid_view, lid_turn, bolt_view)은 오버팩 번호로 생기므로, 드럼을 넣어 번호가 이어지면 그 드럼에 붙습니다.
 - "추정 오차 (확인용)" 은 시뮬레이터 자세와 견준 값으로 제어에는 쓰지 않습니다.

@@ -10,7 +10,7 @@
 #            intake_line.sh --calibrate-only 를 모델용 venv 로 한 번. 기준 폴더는 weights/inspection)
 #   산출물   isaacsim/scene/artifacts -> 같은 절대 경로 (요청이 영상 · DB 를 파일 경로로 보내고, 서버가 그 옆에 판정 그림을 씀)
 # 환경 변수: DRUM_VISION_IMAGE (이미지), INTAKE_INSPECTION_PORT (포트, 기본 47613),
-#            INTAKE_CAMERA_RESOLUTION · INTAKE_SENSOR_NOISE (기본은 intake_line.sh 와 같은 cam1=1280x800 · off. 기준을 모을 때와 같아야 함)
+#            INTAKE_CAMERA_RESOLUTION · INTAKE_SENSOR_NOISE (기본은 intake_line.sh 와 같은 cam1=800x500 · off. 기준을 모을 때와 같아야 함)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"               # 저장소 루트 (docker/inspection_server 의 위)
@@ -27,7 +27,7 @@ exec docker run --rm -it \
     --network host \
     --user "$(id -u):$(id -g)" \
     -e "INTAKE_INSPECTION_PORT=$PORT" \
-    -e "INTAKE_CAMERA_RESOLUTION=${INTAKE_CAMERA_RESOLUTION:-cam1=1280x800}" \
+    -e "INTAKE_CAMERA_RESOLUTION=${INTAKE_CAMERA_RESOLUTION:-cam1=800x500}" \
     -e "INTAKE_SENSOR_NOISE=${INTAKE_SENSOR_NOISE:-off}" \
     -e HOME=/tmp \
     -v "$WEIGHTS:/app/isaacsim/scene/intake_inspection/models/weights:ro" \

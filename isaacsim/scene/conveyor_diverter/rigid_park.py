@@ -5,7 +5,8 @@ _on_prim_deletion) ARM #1 · #2 · #3 · Forklift C 가 다음 명령에서 뷰�
 PhysX 가 장면을 다시 읽어 한 프레임이 깁니다. 그래서 다 쓴 강체는 지우지 않고 바닥 아래로 치워 둡니다 (stow). 닫을 때 지웁니다.
 자리를 잡고 더 움직일 일이 없는 강체는 그 자세 그대로 kinematic 으로 굳혀 (freeze) 물리 계산 · 접촉에서 뺍니다.
 
-  stow(stage, path)                     path 아래 강체를 모두 kinematic · 충돌 끔으로 하고 바닥 아래 (PARK_Z) 로 옮김
+  stow(stage, path)                     path 아래 강체를 모두 kinematic · 충돌 끔으로 하고 바닥 아래 (PARK_Z) 로 옮기고 숨김
+  set_visible(stage, path, visible)     prim 을 보이거나 숨김 (렌더에서만 뺌, 물리는 그대로). 미리 만든 드럼도 투입 전까지 숨김
   freeze(stage, path, pose)             강체 하나를 PhysX 자세 그대로 kinematic 으로 (pose = ((x, y, z), (qx, qy, qz, qw)))
   thaw(stage, path)                     다시 동적으로 (자세는 PhysX 가 가진 그대로)
   write_pose(stage, prim, xyz, quat)    세계 자세를 그 prim 의 xformOp 에 적음 (부모 변환을 뺌), 속도 0
@@ -98,4 +99,18 @@ def stow(stage, path: str, z: float = PARK_Z) -> int:
     where = [cache.GetLocalToWorldTransform(prim).ExtractTranslation() for prim in bodies]      # 옮기기 전에 다 읽음
     for prim, here in zip(bodies, where):
         write_pose(stage, prim, (here[0], here[1], z))
+    set_visible(stage, path, False)
     return len(bodies)
+
+
+def set_visible(stage, path: str, visible: bool) -> bool:
+    """path prim 을 보이거나 (inherited) 숨깁니다 (invisible). 바닥 아래에 둔 강체도 렌더 장면 (RTX 가속 구조 · 재질 ·
+    라벨 · 얼룩 텍스처) 에는 그대로 들어가므로 숨겨서 뺍니다. 물리 · 충돌에는 상관없습니다. prim 이 없으면 False."""
+    from pxr import Usd, UsdGeom
+
+    prim = stage.GetPrimAtPath(path)
+    if not prim or not prim.IsA(UsdGeom.Imageable):
+        return False
+    with Usd.EditContext(stage, stage.GetRootLayer()):
+        UsdGeom.Imageable(prim).CreateVisibilityAttr().Set(UsdGeom.Tokens.inherited if visible else UsdGeom.Tokens.invisible)
+    return True

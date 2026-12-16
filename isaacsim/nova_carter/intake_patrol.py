@@ -13,7 +13,10 @@ ROS 2 토픽 이름 앞부분은 /nova_carter 입니다 (Nav2 · patrol 노드 �
 (conveyor_diverter/forklift_cell.py) 이 맡습니다. Carter 는 지게차가 2.6 m 안에 오면 서고 (StandalonePatrolPlanner),
 지게차는 Carter 가 길 앞을 막으면 서서 다시 계획합니다 (forklift_cell.set_other_robots).
 
-INTAKE_PATROL (intake_line.sh --patrol) = on (= local) | ros | off.  patrol_mode, door_specs 는 Isaac Sim 없이 씁니다.
+INTAKE_PATROL (intake_line.sh --patrol) = on (= local) | ros | off.  patrol_mode, lidar_mode, door_specs 는 Isaac Sim 없이 씁니다.
+INTAKE_PATROL_LIDAR = rtx (기본) | physx: physx 면 재생 전에 (open_intake_line.py 의 prepare_lidar) 앞 2D 라이다를 PhysX 광선
+라이다로 바꿉니다 (carter_usd_setup.use_physx_front_lidar, 세션 레이어). 렌더 제품을 빼려던 것이지만 이 Carter 는 라이다 자리가
+충돌체 안이라 광선이 모두 최소 거리 (0.05 m) 에서 맞아 순찰이 안 됩니다 (2026-12-16 확인). 재생 3 초 뒤 첫 스캔을 한 번 보고 알립니다.
 """
 from __future__ import annotations
 
@@ -37,6 +40,8 @@ LABEL_ROOT = "/World/Facility/PalletInspection"
 MAST_CAMERA_ATTR = "intake:mastCamera"
 ARTIFACTS = FEATURE_DIR / "artifacts"
 MODE_ENV = "INTAKE_PATROL"
+LIDAR_ENV = "INTAKE_PATROL_LIDAR"
+LIDAR_CHECK_AFTER_S = 3.0                    # 재생 뒤 이만큼 (시뮬레이션 초) 지나 PhysX 라이다의 첫 스캔을 봄
 
 
 def patrol_mode(text: Optional[str] = None, control: Optional[str] = None) -> str:
@@ -52,6 +57,33 @@ def patrol_mode(text: Optional[str] = None, control: Optional[str] = None) -> st
     if raw in ("0", "off", "false", "no", "none"):
         return "off"
     raise ValueError(f"{MODE_ENV} 는 on(local), ros, off 중 하나입니다: {text!r}")
+
+
+def lidar_mode(text: Optional[str] = None) -> str:
+    """INTAKE_PATROL_LIDAR 값 -> rtx (기본) | physx."""
+    raw = (os.environ.get(LIDAR_ENV, "") if text is None else str(text)).strip().lower()
+    if raw in ("", "rtx"):
+        return "rtx"
+    if raw == "physx":
+        return "physx"
+    raise ValueError(f"{LIDAR_ENV} 는 physx 또는 rtx 입니다: {raw!r}")
+
+
+def prepare_lidar(stage, notify: Callable[[str], None] = print) -> Optional[str]:
+    """재생을 누르기 전에 (open_intake_line.py): 순찰 Carter 가 있고 INTAKE_PATROL 이 off 가 아니면 앞 2D 라이다를 PhysX 로
+    바꿉니다 (INTAKE_PATROL_LIDAR=rtx 면 그대로). 바꾸지 못하면 경고만 하고 RTX 를 씁니다. 만든 라이다 prim 경로."""
+    try:
+        if lidar_mode() == "rtx" or patrol_mode() == "off" or not present(stage):
+            return None
+        from nova_carter.carter_usd_setup import use_physx_front_lidar
+
+        path = use_physx_front_lidar(stage, CARTER_PATH, ROS_NAMESPACE, layer=stage.GetSessionLayer())
+        notify(f"[intake] 순찰 Nova Carter 앞 2D 라이다: RTX 대신 PhysX 광선 라이다 ({LIDAR_ENV}=physx: 렌더 스레드에서 "
+               f"렌더 제품 하나를 뺌, 충돌체만 봄). 되돌리기: {LIDAR_ENV}=rtx")
+        return path
+    except Exception as exc:
+        notify(f"[intake] 경고: 순찰 라이다를 PhysX 로 바꾸지 못해 RTX 를 그대로 씁니다 ({exc!r})")
+        return None
 
 
 def load_zones(zones_file: str = "facility_zones.yaml") -> Dict:
@@ -180,6 +212,7 @@ class IntakePatrol:
         self._last_t: Optional[float] = None
         self._dose = 0.02
         self._door_ops: Dict = {}
+        self._lidar_checked = False
 
     def _initialize(self) -> None:
         from facility.auto_door_controller import AutoDoorController
@@ -226,6 +259,8 @@ class IntakePatrol:
         self._last_t = time
         if dt <= 0.0:
             return
+        if not self._lidar_checked and time >= LIDAR_CHECK_AFTER_S:
+            self._check_lidar()
         try:
             out = self.link.step(self.runtime, dt, time)
             if out.get("xy") is not None:
@@ -243,6 +278,32 @@ class IntakePatrol:
             if len(self.errors) >= 20:
                 self.failed = f"순찰 오류가 계속됨: {exc!r}"
                 self.notify(f"[intake] 경고: 순찰 Nova Carter 를 멈춥니다 ({exc!r})")
+
+    def _check_lidar(self) -> None:
+        """PhysX 라이다 (prepare_lidar) 의 첫 스캔을 한 번 봅니다: 광선이 거의 다 최소 거리 안이면 라이다가 Carter 충돌체
+        안에 있어 위치 추정 (AMCL) 이 안 되므로 RTX 로 되돌리라고 알립니다. RTX 를 쓰면 아무것도 하지 않습니다."""
+        self._lidar_checked = True
+        try:
+            from nova_carter.carter_usd_setup import PHYSX_LIDAR_REL, lidar_scan_stats
+
+            path = f"{CARTER_PATH}/{PHYSX_LIDAR_REL}"
+            if not self.stage.GetPrimAtPath(path):
+                return
+            stats = lidar_scan_stats(path)
+            if not stats or not stats.get("rays"):
+                self.notify(f"[intake] 경고: PhysX 라이다 스캔이 비어 있습니다 ({path}). 안 되면 {LIDAR_ENV}=rtx")
+                return
+            text = (f"광선 {stats['rays']} 개, 최소 거리 안 {stats['near']:.0%}, 맞지 않음 {stats['miss']:.0%}, "
+                    f"중앙 {stats['median_m']:.2f} m")
+            if stats["near"] >= 0.9:
+                self.notify(f"[intake] 경고: PhysX 라이다가 Carter 몸체 안에서 쏘는 것 같습니다 ({text}). "
+                            f"위치 추정이 안 되니 {LIDAR_ENV}=rtx 로 다시 띄우세요")
+            elif stats["miss"] >= 0.98:
+                self.notify(f"[intake] 경고: PhysX 라이다 광선이 거의 맞지 않습니다 ({text}). 안 되면 {LIDAR_ENV}=rtx")
+            else:
+                self.notify(f"[intake] 순찰 PhysX 라이다 첫 스캔: {text}")
+        except Exception as exc:
+            self.errors.append(f"라이다 확인: {exc!r}")
 
     def close(self) -> None:
         try:

@@ -302,7 +302,7 @@ const STAGE_STATUS = {
   measuring: ["neutral", "…", "위치 재는 중"], packed: ["good", "✓", "오버팩에 넣음"], stand_in_packed: ["warning", "!", "대역이 넣음"],
   lid_on: ["good", "✓", "덮개 덮음"], sealed: ["good", "✓", "볼트 체결 완료"], problem: ["critical", "✕", "체결 문제"],
 };
-const STOPPED_BY = { torque: "토크 감지", depth: "깊이 도달", timeout: "시간 초과" };
+const STOPPED_BY = { torque: "토크 감지", depth: "깊이 도달", turns: "회전 수 도달", timeout: "시간 초과" };
 const STAGE_EMPTY = {
   pallet: "아직 직진(로봇 픽업)으로 간 드럼이 없습니다. ARM #1 이 드럼을 집기 시작하면 여기에 판단 근거와 팔레트 사진이 쌓입니다.",
   repack: "아직 우회 터널(재포장)로 간 드럼이 없습니다. 받침에 서면 상단 카메라 사진부터 쌓입니다.",
@@ -353,14 +353,16 @@ function num(v, digits = 0, unit = "") { return v == null ? "–" : `${Number(v)
 function boltTable(data) {           // 볼트 체결: 볼트마다 멈춘 이유 · 토크 · 머리 높이 오차
   const rows = ((data || {}).bolts || []).slice().sort((a, b) => a.bolt - b.bolt);
   if (!rows.length) return "";
-  const within = data.seated_within_mm;
+  const within = data.seated_within_mm, below = data.seated_below_mm;
+  const band = within == null ? "" : below == null ? ` (체결 = 머리 높이가 다 조인 높이 ± ${Number(within).toFixed(1)} mm 안)`
+    : ` (체결 = 머리 높이가 다 조인 높이 위 ${Number(within).toFixed(1)} mm ~ 아래 ${Number(below).toFixed(1)} mm 안)`;
   const body = rows.map((b) => `<tr><th scope="row">볼트 ${esc(b.bolt)}</th>
     <td>${esc(STOPPED_BY[b.stopped_by] || b.stopped_by || "–")}</td><td class="num">${esc(num(b.torque_nm, 1, "N·m"))}</td>
     <td class="num">${esc(num(b.seconds, 1, "s"))}</td>
     <td class="num">${esc(b.head_error_mm == null ? "–" : `${Number(b.head_error_mm) >= 0 ? "+" : ""}${Number(b.head_error_mm).toFixed(2)} mm`)}</td>
     <td class="num">${esc(num(b.clamp_n, 0, "N"))}</td><td>${okMark(b.seated === true ? true : b.seated === false ? false : null)}</td>
     <td class="num">${esc(b.attempt && b.attempt > 1 ? `${b.attempt} 번째` : "")}</td></tr>`).join("");
-  return `<table class="checks bolts"><caption>볼트별 결과${within != null ? ` (체결 = 머리 높이가 다 조인 높이 ± ${Number(within).toFixed(1)} mm 안)` : ""}</caption>
+  return `<table class="checks bolts"><caption>볼트별 결과${band}</caption>
     <thead><tr><th scope="col">볼트</th><th scope="col">멈춘 이유</th><th scope="col" class="num">토크</th><th scope="col" class="num">걸린 시간</th>
     <th scope="col" class="num">머리 높이 오차</th><th scope="col" class="num">체결력</th><th scope="col">체결</th><th scope="col" class="num">다시 조임</th></tr></thead>
     <tbody>${body}</tbody></table>`;

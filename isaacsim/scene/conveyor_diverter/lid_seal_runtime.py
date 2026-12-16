@@ -1274,10 +1274,10 @@ class LidSealer:
         b = (seal.get("bolt_at") or list(range(spec.bolt_count)))[k]    # 구멍 k 에 앉은 볼트 (_engage)
         head = self.pose(bolt_body_path(unit["path"], b))             # 확인용 (제어에는 쓰지 않음)
         error = None if head is None else float(head[0][2]) - spec.seated_head_z(body_z)
-        seated = bool(error is not None and abs(error) <= spec.seated_within)
+        seated = ls.bolt_seated(spec, error)                          # 체결 높이 위 2 mm ~ 아래 6 mm (seal.yaml)
         record = dict(bolt=k, seated=seated, head_error_mm=None if error is None else round(error * 1000.0, 3),
                       seconds=round((self._step - t0) / self._hz, 3), stopped_by=stop.by or "timeout",
-                      torque_nm=round(stop.torque, 2), jams=stop.jams,
+                      torque_nm=round(stop.torque, 2), jams=stop.jams, spindle_turns=round(stop.turned, 2),
                       clamp_n=None if self._screw is None else round(self._screw["coupling"].force[b], 1),
                       turns=None if self._screw is None else round(self._screw["coupling"].turns[b], 3))
         if b != k:

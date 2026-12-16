@@ -326,7 +326,7 @@ def run(app, args):
                 break
         motor(0.0, 0.0)
         error = float(z[k] - seated)
-        records[k] = dict(bolt=k, seated=bool(abs(error) <= spec.seated_within), head_error_mm=round(1000 * error, 3),
+        records[k] = dict(bolt=k, seated=ls.bolt_seated(spec, error), head_error_mm=round(1000 * error, 3),
                           seconds=round((state['step'] - t0) / hz, 3), stopped_by=stop.by or 'timeout',
                           torque_nm=round(stop.torque, 2), jams=stop.jams, turns=round(coupling.turns[k], 3),
                           turns_at_slow_start=round(turns0, 3), socket_xy_error_mm=round(1000 * landing, 3),

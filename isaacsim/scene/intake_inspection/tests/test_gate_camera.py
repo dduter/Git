@@ -357,7 +357,7 @@ def test_bracket_plate_sits_on_the_wall_above_the_trim():
 
 def test_d455_resolution_can_be_overridden_and_cam1_keeps_its_own(tmp_path):
     specs = gc.load_specs()
-    assert specs["entrance"].resolution == (1280, 800) and specs["cam1"].resolution == (1920, 1080)
+    assert specs["entrance"].resolution == (800, 500) and specs["cam1"].resolution == (1920, 1080)
     cfg = yaml.safe_load(gc.CONFIG.read_text(encoding="utf-8"))
     cfg["cameras"]["entrance"]["resolution"] = [960, 600]        # 카메라 하나만 낮추기 (같은 16:10 이어야 함)
     path = tmp_path / "gate_camera.yaml"

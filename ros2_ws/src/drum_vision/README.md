@@ -103,7 +103,7 @@ INTAKE_INSPECTION_SERVER=external bash isaacsim/scene/conveyor_diverter/intake_l
 - 가중치 폴더가 읽기 전용이라 기준과 백본 가중치는 미리 있어야 합니다 (`intake_line.sh --calibrate-only` 를 모델용 venv 로 한 번). 컨테이너 안에서는 내려받지 않습니다 (`HF_HUB_OFFLINE=1`).
 - 설정(`intake_inspection/config/*.yaml`, `facility/config/facility_zones.yaml`)은 이미지에 복사되므로 바꾸면 다시 빌드합니다.
 - 기준은 `intake_inspection/models/weights/inspection/` 하나입니다 (`intake_line.sh` 와 같음).
-- 검사 설정 환경 변수 `INTAKE_CAMERA_RESOLUTION=cam1=1280x800` · `INTAKE_SENSOR_NOISE=off` 를 이미지에 넣었습니다 (`run.sh` 로 바꿈). `intake_line.sh` 가 주는 값과 같고, 기준을 모을 때의 값입니다. 없으면 서버가 시작할 때 `기준을 만든 뒤 장면 cam1_075 의 설정이 바뀌었습니다` 로 섭니다.
+- 검사 설정 환경 변수 `INTAKE_CAMERA_RESOLUTION=cam1=800x500` · `INTAKE_SENSOR_NOISE=off` 를 이미지에 넣었습니다 (`run.sh` 로 바꿈, `run.sh` 가 넘기는 값이 이미지 값보다 앞서므로 2026-12-16 에 1280 x 800 에서 바꾼 뒤 이미지를 다시 빌드하지 않아도 됩니다). `intake_line.sh` 가 주는 값과 같고, 기준을 모을 때의 값입니다. 없으면 서버가 시작할 때 `기준을 만든 뒤 장면 cam1_075 의 설정이 바뀌었습니다` 로 섭니다.
 - 이미지와 같은 파일 배치 (Dockerfile 의 COPY 만, 가중치는 붙임) 를 모델용 venv 로 띄워 `INSPECTION_SERVER_READY` 까지 확인했습니다 (2026-12-16, CPU). 도커로 빌드 · 실행해 보지는 않았습니다 (이 PC 에 도커 없음).
 - 다른 PC (ROS PC) 에서 띄우면: 가중치 폴더를 그 PC 에 복사해 붙여야 하고, 지금 검사 요청은 Isaac Sim 이 저장한 영상 · 반입 목록 (`manifest.csv`) 의 **파일 경로**라 그 PC 에서 같은 경로로 읽을 수 있어야 합니다 (영상을 ROS 2 로 받도록 바꾸기 전까지).
 

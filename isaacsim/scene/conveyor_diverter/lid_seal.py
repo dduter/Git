@@ -88,7 +88,9 @@ class SealSpec:
     stop_free: float
     depth_slow: float
     depth_stop: float
+    stop_turns: float
     seated_within: float
+    seated_below: float
     give_up: float
     dims: Dict                                       # flange_closure.json
     # ARM #3 이 도는 길의 벽 여유: 핫셀 벽 안쪽 면 (x0, y0, x1, y1), 링크 축에서 벽까지 지킬 거리, 접은 자세의 공구 반지름
@@ -104,6 +106,11 @@ class SealSpec:
     @property
     def pitch(self) -> float:
         return COARSE_PITCH_M if self.thread == "coarse" else float(self.dims["thread"]["pitch"])
+
+    @property
+    def seat_turns(self) -> float:
+        """풀린 높이에서 체결 높이까지 볼트가 도는 바퀴 (coarse 4.25, factory 8.5)."""
+        return float(self.dims["bolt"]["travel"]) / self.pitch
 
     @property
     def lid_mass(self) -> float:
@@ -275,8 +282,9 @@ def load_seal(config_path: Optional[Path] = None, facility_config_path: Optional
         preload=float(cfg["preload_m"]), approach_above_head=float(cfg["approach_above_head_m"]),
         clear_above_collar=float(cfg["clear_above_collar_m"]), bolt_timeout=float(cfg["bolt_timeout_s"]),
         stop_level=float(cfg["stop_level"]), stop_final=float(cfg["stop_final"]), stop_free=float(cfg["stop_free"]),
-        depth_slow=float(cfg["depth_slow_m"]), depth_stop=float(cfg["depth_stop_m"]),
-        seated_within=float(cfg["seated_within_m"]), give_up=float(cfg["give_up_s"]), dims=dims,
+        depth_slow=float(cfg["depth_slow_m"]), depth_stop=float(cfg["depth_stop_m"]), stop_turns=float(cfg["stop_turns"]),
+        seated_within=float(cfg["seated_within_m"]), seated_below=float(cfg["seated_below_m"]), give_up=float(cfg["give_up_s"]),
+        dims=dims,
         wall_inner=(rect[0] + half, rect[1] + half, rect[2] - half, rect[3] - half),
         wall_margin=float(cfg.get("wall_margin_m", 0.30)), tuck_radius=float(park.get("tuck_radius_m", 0.35)))
     if spec.thread not in THREADS:
@@ -289,6 +297,8 @@ def load_seal(config_path: Optional[Path] = None, facility_config_path: Optional
         raise ValueError("seal.bolt_camera: height_m 는 0.65 이상 (볼트 원이 다 보이는 높이), min_found 는 3 ~ 볼트 수")
     if not 0.0 < spec.stop_free < spec.stop_level < spec.stop_final < 1.0:
         raise ValueError("seal: 0 < stop_free < stop_level < stop_final < 1 이어야 합니다")
+    if spec.stop_turns <= 1.0 or spec.seated_within < 0.0 or spec.seated_below < 0.0:
+        raise ValueError("seal: stop_turns 는 1 보다 크고 (체결까지 필요한 바퀴의 배수) seated_within_m · seated_below_m 은 0 이상이어야 합니다")
     if spec.wall_margin < 0.0 or spec.tuck_radius <= 0.0:
         raise ValueError("seal: wall_margin_m 은 0 이상, park.tuck_radius_m 은 0 보다 커야 합니다")
     x0, y0, x1, y1 = spec.wall_inner
@@ -412,7 +422,8 @@ class TorqueStop:
     토크 = 정지 토크 x (1 - 속도 / 무부하 속도). 공구는 정해진 높이에 서 있고 소켓은 머리에 얹혀 있으므로 슬라이드
     위치가 머리 높이입니다. 빠르게 돌리다가 토크가 stop_level 을 넘거나 머리가 자리 위 depth_slow 에 오면 느리게 돌리고,
     느린 속도에서 토크가 stop_final 을 넘어 이어지면 끕니다 (자리에서 먼 곳이면 한 번은 끼인 것으로 보고 다시 빠르게).
-    늦어도 자리 아래 depth_stop 에서 끕니다.
+    늦어도 자리 아래 depth_stop 에서 끄고, 스핀들이 체결까지 필요한 바퀴 x stop_turns 를 돌면 끕니다 (소켓이 머리에 덜
+    씌워지면 슬라이드가 머리를 따라가지 못해 깊이를 못 보고, 토크도 오르지 않아 다 들어간 볼트를 계속 돌림).
 
         stop = TorqueStop(spec, hz, seat_slide, set_motor)      # set_motor(rpm, torque)
         stop.start(step)                                        # 빠른 속도로 돌리기 시작
@@ -426,15 +437,22 @@ class TorqueStop:
         self.mode, self.since, self.up, self.high, self.low, self.jams = "fast", 0, False, 0, 0, 0
         self.torque = 0.0                           # 마지막으로 읽은 토크 (N m)
         self.depth = 0.0                            # 머리가 자리 위 (m)
-        self.by = None                              # 끈 이유: "torque" | "depth"
+        self.turned = 0.0                           # start 뒤 스핀들이 돈 바퀴 (엔코더)
+        self.max_turns = spec.stop_turns * spec.seat_turns
+        self.by = None                              # 끈 이유: "torque" | "depth" | "turns"
 
     def start(self, step: int) -> None:
         self.mode, self.since, self.up, self.high, self.low, self.jams, self.by = "fast", int(step), False, 0, 0, 0, None
+        self.turned = 0.0
         self.set_motor(self.spec.rpm, self.spec.torque)
 
     def update(self, step: int, spindle_speed: float, slide: float) -> bool:
         spec, w = self.spec, abs(float(spindle_speed))
         self.depth = self.seat_slide - float(slide)
+        self.turned += w / self.hz / (2.0 * math.pi)
+        if self.turned >= self.max_turns:
+            self.by = "turns"
+            return True
         near = self.depth < spec.depth_slow
         if self.mode == "fast":
             self.torque = spec.torque * max(0.0, 1.0 - w / self.speed)
@@ -458,6 +476,16 @@ class TorqueStop:
             self.set_motor(spec.rpm, spec.torque)
             self.mode, self.since, self.up = "fast", int(step), False
         return False
+
+
+def bolt_seated(spec: SealSpec, head_error: Optional[float]) -> bool:
+    """조인 뒤 볼트 머리 높이 차 (m, 머리 - 다 조인 높이, + 가 위) 로 체결을 판정합니다.
+
+    위로는 seated_within 까지 (덜 들어감), 아래로는 seated_below 까지 (끝까지 들어감) 조인 것으로 봅니다. 나사 관절은
+    체결 높이 4 mm 아래 (screw_joint.OVERTRAVEL_M) 에서 멈추므로, 깊이로 멈추지 못하고 더 돈 볼트는 그 높이에 있는
+    다 들어간 볼트입니다 (± 로 보던 때는 이것을 못 잠갔다고 보고 다시 조였음).
+    """
+    return head_error is not None and -spec.seated_below <= float(head_error) <= spec.seated_within
 
 
 WRIST_INDEX = 5                                     # J6

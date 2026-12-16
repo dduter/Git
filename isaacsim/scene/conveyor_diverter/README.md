@@ -175,7 +175,7 @@ bash isaacsim/scene/conveyor_diverter/intake_line.sh --no-monitor            # �
 | `INTAKE_CAMERA_LEAD_M` | (기본 0.10) | 같은 곳 | 찍을 때만 렌더할 때 촬영 위치보다 이만큼 앞에서 켬 |
 | `INTAKE_CAMERA_WARMUP_FRAMES` | (기본 6) | 같은 곳 | 찍을 때만 렌더할 때 다시 켠 뒤 이 프레임 수만큼은 영상을 읽지 않음 |
 | `INTAKE_CAMERA_HZ` | (끔) | `intake_inspection/live_inspection.py` (`LiveCameras.tick`) | 검사 카메라를 매 프레임 렌더 |
-| `INTAKE_CAMERA_RESOLUTION` | `cam1=1280x800` | `intake_inspection/gate_camera.py` | `gate_camera.yaml` · 시설 설정의 해상도 (Cam1 1920 × 1080) |
+| `INTAKE_CAMERA_RESOLUTION` | `cam1=800x500` | `intake_inspection/gate_camera.py` | `gate_camera.yaml` · 시설 설정의 해상도 (Cam1 1920 × 1080) |
 | `INTAKE_SENSOR_NOISE` | `off` | `intake_inspection/sensor_noise.py` | `gate_camera.yaml` 의 `sensor.noise` |
 | `INTAKE_CAMERA_DEVICE` | `cpu` | `intake_inspection/live_inspection.py` (`LiveCameras`) | `cpu`: 렌더한 프레임마다 카메라 영상(컬러 + 깊이)을 CPU 메모리로 복사 |
 | `INTAKE_HEADLESS_UNCAPPED` | `on` | `intake_line.sh` | 창 없이 돌릴 때도 메인 루프 60 Hz 상한 |
@@ -191,7 +191,12 @@ bash isaacsim/scene/conveyor_diverter/intake_line.sh --no-monitor            # �
 - `INTAKE_HEADLESS_UNCAPPED=on`: 기준용 영상 모으기와 `--headless` 실행에만 `--/app/runLoops/main/rateLimitEnabled=false` 를 붙여 메인 루프 60 Hz 상한을 풉니다. 창을 띄우면 60 Hz 그대로입니다. Isaac Sim 은 프레임마다 시뮬레이션 시간을 1/60 초씩 진행하므로(`/app/player/useFixedTimeStepping`) 결과는 같고 실제로 걸리는 시간만 줄어듭니다. 게이트에서 검사 서버의 답을 기다리는 시간(`inspection.yaml` 의 `gate_wait_sec`, 실제 시간 3 초)은 그대로이고 그동안 시뮬레이션도 멈춰 있으므로, 서버가 그 안에 답하면 판정이 빠지지 않습니다. 2026-12-14 이 설정의 GUI 재생 중 상한을 잠시 풀었을 때 약 90 회/초(1.5 배속)였고 그때 GPU 가 전력 제한(80 W)에 닿았습니다. 창 없는 실행의 속도는 아직 재지 않았습니다.
 - `INTAKE_CAPTURE_TIMING=render`: 찍을 때를 지금 드럼 위치가 아니라 영상이 그려진 시각의 드럼 위치로 정합니다. 영상이 그려진 시각은 Replicator 의 `ReferenceTime` annotator 를 `isaacsim.core.nodes` 의 `get_sim_time_at_time()` 으로 바꿔 구하고(`isaacsim.sensors.camera.Camera` 와 같은 방법), 드럼 위치는 최근 1 초 기록에서 그 시각 값을 씁니다. 영상 속 드럼이 찍을 위치를 지나면 찍고, 직전 프레임 영상이 더 가까우면 그것을 씁니다. 2026-12-14 `frame` 방식에서는 창을 띄우면 영상이 한 프레임쯤 더 늦어 드럼이 약 5 mm 다른 자리에서 찍혔고, 창 없이 모은 기준과 달라 정상 드럼이 모두 형상 이상(첫 분기)으로 나왔습니다. 방식을 바꾸면 기준을 다시 만들어야 합니다 (`--calibrate-only`). 기준 영상 폴더의 `capture_timing.json` 과 지금 방식이 다르면 재생할 때 경고를 냅니다. 실행 요약의 `inspection.capture_timing`, `render_lag_s`, `render_time_missing` 으로 지연과 렌더 시각을 몰라 지금 위치로 찍은 횟수를 볼 수 있습니다. `INTAKE_CAMERA_HZ` 와 함께 쓸 수 없습니다.
 - `INTAKE_CAMERA_DEVICE`: `cuda` 는 Replicator annotator 를 GPU 쪽(`device="cuda"`)으로 만들어 매 프레임의 CPU 복사를 없애고 읽을 때만 `get_data(device="cpu")` 로 복사합니다. 찍을 때만 렌더와 함께 쓰면 다시 켠 직후 읽을 때 Isaac Sim 이 죽어서 (2026-12-14, warp 의 GPU → CPU 복사에서 Segmentation fault) 함께 쓸 수 없게 막았고, `intake_line.sh` 는 `cpu` 로 둡니다. 카메라가 꺼진 동안은 CPU 복사도 없어서 `cuda` 로 아끼던 몫은 대부분 그대로 빠집니다.
-- Cam1 1280 × 800: 가로 화각은 시설 Cam1 과 같고, 세로는 16:10 에 맞춰 넓어집니다 (정사각 픽셀). 라벨은 1920 일 때의 2/3 크기(폭 약 240 ~ 260 px)로 찍힙니다. 기준용 라벨 영상 360 장을 2/3 로 줄여 OpenCV 판독기에 넣으면 356 장을 맞게 읽었습니다 (1920 은 357 장, 드럼 단위로는 둘 다 120 개 중 119 개). RTX 는 카메라 prim 의 세로 조리개(verticalAperture)를 그대로 쓰므로 재생용 USD 를 만들 때 그 값을 1280 × 800 에 맞춥니다 (해상도를 바꾸면 `--rebuild`).
+- 검사 카메라 800 × 500 (2026-12-16, Cam1 · 입구 모두 1280 × 800 에서 내림): 찍는 순간 읽고 · 잡음을 넣고 · ROS 2 로 보내는 픽셀이 2.56 배 적어 촬영 때의 프레임 튐을 줄이려는 것입니다 (줄어든 양은 아직 재지 않음). 기준 영상 120 개 (1280 × 800) 를 줄여 본 시험 결과 (`inspection.yaml` 의 `_px` 값도 0.625 배):
+  - 라벨 판독: 드럼 단위 119 / 120 (1280 과 같음), 바코드가 읽힌 사진 338 / 360 (1280 은 354). 768 까지 비슷하고 640 에서 바코드 222 / 360, 512 에서 무너집니다.
+  - 판정: 색 영상 모델 파손 45 / 47 · 오염 28 / 28 (1280 은 44 / 47 · 28 / 28), 형상 채널을 합친 최종 판정은 오염 28 · 파손 47 개 모두 맞음 (1280 과 같음). 입구 형상 채널은 정상과 파손 점수 사이 간격을 찾지 못해 정상 점수 규칙으로 정해집니다 (파손 36 / 47, 1280 은 38 / 47).
+  - 지금 기준은 여백을 60 그대로 두고 만들었습니다 (위 시험은 여백도 0.625 배인 38 이라 입구 드럼이 잘라 낸 영역 위에 닿음). 색 영상 모델은 위와 같고 (파손 44 / 47 · 오염 28 / 28), 최종 판정은 파손 47 / 47, 오염만 드럼 28 개 중 1 개 (#34) 를 입구 형상 채널이 파손으로 봤습니다 (입구 형상 채널 파손 37 / 47).
+  - 줄인 영상으로 본 것이라 실제 렌더와는 다를 수 있습니다. 예전 배치의 게이트 카메라는 960 × 600 으로 직접 렌더했을 때 움직이는 드럼의 바코드 끝 막대가 뭉개져 판독이 떨어졌습니다 (`intake_inspection/README.md`). 기준 (`models/weights/inspection/`) 은 그 줄인 영상 (`artifacts/intake_inspection/calibration_800x500/`) 으로 만든 임시 기준이라, `--calibrate-only` 로 800 × 500 영상을 다시 모아 만들어야 합니다. 1280 × 800 기준은 `models/weights/inspection_1280x800/` 에 남겨 두었습니다.
+- (2026-12-16 전) Cam1 1280 × 800: 가로 화각은 시설 Cam1 과 같고, 세로는 16:10 에 맞춰 넓어집니다 (정사각 픽셀). 라벨은 1920 일 때의 2/3 크기(폭 약 240 ~ 260 px)로 찍힙니다. 기준용 라벨 영상 360 장을 2/3 로 줄여 OpenCV 판독기에 넣으면 356 장을 맞게 읽었습니다 (1920 은 357 장, 드럼 단위로는 둘 다 120 개 중 119 개). RTX 는 카메라 prim 의 세로 조리개(verticalAperture)를 그대로 쓰므로 재생용 USD 를 만들 때 그 값을 1280 × 800 에 맞춥니다 (해상도를 바꾸면 `--rebuild`).
 
 ## 창 없이 확인하기
 
@@ -386,6 +391,9 @@ Lightbeam Sensor 는 투광기 한쪽만 있는 센서입니다. 수광기를 �
 - 드럼은 투입할 때마다 만들지 않고 20 개씩 미리 만들어 늘린 벨트에 줄 세워 둡니다 (`feed_buffer.py`, 아래).
 - 재생을 시작할 때 `gc.collect()` 뒤 `gc.freeze()` 로 그때 살아 있는 객체(Kit · 확장 · 라인 설정)를 가비지 컬렉션 대상에서 뺍니다 (`line_runtime._settle_gc`, 멈추면 `gc.unfreeze()`). 재생 중의 전체 수집(gen 2)이 이 객체들을 다시 훑으며 가끔 크게 멈추던 것을 줄입니다.
 - PhysX 결과를 USD 에 되쓰지 않고 Fabric 에만 씁니다 (`physx_output.py`, `intake_line.sh` 가 `INTAKE_PHYSX_FABRIC=on` 을 기본으로 둠, `off` 면 예전처럼 되씀). 재생 직전에 `omni.physx.fabric` 을 켜고 `/physics/updateToUsd` · `updateVelocitiesToUsd` 등을 끕니다. 라인 코드는 강체 자세를 PhysX 에서 읽으므로 그대로 돕니다. 되쓰지 않으면 USD 의 강체 자세 · 속도는 처음 값으로 남아 같은 값을 다시 적으면 PhysX 에 전해지지 않으므로, 강체를 USD 로 옮기는 곳(덮개 · 볼트 옮기기, 대역 넣기, 투입 버퍼 드럼 내보내기)은 `physx_output.set_changed` 로 적습니다.
+- 미리 만든 드럼(`_prebuild`)은 꺼낼 때까지 숨기고, 다 쓴 강체를 바닥 아래로 치울 때(`rigid_park.stow`)도 숨깁니다 (`rigid_park.set_visible`). 바닥 아래에 있어도 렌더 장면(RTX 가속 구조 · 재질 · 라벨 · 얼룩 텍스처)에는 들어가기 때문입니다. 물리는 그대로입니다. 효과는 아직 재지 않았습니다.
+- 순찰 Carter 의 앞 2D 라이다를 PhysX 광선 라이다로 바꾸는 선택(`INTAKE_PATROL_LIDAR=physx`, 기본 `rtx`)은 쓸 수 없습니다: 라이다 자리가 Carter 충돌체 안이라 광선이 모두 0.05 m 에서 맞습니다 (2026-12-16 확인, `nova_carter/README.md`).
+- ROS 2 제어 받기(`ros_control.SimControlLink`)는 단일 스레드 executor 두 개(토픽 · 투입 서비스)가 메시지가 올 때만 깹니다. 예전의 `MultiThreadedExecutor` + `spin_once(0.05)` 순환은 실행 중인 콜백 그룹의 메시지를 계속 준비됨으로 보고 헛돌아 한 코어의 35 % (초당 1256 번 깸)를 쓰며 메인 스레드와 GIL 을 다퉜습니다.
 - Cam2 픽업 확인 · 팔레트 위 모니터 카메라의 렌더 제품은 첫 촬영 때가 아니라 재생을 시작할 때 만들어 꺼 둡니다 (`pickup_camera.prepare_triggered`). 재생 중에 만들면 그 프레임이 한 번 크게 멈춥니다.
 
 위 측정값(커튼 · 잠들기 적용)은 line 48 ~ 56, pack 43 ~ 48, lid 37 ~ 51, bolts 29 ~ 34 프레임/초입니다. 캡티브 볼트(`Keepers`), 덮개 고정(`weld_lid_on`), 속도 쓰기 끄기, 덮개 적층 · 카메라 볼트 맞추기, 투입 버퍼는 그 뒤에 넣었고 **아직 실행으로 확인하지 않았습니다.**

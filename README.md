@@ -193,7 +193,7 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_sim_ti
 ```
 
 - 실행 기록은 `isaacsim/scene/artifacts/conveyor_diverter/`, 검사 영상은 `isaacsim/scene/artifacts/intake_inspection/live/` 에 쌓입니다 (Git 제외).
-- `intake_line.sh` 는 재포장 · 덮개 · 볼트 체결 · 팔레트 교체 · 제염 루프 · 순찰 Nova Carter 를 모두 켜고, 가벼운 검사 카메라 설정(Cam1 1280 × 800 등)을 환경 변수로 줍니다. 끄려면 `INTAKE_REPACK` · `INTAKE_SEAL` · `INTAKE_FORKLIFT` · `INTAKE_DECON` · `INTAKE_PATROL` 을 `off` 로 줍니다 (순찰은 `--patrol ros` 면 Nav2 순찰 노드가 몲). 재생용 USD 를 만든 인자가 바뀌거나 코드가 USD 보다 새것이면 다시 만듭니다.
+- `intake_line.sh` 는 재포장 · 덮개 · 볼트 체결 · 팔레트 교체 · 제염 루프 · 순찰 Nova Carter 를 모두 켜고, 가벼운 검사 카메라 설정(Cam1 800 × 500 등)을 환경 변수로 줍니다. 끄려면 `INTAKE_REPACK` · `INTAKE_SEAL` · `INTAKE_FORKLIFT` · `INTAKE_DECON` · `INTAKE_PATROL` 을 `off` 로 줍니다 (순찰은 `--patrol ros` 면 Nav2 순찰 노드가 몲). 재생용 USD 를 만든 인자가 바뀌거나 코드가 USD 보다 새것이면 다시 만듭니다.
 - 검사 기준 (`intake_inspection/models/weights/inspection/`) 은 원래 저장소의 `inspection_v6` 이고, 북쪽 4 m 확장 전의 맵에서 모은 영상으로 만든 것입니다. 카메라는 벨트와 함께 옮겨졌지만 조명 · 배경이 달라졌습니다. 확장 맵 실행 (드럼 64 개, 2026-12-16) 에서 파손은 14 / 14 를 가렸지만 정상 46 개 중 44 개를 입구 색 영상 때문에 겉면 오염으로 보냈으므로 `--calibrate-only` 로 다시 모아야 합니다 (`conveyor_diverter/README.md` 의 "검사 기준").
 - 그 기준을 만든 영상 (원래 저장소의 `calibration_v6`, 1.1 GB) 은 `isaacsim/scene/artifacts/intake_inspection/calibration/` 에 옮겼습니다 (Git 제외). `captures.jsonl` 의 영상 경로를 새 자리로 고쳤고, 기준의 `calibration.json` 은 그 폴더와 고친 파일의 지문을 가리킵니다. `collect_summary.json` 의 재생용 USD 경로는 모을 때의 기록이라 그대로입니다.
 - 반입 라인의 Forklift C USD 는 받아 둔 사본 (`python3 isaacsim/forklift_c/goal_nav/cache_forklift_c.py`, 약 500 MB) 이 없으면 NVIDIA 에셋 서버에서 참조합니다 (`conveyor_diverter/config/forklift.yaml` 의 `usd_cache` · `usd_url`). 단독 주행 (`forklift_nav`) 의 Forklift B 는 `facility/cache_facility_assets.py` 의 사본을 씁니다.

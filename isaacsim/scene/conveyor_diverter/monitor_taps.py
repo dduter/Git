@@ -537,22 +537,25 @@ class StageTaps:
         count = getattr(spec, "bolt_count", len(bolts) or 8)
         seated = int(r.get("bolts_seated") or 0)
         within_mm = None if getattr(spec, "seated_within", None) is None else spec.seated_within * 1000.0
+        below_mm = None if getattr(spec, "seated_below", None) is None else spec.seated_below * 1000.0
+        band = None if within_mm is None else (f"다 조인 높이 ± {within_mm:.1f} mm" if below_mm is None
+                                               else f"다 조인 높이 위 {within_mm:.1f} mm ~ 아래 {below_mm:.1f} mm")
         view = r.get("bolt_view") or {}
         checks = [_check("체결된 볼트", f"{seated}/{count}", f"{count}/{count}", bool(r.get("sealed"))),
                   _check("조인 좌표", "ARM #3 손목 카메라 (허프 원 검출)" if view.get("source") == "camera" else "시뮬레이터 자세"),
-                  _check("체결 판정", "토크 감지로 멈춘 뒤 머리 높이",
-                         None if within_mm is None else f"다 조인 높이 ± {within_mm:.1f} mm")]
+                  _check("체결 판정", "토크 감지 · 깊이 · 회전 수로 멈춘 뒤 머리 높이", band)]
         if r.get("problem"):
             checks.append(_check("문제", str(r["problem"]), ok=False))
         rows = [dict(bolt=b.get("bolt"), seated=b.get("seated"), stopped_by=b.get("stopped_by"), torque_nm=b.get("torque_nm"),
                      seconds=b.get("seconds"), head_error_mm=b.get("head_error_mm"), clamp_n=b.get("clamp_n"),
-                     turns=b.get("turns"), jams=b.get("jams"), attempt=b.get("attempt", 1)) for b in bolts]
+                     turns=b.get("turns"), spindle_turns=b.get("spindle_turns"), jams=b.get("jams"),
+                     attempt=b.get("attempt", 1)) for b in bolts]
         sealed = bool(r.get("sealed"))
         self._step(drum, "repack", "bolts", time, ok=sealed, stage_status="sealed" if sealed else "problem",
                    title=f"ARM #3 가 볼트 {count} 개를 모두 조임" if sealed else f"볼트 {seated}/{count} 개만 조임",
-                   summary="볼트마다 빠르게 돌리다 1 mm 앞에서 느리게, 토크가 오르거나 깊이에 닿으면 멈춤" if sealed
+                   summary="볼트마다 빠르게 돌리다 1 mm 앞에서 느리게, 토크가 오르거나 깊이 · 회전 수에 닿으면 멈춤" if sealed
                    else (r.get("problem") or "기준에 못 미친 볼트가 있음"),
-                   checks=checks, data=dict(unit=unit, bolts=rows, seated_within_mm=within_mm))
+                   checks=checks, data=dict(unit=unit, bolts=rows, seated_within_mm=within_mm, seated_below_mm=below_mm))
 
     # ------------------------------------------------------------------ 닫기 · 요약
     def close(self) -> None:

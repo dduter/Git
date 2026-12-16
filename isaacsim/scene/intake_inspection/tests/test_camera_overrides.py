@@ -24,7 +24,7 @@ def test_resolution_override(monkeypatch):
     fx, fy = gc.intrinsics(cam1)[:2]
     assert fx == pytest.approx(fy)                                            # 정사각 픽셀
     assert fx == pytest.approx(gc.intrinsics(default)[0] * 1280 / default.resolution[0])
-    assert gc.load_spec("entrance").resolution == (1280, 800)                 # 적지 않은 카메라는 설정대로
+    assert gc.load_spec("entrance").resolution == (800, 500)                  # 적지 않은 카메라는 설정대로 (gate_camera.yaml)
 
 
 def test_resolution_override_rejects_bad_values(monkeypatch):

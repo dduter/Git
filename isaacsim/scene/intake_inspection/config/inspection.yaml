@@ -15,10 +15,14 @@ server:
 damage:
   # 찍는 장면. 카메라마다 gate_camera.yaml 의 capture_upstream_from_gate_m 중 게이트를 지나기 전의 것만 씁니다.
   earliest_decision_margin_m: 0.20     # 이 거리보다 게이트에 가까운 장면은 판정이 늦어 쓰지 않습니다
+  # 아래의 _px 값은 검사 카메라 800 x 500 (gate_camera.yaml, intake_line.sh) 의 픽셀입니다. 2026-12-16 에 1280 x 800 에서 내리며
+  # 1280 때 값 (mask_grow 12, shift [2, 4, 8], blur 3, edge 36, normal_step 3, residual_sigma 12) 을 0.625 배 했습니다.
+  # 여백만 60 그대로: 0.625 배 (38) 면 입구 장면의 드럼 영역이 잘라 낸 영역 위 가장자리에 닿습니다.
+  # 해상도를 다시 바꾸면 이 값들도 같은 비율로 바꾸고 기준을 다시 만듭니다.
   crop_margin_px: 60                   # 계산한 드럼 영역 둘레에 남기는 여백 (영상은 2 ~ 3 프레임 전 모습이라 드럼이 조금 덜 와 있습니다)
   # 점수에 넣는 영역(마스크): 기준을 만들 때 정상 드럼의 깊이 영상과 빈 벨트의 깊이 영상을 비교해 얻은 드럼 영역.
   mask_depth_step_m: 0.03              # 빈 벨트와 깊이가 이만큼 넘게 다른 픽셀을 드럼으로 봅니다
-  mask_grow_px: 12                     # 그 영역을 이만큼 넓힙니다 (불룩해진 윤곽도 보이게)
+  mask_grow_px: 8                      # 그 영역을 이만큼 넓힙니다 (불룩해진 윤곽도 보이게)
   models: ["anomalydino"]              # anomalydino | subspacead | cfm (여러 개를 적으면 모두 돌립니다). intake_line.sh --model 로 바꿔 실행할 수 있습니다
                                        # anomalydino, subspacead 는 학습 없이 정상 영상만 기억 · 비교하는 모델, cfm 은 기준을 만들 때 학습합니다
   vote: "any"                          # 모델이 여럿일 때: any = 하나라도, majority = 과반, all = 모두 이상이라고 해야 파손
@@ -27,10 +31,10 @@ damage:
     sigma: 4.0
     max_ratio: 1.05
   # shift_px: 기준을 만들 때 정상 영상을 상하좌우로 이만큼씩 민 것도 함께 기억합니다 (정수 하나 또는 목록, 0 = 안 함).
-  # 드럼이 찍히는 자리는 실행 조건(창 유무, 프레임 속도, ROS)에 따라 몇 픽셀씩 달라집니다 (벨트 0.32 m/s 에서 한 프레임 = 약 6 px).
+  # 드럼이 찍히는 자리는 실행 조건(창 유무, 프레임 속도, ROS)에 따라 몇 픽셀씩 달라집니다 (벨트 0.32 m/s 에서 한 프레임 = 1280 폭에서 약 6 px).
   # 같은 조건에서 모은 기준은 거의 한 자리라, 이것이 없으면 2 ~ 3 px 만 달라도 정상 드럼이 이상으로 나옵니다 (2026-12-15 ROS 2 제어 실행).
   model_options:
-    anomalydino: {backbone: "dinov2_vits14", resolution: 448, shift_px: [2, 4, 8]}
+    anomalydino: {backbone: "dinov2_vits14", resolution: 448, shift_px: [1, 2, 5]}
     subspacead: {backbone: "dinov2_vitl14_reg", resolution: 448}
     cfm: {backbone: "dino_vitb8", epochs: 30}
 
@@ -46,12 +50,12 @@ contamination:
     # cfm 만 골랐으면 anomalydino. 백본과 해상도는 damage.model_options 의 그 모델 것을 그대로 씁니다.
     model: "auto"
     depth_margin_m: 0.06          # 회색 그림의 깊이 범위 = 정상 드럼 표면의 깊이 범위 ± 이 값 (가까울수록 밝게)
-    blur_px: 3.0                  # 깊이 잡음을 눌러 주는 흐림 (값 없는 픽셀은 빼고 평균)
-    shift_px: [2, 4, 8]           # 기준을 만들 때 정상 영상을 상하좌우로 이만큼씩 민 것도 넣습니다 (드럼 위치가 몇 픽셀 어긋나는 경우). 0 = 안 함
+    blur_px: 1.9                  # 깊이 잡음을 눌러 주는 흐림 (값 없는 픽셀은 빼고 평균)
+    shift_px: [1, 2, 5]           # 기준을 만들 때 정상 영상을 상하좌우로 이만큼씩 민 것도 넣습니다 (드럼 위치가 몇 픽셀 어긋나는 경우). 0 = 안 함
     # 형상 채널은 드럼 영역(마스크) 경계에서 이만큼 안쪽만 봅니다. 윤곽선 근처는 비스듬히 보여 드럼이 1 ~ 3 px 만 다른 자리에서
-    # 찍혀도 회색값이 크게 바뀝니다 (같은 드럼을 3 px 다르게 찍은 두 영상: 경계 6 ~ 18 px 에서 37 ~ 108, 30 px 안쪽부터 5 이하).
+    # 찍혀도 회색값이 크게 바뀝니다 (1280 폭에서 같은 드럼을 3 px 다르게 찍은 두 영상: 경계 6 ~ 18 px 에서 37 ~ 108, 30 px 안쪽부터 5 이하).
     # 윤곽선 쪽 찌그러짐은 그 안쪽 표면, 다른 카메라, 색 영상 모델이 함께 봅니다. 0 = 드럼 영역 전체.
-    edge_px: 36
+    edge_px: 22
     # 모델에 넣는 그림 (drum_vision.depth_shape): depth = 깊이 회색 (가까울수록 밝게) | normals = 표면 법선 (점 맵 기울기)
     # | residual = 고역 잔차 (깊이 - residual_sigma_px 로 넓게 흐린 깊이, ±residual_scale_m -> 0 ~ 255).
     # depth 는 드럼이 카메라 쪽으로 몇 mm 다가오기만 해도 그림 전체가 밝아집니다. normals · residual 은 그만큼은 빠집니다.
@@ -61,8 +65,8 @@ contamination:
     input: "residual"
     input_by_view:
       entrance_045: "depth"
-    normal_step_px: 3             # normals: 기울기를 잴 이웃 거리 (px)
-    residual_sigma_px: 12.0       # residual: 빼는 흐림의 크기 (px)
+    normal_step_px: 2             # normals: 기울기를 잴 이웃 거리 (px)
+    residual_sigma_px: 7.5        # residual: 빼는 흐림의 크기 (px)
     residual_scale_m: 0.01        # residual: 그림 끝 (0 · 255) 에 해당하는 잔차 (m)
     # 기준에 D455 깊이 잡음 (gate_camera.yaml 의 sensor.noise.depth) 을 넣은 사본을 이만큼 더 넣음.
     # 잡음 없는 영상의 점수는 그대로이고 (잡음 사본 패치가 가장 가까운 이웃이 되지 않음), D455 깊이 잡음을 넣은 시험 영상의

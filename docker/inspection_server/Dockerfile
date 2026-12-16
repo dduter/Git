@@ -54,9 +54,9 @@ ENV PYTHONPATH=/app/ros2_ws/src/drum_vision \
     HF_HUB_OFFLINE=1 \
     MPLCONFIGDIR=/tmp/matplotlib
 # 반입 라인 (intake_line.sh) 과 같은 검사 설정: 서버는 시작할 때 기준 (calibration.json) 의 장면 자르기 상자 · 센서 잡음 설정이
-# 지금 설정과 같은지 봅니다. 기준은 Cam1 1280 x 800 · 센서 잡음 없이 모았으므로 둘이 없으면
+# 지금 설정과 같은지 봅니다. 기준은 Cam1 800 x 500 · 센서 잡음 없이 만들었으므로 둘이 없으면
 # "기준을 만든 뒤 장면 cam1_075 의 설정이 바뀌었습니다" 로 서지 않습니다. run.sh 에서 바꿀 수 있습니다.
-ENV INTAKE_CAMERA_RESOLUTION=cam1=1280x800 \
+ENV INTAKE_CAMERA_RESOLUTION=cam1=800x500 \
     INTAKE_SENSOR_NOISE=off
 
 EXPOSE 47613
