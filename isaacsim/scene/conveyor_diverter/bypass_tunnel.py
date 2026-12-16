@@ -42,6 +42,9 @@ def _heading(d) -> float:
     return math.degrees(math.atan2(float(d[1]), float(d[0])))
 
 
+STAND_PUSH_M = 0.01                      # 받침 정지 빔을 늦춰 드럼을 멈춤판에 붙이는 거리
+
+
 @dataclass(frozen=True)
 class TunnelSpec:
     prim_path: str                          # <반입 라인>/BypassTunnel
@@ -164,7 +167,8 @@ class TunnelSpec:
     def stand_beam_u(self) -> float:
         """받침 정지 빔의 u: 드럼 앞면(몸통)이 빔을 끊고 debounce + 벨트가 서는 동안 더 가서 중심이 받침 중심에 멈추는 자리
         (diverter._end_stop 의 끝 빔과 같은 식)."""
-        return self.stand_u + self.drum_body_radius - self.belt_speed * (self.beam_debounce + self.stop_time / 2.0)
+        # + STAND_PUSH_M: 드럼이 받침 멈춤판(pickup_guide)에 닿을 때까지 조금 더 가서 늘 같은 자리에 섭니다
+        return self.stand_u + STAND_PUSH_M + self.drum_body_radius - self.belt_speed * (self.beam_debounce + self.stop_time / 2.0)
 
     def stand_beam(self) -> Optional[Beam]:
         """받침 벨트를 가로지르는 빔 (투광기 = 왼쪽 레일 바깥, 수광기 = 오른쪽 레일 바깥). 높이가 0 이면 None."""
@@ -199,6 +203,14 @@ class TunnelSpec:
         velocity = (self.belt_speed * self.out_dir[0], self.belt_speed * self.out_dir[1])
         return {EAST_BELT: (self._strip(EAST_BELT, 0.0, self.seam_u, -w, w, z0, z1), velocity),
                 STAND_BELT: (self._strip(STAND_BELT, self.seam_u, self.end_u, -w, w, z0, z1), velocity)}
+
+    def pickup_guides(self) -> List[Box]:
+        """ARM #2 받침의 깔때기 · 평행 레일 · 멈춤판 (pickup_guide.py)."""
+        from .pickup_guide import guide_boxes
+
+        return guide_boxes("Stand", self.world_xy, self.out_heading_deg, self.stand_u,
+                           rim_radius=self.drum_rim_radius, outer_t=self.rail_center - self.rail_thickness / 2.0,
+                           half_width=self.half_width, belt_z=self.belt_z)
 
     def rails(self) -> List[Box]:
         """레일 충돌체: 굽이 바깥 두 면, 굽이 안쪽 기둥, 굽이 뒤 양쪽, 끝 막음판."""

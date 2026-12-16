@@ -25,6 +25,7 @@ ForkliftCell 은 재생 중에 Palletizer 가 만듭니다.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -76,6 +77,7 @@ class ForkliftCellSpec:
     usd_url: str = ""                                 # 사본이 없을 때 참조할 NVIDIA 에셋 서버 주소
     nav: Dict = field(default_factory=dict)           # forklift.nav: goal_nav 설정 덮어쓰기 · 대기 자리 · 문 · 인터록
     handling: Dict = field(default_factory=dict)      # forklift.handling: 포크 넣기 · 들기 (pallet_ops.ForkHandling)
+    refill_line_speed: float = 1.0  # ARM #1 빈 팔레트 보충의 상하 직선 이동 속도 배율 (접촉 구간 · 시험 들기는 그대로)
 
 
 def load_spec(config_path: Optional[Path] = None) -> ForkliftCellSpec:
@@ -87,7 +89,8 @@ def load_spec(config_path: Optional[Path] = None) -> ForkliftCellSpec:
         pallet=PalletDims(block_h=float(p["block_h_m"]), stringer_h=float(p["stringer_h_m"]), deck_h=float(p["deck_h_m"]),
                           size=float(p["size_m"]), mass_kg=float(p["mass_kg"])),
         pallet_top_tcp=float(cfg["pallet_top_tcp_m"]), refill_transfer=float(cfg["refill_transfer_s"]),
-        refill_clear=float(cfg["refill_clear_s"]), restock=bool(cfg.get("restock", True)),
+        refill_clear=float(cfg["refill_clear_s"]),
+        refill_line_speed=float(cfg.get("refill_line_speed_scale", 1.0)), restock=bool(cfg.get("restock", True)),
         restock_count=int(cfg.get("restock_count", 5)), storage_clear=bool(cfg.get("storage_clear", True)),
         step_dt_max=float(cfg.get("step_dt_max_s", 0.10)),
         usd_url=str(cfg.get("usd_url") or ""), nav=dict(cfg.get("nav") or {}), handling=dict(cfg.get("handling") or {}))
@@ -183,7 +186,7 @@ class _Mover:
             if sub.HasAPI(self._physics.RigidBodyAPI):
                 self._physics.RigidBodyAPI(sub).CreateKinematicEnabledAttr(True)
             if sub.HasAPI(self._physics.CollisionAPI):
-                self._physics.CollisionAPI(sub).CreateCollisionEnabledAttr(bool(deck and sub.GetName() == "deck"))
+                self._physics.CollisionAPI(sub).CreateCollisionEnabledAttr(bool(deck and (sub.GetName() == "deck" or sub.GetName().startswith("Deck_"))))
 
     def set(self, xyz, yaw_deg: float, base_rotation=None, base_yaw_deg: float = 0.0) -> None:
         Gf = self._gf
@@ -290,7 +293,8 @@ class Missions:
         return po.exchange_steps(self.pickup(f"load_{grade.lower()}", dock_xy, self.dock_dir[grade]),
                                  self.drop(f"storage_{grade.lower()}{slot + 1}", slot_xy, str(self.spec.nav.get("storage_fork", "+y"))),
                                  self.home, self.handling, self.size, pick_event="PICK_DOCK_PALLET", drop_event="DROP_AT_STORAGE",
-                                 pick_payload=dict(grade=grade), drop_payload=dict(grade=grade, zone=grade, slot_index=int(slot)))
+                                 pick_payload=dict(grade=grade), drop_payload=dict(grade=grade, zone=grade, slot_index=int(slot)),
+                                 exit_m=float(self.spec.nav.get("load_dock_exit_m", 0.0)))
 
     def restock(self):
         """빈 팔레트 패드에 묶음을 내놓고 (첫 단계 알림) 그 묶음을 보충 스택으로."""
@@ -380,6 +384,12 @@ class ForkliftCell:
         self.stack_zone = zones["arm1_pallet_stack"]
         self.stack_xy = tuple(float(v) for v in self.stack_zone["center_xy"])
         self.arm1_xy = tuple(float(v) for v in self.cfg["cells"]["kuka_1_sorter"]["base_xyz"][:2])
+        supply_cfg = self.cfg.get("conveyors", {}).get("pallet_supply", {})
+        self.supply_waypoints = [tuple(float(v) for v in p) for p in supply_cfg.get("waypoints_xy", ())]
+        self.supply_z = float(supply_cfg.get("surface_z_m", 0.55)) + 0.012
+        self.supply_speed = 0.45
+        self._supply_feed: Optional[Dict] = None
+        self._supply_seq = 0
         self.docks: Dict[str, Optional[Dict]] = {}
         self._initial: Dict[str, Tuple] = {}                    # 닫을 때 되돌릴 팔레트 자세와 윗면 충돌
         for g in GRADES:
@@ -411,6 +421,12 @@ class ForkliftCell:
         self._drive_status: Dict = {}
         self._restock_seq = 0
         self._made: List[str] = []                              # 재생 중에 만든 팔레트 (닫을 때 지움)
+        # ARM #1 지게차 출입구의 뮤팅 라이트 커튼 (facility/safety_fence.py): 뮤팅 없이 가려지면 ARM #1 보호정지
+        from facility.safety_fence import build_muting_curtains
+
+        self.curtains = build_muting_curtains((self.cfg.get("cells", {}).get("kuka_1_sorter", {}) or {}).get("safety_fence"))
+        self.curtain_trips = 0
+        self._curtains_clear_since: Optional[float] = None       # 두 커튼이 모두 빈 때부터
         self._hidden: List[str] = []                            # 대역이 반출해 숨긴 팔레트 (닫을 때 되살림)
         self.rig = None
         self.failed: Optional[str] = None
@@ -525,6 +541,12 @@ class ForkliftCell:
         """다른 로봇의 지금 자리 (반입 라인이 프레임마다): 주행 계산이 격자에 넣고, 경로 앞을 막으면 지게차를 세웁니다."""
         self.others = {k: (float(v[0]), float(v[1])) for k, v in robots.items() if v is not None}
 
+    def forklift_busy(self) -> bool:
+        """지게차가 임무 중인가 (지금 · 기다리는 임무가 있음). 순찰 로봇이 에어락으로 비켜 서는 데 씀."""
+        if self.rig is None or self.failed is not None:
+            return False
+        return bool(self.rig.driver.mission_names())
+
     def forklift_xy(self) -> Optional[Tuple[float, float]]:
         """지게차 USD 원점 xy (재생 중, 준비 뒤). 순찰 로봇이 길을 비키는 데 씀."""
         if self.rig is None:
@@ -610,6 +632,7 @@ class ForkliftCell:
 
     # ------------------------------------------------------------------ 프레임
     def update(self, time: float, steps: int) -> None:
+        self._step_supply_feed(time)
         if self.failed is not None:
             self._stand_in(time)
             return
@@ -670,6 +693,7 @@ class ForkliftCell:
             self._clear_since = None
         elif self._clear_since is None:
             self._clear_since = time
+        self._step_curtains(time)
 
     def _stand_in(self, time: float) -> None:
         """지게차를 못 쓸 때: 교체 요청을 바로 처리 (팔레트 위 드럼을 지우고 적재 자리를 비움)."""
@@ -831,8 +855,80 @@ class ForkliftCell:
                            for k, p in enumerate(paths[1:], start=1)]
         return bundle
 
+    # ------------------------------------------------------------------ ARM #1 보충
+    @property
+    def curtain_stop(self) -> bool:
+        """ARM #1 정지: 지게차 출입구 라이트 커튼 A · B 중 하나라도 무언가를 감지함 (뮤팅 중 · 보호정지)."""
+        return any(c.state != "clear" for c in self.curtains)
+
+    @property
+    def protective_stop(self) -> bool:
+        """뮤팅 라이트 커튼이 보호정지 중인가 (리셋 전까지 ARM #1 정지)."""
+        return any(c.state == "tripped" for c in self.curtains)
+
+    def _step_curtains(self, time: float) -> None:
+        """지게차 차체 바닥 사각형으로 출입구 커튼 · 뮤팅 센서를 판정하고, 상태가 바뀌면 알리고 표시등을 바꿉니다."""
+        if not self.curtains or self.rig is None:
+            return
+        from facility.safety_fence import rect_footprint
+
+        ox, oy, heading = self.rig.plant.origin                 # USD 원점 (몸체 x 0), 포크 쪽 +X
+        model, half = self.rig.missions.model, self.rig.missions.model.body_half_width_m
+        front = model.body_front_x_m
+        if self.carried is not None:                            # 실은 팔레트 앞 가장자리까지
+            front = max(front, self.rig.missions.handling.hold_x_m + 0.5 * self.spec.pallet.size)
+            half = max(half, 0.5 * self.spec.pallet.size)
+        self._trace(time, ox, oy, heading, front)
+        shapes = [rect_footprint((ox, oy), heading, front, -model.body_rear_x_m, half)]
+
+        for curtain in self.curtains:
+            before = curtain.state
+            after = curtain.update(time, shapes)
+            if after == before:
+                continue
+            if after == "muted":
+                self.notify(f"[intake] t={time:6.1f}s 라이트 커튼 {curtain.name}: 뮤팅 시작 (지게차 통과, 표시등 켬)")
+            elif after == "tripped":
+                self.curtain_trips += 1
+                self.errors.append(f"라이트 커튼 {curtain.name} 보호정지: {curtain.trip_reason}")
+                self.notify(f"[intake] t={time:6.1f}s 경고: 라이트 커튼 {curtain.name} 보호정지 ({curtain.trip_reason}) -> ARM #1 정지")
+            elif before == "tripped":
+                self.notify(f"[intake] t={time:6.1f}s 라이트 커튼 {curtain.name}: 리셋 -> ARM #1 재개")
+            else:
+                self.notify(f"[intake] t={time:6.1f}s 라이트 커튼 {curtain.name}: 뮤팅 끝 (표시등 끔)")
+            self._set_lamp(curtain.name, after == "muted")
+        if self.curtain_stop:
+            self._curtains_clear_since = None
+        elif self._curtains_clear_since is None:
+            self._curtains_clear_since = time
+
+    def _trace(self, time: float, x: float, y: float, heading: float, front: float) -> None:
+        """INTAKE_FORKLIFT_TRACK=<csv 경로> 면 지게차 자세를 0.1 s 마다 적습니다 (실제 경로로 여유거리를 다시 보려고)."""
+        path = os.environ.get("INTAKE_FORKLIFT_TRACK")
+        if not path or time - getattr(self, "_traced_at", -1e9) < 0.1:
+            return
+        self._traced_at = time
+        new = not getattr(self, "_trace_open", False)
+        with open(path, "w" if new else "a", encoding="utf-8") as fh:
+            if new:
+                fh.write("t,x,y,heading_rad,front_m,mission\n")
+            fh.write(f"{time:.2f},{x:.4f},{y:.4f},{heading:.5f},{front:.3f},{self._phase}\n")
+        self._trace_open = True
+
+    def _set_lamp(self, name: str, on: bool) -> None:
+        from pxr import Usd, UsdGeom
+
+        prim = self.stage.GetPrimAtPath(f"/World/Facility/SafetyFence/ARM1/MutingLamp_{name}")
+        if not prim:
+            return
+        with Usd.EditContext(self.stage, self.stage.GetRootLayer()):
+            img = UsdGeom.Imageable(prim)
+            img.MakeVisible() if on else img.MakeInvisible()
+
     def arm_lock(self, grade: Optional[str]) -> bool:
-        """ARM #1 을 멈출지 (ISO 10218-2): 지게차가 ARM #1 작업 범위 안이거나, 그 등급 적재 자리 가까이에 있음."""
+        """ARM #1 을 멈출지 (ISO 10218-2): 라이트 커튼 보호정지, 지게차가 ARM #1 작업 범위 안이거나 그 등급 적재 자리 가까이에 있음."""
+        if self.protective_stop:
+            return True
         st = self.status
         if not st:
             return False
@@ -847,18 +943,22 @@ class ForkliftCell:
         if not self.stack:
             if self.spec.restock and self.carried is None and self.failed is None and not self._restocking():
                 self.need_restock = True
-            elif not self.spec.restock or self.failed is not None:
-                self._stand_in_stack(time)
-            return None
-        if self.failed is None and (self._clear_since is None or time - self._clear_since < self.spec.refill_clear):
+            elif not self.spec.restock and self._supply_feed is None and len(self.supply_waypoints) < 2:
+                self._stand_in_stack(time)                      # 공급 컨베이어가 없는 시설: 대역이 채움
             return None
         grade = self.waiting_refill[0]
+        if self.curtains:                                       # 두 커튼이 모두 빈 뒤 refill_clear 만큼 지나서
+            free = self._curtains_clear_since
+            if self.failed is None and (free is None or time - free < self.spec.refill_clear):
+                return None
+        elif self.failed is None and (self._clear_since is None or time - self._clear_since < self.spec.refill_clear):
+            return None
         level = len(self.stack) - 1
         return dict(grade=grade, pallet=self.stack[-1], stack_xy=self.stack_xy,
                     stack_top_z=float(self.stack_zone.get("floor_z_m", 0.0)) + (level + 1) * self.spec.pallet.height,
                     dock_floor=self.dock_floor[grade], pallet_height=self.spec.pallet.height,
                     pallet_top_tcp=self.spec.pallet_top_tcp, mass_kg=self.spec.pallet.mass_kg,
-                    transfer_s=self.spec.refill_transfer)
+                    transfer_s=self.spec.refill_transfer, line_speed_scale=self.spec.refill_line_speed)
 
     def _restocking(self) -> bool:
         return self.need_restock or self._restock_asked or bool(self.dispensed) or (
@@ -877,24 +977,69 @@ class ForkliftCell:
         self._grid_dirty = True
         self.notify(f"[intake] t={time:6.1f}s 보충 스택을 대역이 채웠습니다 ({len(self.stack)} 장)")
 
-    def take_pallet(self, request: Dict) -> None:
-        """ARM #1 이 스택 맨 위 팔레트를 들기 시작합니다."""
-        path = request["pallet"]
-        if self.stack and self.stack[-1] == path:
-            self.stack.pop()
-        self._grid_dirty = True
-        _Mover(self.stage, path).freeze(deck=False)
+    def _start_supply_feed(self, time: float) -> None:
+        """빈 컨베이어 입구에서 구멍형 팔레트 한 장을 만들어 픽업 끝까지 전진시킵니다."""
+        if self._supply_feed is not None or len(self.supply_waypoints) < 2:
+            return
+        from .forklift_cell_usd import build_pallet
 
-    def hold_pallet(self, path: str, base_xyz) -> None:
-        """ARM #1 이 든 팔레트를 공구 아래에 둡니다 (밑면 자세)."""
-        _Mover(self.stage, path).set(base_xyz, 0.0)
+        self._supply_seq += 1
+        path = f"{self.spec.pallets_path}/Supply_{self._supply_seq:03d}"
+        start, end = self.supply_waypoints[0], self.supply_waypoints[-1]
+        build_pallet(self.stage, path, start, self.supply_z, self.spec, "S", deck=False)
+        self._made.append(path)
+        self._supply_feed = dict(path=path, start=start, end=end, started=float(time))
+
+    def _step_supply_feed(self, time: float) -> None:
+        feed = self._supply_feed
+        if feed is None:
+            return
+        from .forklift_cell_usd import _kinematic
+
+        sx, sy = feed["start"]
+        ex, ey = feed["end"]
+        length = math.hypot(ex - sx, ey - sy)
+        fraction = min(1.0, max(0.0, (float(time) - feed["started"]) * self.supply_speed / max(length, 1e-9)))
+        x, y = sx + (ex - sx) * fraction, sy + (ey - sy) * fraction
+        mover = _Mover(self.stage, feed["path"])
+        mover.set((x, y, self.supply_z), 0.0)
+        if fraction >= 1.0:
+            _kinematic(self.stage, feed["path"], deck=False)
+            self.stack.append(feed["path"])
+            self._remember(feed["path"], deck=False)
+            self._supply_feed = None
+            self.notify(f"[intake] 공급 컨베이어가 새 v2 팔레트를 ARM #1 픽업 위치에 보냈습니다 ({feed['path']})")
+
+    def take_pallet(self, request: Dict) -> None:
+        """최상단 팔레트만 동적 강체로 전환해 갈고리 접촉으로 집는다."""
+        from pxr import Usd, UsdPhysics
+
+        path = request["pallet"]
+        if not self.stack or self.stack[-1] != path:
+            raise RuntimeError(f"보충 스택 최상단 팔레트가 아닙니다: {path}")
+        if len(self.stack) > 1:
+            _Mover(self.stage, self.stack[-2]).freeze(deck=True)
+        prim = self.stage.GetPrimAtPath(path)
+        if not prim or not prim.IsValid():
+            raise RuntimeError(f"팔레트가 없습니다: {path}")
+        for sub in Usd.PrimRange(prim):
+            if sub.HasAPI(UsdPhysics.CollisionAPI):
+                UsdPhysics.CollisionAPI(sub).CreateCollisionEnabledAttr(True)
+        UsdPhysics.RigidBodyAPI(prim).CreateKinematicEnabledAttr(False)
+        self.stack.pop()
+        # 새 팔레트는 ARM #1 이 이 팔레트를 Load 자리에 내려놓은 뒤(refilled)에 공급합니다 (픽업 자리 겹침 방지).
 
     def refilled(self, grade: str, path: str, time: float, by: str = "arm1") -> Dict:
-        """빈 팔레트가 적재 자리에 섰습니다: 윗면 충돌을 켜고 그 자리를 다시 씁니다. 끝난 교체를 돌려줍니다."""
+        """물리로 내려놓은 위치를 보존하고 새 적재 자리로 등록한다."""
+        pose = self.pose(path)
+        if pose is None:
+            raise RuntimeError(f"팔레트 물리 자세를 읽지 못함: {path}")
+        xyz = tuple(float(v) for v in pose[0])
         mover = _Mover(self.stage, path)
-        mover.set((self.dock_xy[grade][0], self.dock_xy[grade][1], self.dock_floor[grade]), 0.0)
         mover.freeze(deck=True)
-        self.docks[grade] = dict(pallet=path, xy=self.dock_xy[grade], z=self.dock_floor[grade], yaw=0.0, items=[], grade=grade)
+        self.docks[grade] = dict(pallet=path, xy=xyz[:2], z=xyz[2], yaw=0.0, items=[], grade=grade)
+        if not self.stack:
+            self._start_supply_feed(time)
         self._grid_dirty = True
         if grade in self.waiting_refill:
             self.waiting_refill.remove(grade)
@@ -907,12 +1052,6 @@ class ForkliftCell:
         if not self.stack and self.spec.restock and self.failed is None:
             self.need_restock = True
         return job
-
-    def refill_stand_in(self, request: Dict, time: float, why: str) -> Dict:
-        """ARM #1 이 옮기지 못할 때 대역이 빈 팔레트를 놓습니다."""
-        self.take_pallet(request)
-        self.notify(f"[intake] t={time:6.1f}s ARM #1 이 빈 팔레트를 옮기지 못함 ({why}) -> 대역이 Load {request['grade']} 에 놓음")
-        return self.refilled(request["grade"], request["pallet"], time, by="stand_in")
 
     # ------------------------------------------------------------------ 정리
     def _hide(self, path: str) -> None:
@@ -975,4 +1114,6 @@ class ForkliftCell:
                     exchanges=dict(self.exchanges), refills=dict(self.refills), stand_in_refills=self.stand_in_refills,
                     restocks=self.restocks, storage_cleared=self.storage_cleared, stack_left=len(self.stack),
                     waiting_refill=list(self.waiting_refill), storage={f"{z}{s}": len(b["items"]) for (z, s), b in self.storage.items()},
+                    curtains={c.name: c.state for c in self.curtains}, curtain_trips=self.curtain_trips,
+                    curtain_events=[e for c in self.curtains for e in c.events],
                     records=self.records, errors=self.errors)

@@ -245,6 +245,7 @@ def _build_canonical_facility_map(facility_zones: dict, resolution: float = 0.05
 
     a1 = facility_zones["cells"]["kuka_1_sorter"]["base_xyz"]
     grid.fill_rect_center(float(a1[0]), float(a1[1]), 1.0, 1.0)
+    _fill_safety_fence(grid, facility_zones["cells"]["kuka_1_sorter"].get("safety_fence"))
     # Note: Floor-marked Load A/B, Buffer A/B & Empty Stack remain FREE for Forklift access!
 
     # Individual per-pallet storage keepouts so Nova Carter can navigate inter-pallet aisles
@@ -258,6 +259,53 @@ def _build_canonical_facility_map(facility_zones: dict, resolution: float = 0.05
             grid.fill_rect_bounds(sx - half_pad, sx + half_pad, sy - half_pad, sy + half_pad)
 
     return grid
+
+
+FENCE_THICKNESS_M = 0.10    # 지도에 그릴 펜스 두께 (기둥 0.06 m 를 덮고 한 칸 이상)
+
+
+def fence_wall_rects(fence) -> list:
+    """ARM #1 안전 펜스(cells.kuka_1_sorter.safety_fence)의 막힌 변 사각형 (x0, x1, y0, y1) 목록.
+
+    openings 의 구간(라이트 커튼 = 지게차 진입, 컨베이어 통과)은 비워 둔다.
+    """
+    if not fence:
+        return []
+    x0, y0, x1, y1 = (float(v) for v in fence["rect_xy"])
+    half = FENCE_THICKNESS_M / 2.0
+    sides = {"south": ("y", y0, x0, x1), "north": ("y", y1, x0, x1),
+             "west": ("x", x0, y0, y1), "east": ("x", x1, y0, y1)}
+    cuts = {k: [] for k in sides}
+    for o in fence.get("openings") or []:
+        if str(o.get("kind", "open")) == "door":                       # 점검용 문은 닫혀 있으니 벽으로 봄
+            continue
+        cuts[str(o["side"])].append((float(o["from"]), float(o["to"])))
+    rects = []
+    wall_sides = {str(v) for v in fence.get("wall_sides") or ()}   # 벽이 대신하는 변 (벽은 이미 지도에 있음)
+    for side, (axis, fixed, lo, hi) in sides.items():
+        if side in wall_sides:
+            continue
+        start = lo
+        spans = []
+        for a, b in sorted(cuts[side]):
+            if a > start:
+                spans.append((start, a))
+            start = max(start, b)
+        if start < hi:
+            spans.append((start, hi))
+        for a, b in spans:
+            if axis == "y":
+                rects.append((a - half, b + half, fixed - half, fixed + half))
+            else:
+                rects.append((fixed - half, fixed + half, a - half, b + half))
+    return rects
+
+
+def _fill_safety_fence(grid: "FacilityMapGrid", fence) -> None:
+    for x0, x1, y0, y1 in fence_wall_rects(fence):
+        grid.fill_rect_bounds(x0, x1, y0, y1)
+    for bx, by in (fence or {}).get("bollards_xy") or ():                # 지게차 충돌 방지 볼라드
+        grid.fill_rect_center(float(bx), float(by), 0.20, 0.20)
 
 
 def main() -> None:

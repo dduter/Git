@@ -12,10 +12,11 @@ sys.path.insert(0, str(SCENE_DIR.parent))
 from conveyor_diverter import forklift_cell as fc  # noqa: E402
 
 
-def test_spec_matches_the_4way_pallet():
+def test_spec_matches_the_steel_pallet():
     spec = fc.load_spec()
-    # forklift_b.forklift_rig.build_4way_dynamic_pallet_usd: 블록 0.25 + 스트링어 0.03 + 윗판 0.03 = 윗면 0.31 m
-    assert spec.pallet.height == pytest.approx(0.31)
+    from conveyor_diverter import steel_pallet_v2
+    assert spec.pallet.height == pytest.approx(steel_pallet_v2.HEIGHT)
+    assert spec.pallet_top_tcp == pytest.approx(0.189)
     assert spec.forklift_path.startswith("/World/") and spec.pallets_path.startswith("/World/")
     assert spec.restock_count >= 1 and spec.pallet_top_tcp > 0.0
     assert not Path(spec.usd_cache).is_absolute()                     # 상대 경로 (AGENTS.md)
@@ -107,20 +108,17 @@ def test_spec_uses_forklift_c():
     cfg = fc.nav_config(spec, zones)
     assert cfg["scene"]["open_doors"] == ["clean_auto_door"]
     assert "quarantine_auto_door" in cfg["extra_obstacles"]["closed_doors"]
-    assert cfg["extra_obstacles"]["pallet_stacks"] == ["empty_pallet_stack"]      # 보충 스택은 놓인 대로 다시 그림
+    assert cfg["extra_obstacles"]["pallet_stacks"] == []      # 보충 자리는 놓인 대로 다시 그림, 먼 빈 팔레트 더미는 없음
     hx, hy, deg = fc.home_pose(spec, zones)
     assert (hx, hy) == tuple(map(float, zones["robots"]["forklift_b"]["home_xy"])) and deg == 90.0
 
 
-def test_amr_clear_covers_the_hidden_supply_belt():
+def test_supply_belt_stays_in_the_forklift_grid():
+    # 팔레트 공급 컨베이어를 이 라인도 쓰므로 끄지 않고, 지게차 격자에서도 비우지 않음
     spec = fc.load_spec()
     zones = fc.load_facility()
-    rects = fc.amr_clear_rects(spec, zones)
-    assert len(rects) == 1
-    x0, y0, x1, y1 = rects[0]
-    # 시설 USD 의 PalletSupply_Bed / Belt: x 15.55 ~ 17.05, y 23.43 ~ 27.2 (이 라인은 hide_prefix 로 끔)
-    assert x0 <= 15.50 and x1 >= 17.10 and y0 <= 23.40 and y1 >= 27.20
-    assert any(p.endswith("PalletSupply_") for p in spec.hide_prefix)
+    assert fc.amr_clear_rects(spec, zones) == []
+    assert not any(p.endswith("PalletSupply_") for p in spec.hide_prefix)
 
 
 def test_mission_destinations_are_clear_on_the_facility_grid():
@@ -135,17 +133,15 @@ def test_mission_destinations_are_clear_on_the_facility_grid():
         for slot, xy in enumerate(fc.storage_slots(zones, g)):
             steps = m.exchange(g, dock, slot, xy)
             kinds = [s.kind for s in steps]
-            assert kinds == ["goto", "creep", "emit", "lift", "goto", "lift", "emit", "creep", "goto"]
-            pick, drop = steps[0].dest, steps[4].dest
+            assert kinds == ["goto", "creep", "emit", "lift", "creep", "goto", "lift", "emit", "creep", "goto"]
+            exit_step = steps[4]                                    # 든 뒤 적재 자리에서 곧게 후진 (load_dock_exit_m)
+            assert exit_step.loaded and exit_step.distance == pytest.approx(-float(spec.nav["load_dock_exit_m"]))
+            pick, drop = steps[0].dest, steps[5].dest
             assert footprint_clearance(grid, m.fp, *pick.final)[0] >= 0.05, (g, "pickup")
             assert footprint_clearance(grid, m.fp_loaded, *drop.final)[0] >= 0.05, (g, slot, "drop")
-            assert steps[6].payload["slot_index"] == slot and steps[6].payload["zone"] == g
-    steps = m.restock()
-    assert steps[0].event == "DISPENSE_EMPTY_STACK" and steps[3].event == "PICK_EMPTY_STACK"
-    spec, zones, m, grid = _facility_world()                # 보충 스택이 빈 뒤
-    drop = steps[5].dest
-    assert drop.target_xy == m.stack_xy
-    assert footprint_clearance(grid, m.fp_loaded, *drop.final)[0] >= 0.05
+            assert steps[7].payload["slot_index"] == slot and steps[7].payload["zone"] == g
+    # 빈 팔레트는 공급 컨베이어가 ARM #1 픽업 자리로 보내므로 지게차 보충 임무는 끔 (보충 자리는 벨트 끝, 높이 floor_z_m)
+    assert spec.restock is False
 
 
 def test_interlock_follows_the_body_rectangle():
@@ -168,7 +164,7 @@ def test_interlock_follows_the_body_rectangle():
 
 
 def test_forklift_c_exchange_and_restock_on_the_facility_grid():
-    """기구학 모델로: Load A 교체 (저장 A 칸 0) -> 보충 (빈 팔레트 패드 -> 보충 스택). 장면 충돌체 없이 AMR 지도 + 시설 장애물."""
+    """기구학 모델로: Load A 교체 (저장 A 칸 0, 든 뒤 곧게 후진). 장면 충돌체 없이 AMR 지도 (안전 펜스 포함) + 시설 장애물."""
     import math
 
     from forklift_c.goal_nav.forklift_c_model import origin_from_ref
@@ -203,7 +199,6 @@ def test_forklift_c_exchange_and_restock_on_the_facility_grid():
     plant = PidKinematicPlant(KinematicForklift(geom, VehicleState(hx, hy, math.radians(deg), 0.0, 0.0)), dt, pid_from_config(m.cfg))
     slot_xy = fc.storage_slots(zones, "A")[0]
     runner.add("EXCHANGE_A", m.exchange("A", docks["A"], 0, slot_xy), grade="A", slot=0)
-    runner.add("RESTOCK", m.restock())
     t, rel, events, dirty = 0.0, None, [], False
     while runner.busy and t < 900.0:
         if dirty and not runner.planning:
@@ -233,5 +228,5 @@ def test_forklift_c_exchange_and_restock_on_the_facility_grid():
                 carried = None
             dirty = True
         t += dt
-    assert runner.completed == ["EXCHANGE_A", "RESTOCK"], runner.failed
-    assert events.count(DONE) == 2 and "DROP_AT_STORAGE" in events and "DROP_AT_ARM1_STACK" in events
+    assert runner.completed == ["EXCHANGE_A"], runner.failed
+    assert events.count(DONE) == 1 and "DROP_AT_STORAGE" in events

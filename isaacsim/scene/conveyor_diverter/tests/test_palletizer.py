@@ -371,3 +371,111 @@ def test_palletizer_initializes_at_arm1_standby_without_frame1_spike(monkeypatch
     # Smoothstep derivative near t=0 is tiny (<< 5 rad/s, vs ~103 rad/s bug before fix)
     assert float(np.max(np.abs(first_step_vel))) < 1.0
 
+
+
+def test_refill_rejects_failed_physical_pick_without_teleport():
+    """The refill must stop when the pallet does not rise with the hooks."""
+    pal = pz.Palletizer.__new__(pz.Palletizer)
+    pal.refill = dict(pallet='/World/Pallet', grade='A', stack_top_z=0.75,
+                      pallet_height=0.15, lift_checked=False)
+    pal.pose = lambda _path: ((16.3, 24.15, 0.60), (0.0, 0.0, 0.0, 1.0))
+    pal.executor = SimpleNamespace(current_phase='TEST_LIFT_VERIFY', seg_elapsed=0.25,
+                                   active_plan=object(), aborted_reason='')
+    pal.notify = lambda _msg: None
+    pal.errors = []
+    pal.failed = None
+    pal._watch_refill(1.0)
+    assert pal.failed and '시험 들기 실패' in pal.failed
+    assert pal.executor.active_plan is None
+    assert pal.refill is not None
+
+
+def test_refill_rejects_missing_pose():
+    pal = pz.Palletizer.__new__(pz.Palletizer)
+    pal.refill = dict(pallet='/World/Pallet', grade='B')
+    pal.pose = lambda _path: None
+    pal.executor = SimpleNamespace(active_plan=object(), aborted_reason='')
+    pal.notify = lambda _msg: None
+    pal.errors = []
+    pal.failed = None
+    pal._watch_refill(1.0)
+    assert '자세를 읽지 못함' in pal.failed
+    assert pal.executor.active_plan is None
+
+
+def _planner():
+    from fanuc_m900ib700e import facility_arm_controller as fac
+
+    cfg = yaml.safe_load((SCENE_DIR / "facility" / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+    return fac, fac.DualFanucSafetyPlanner(cfg)
+
+
+@pytest.mark.parametrize("label_deg", [-180.0, -100.0, -30.0, 0.0, 45.0, 90.0, 170.0])
+def test_label_faces_out_of_the_pallet(label_deg):
+    """[한글] 북쪽 두 자리(2, 3) = 라벨 북(+90 도), 남쪽 두 자리(0, 1) = 남(-90 도). 놓을 때 공구는 격자 정렬(90 도 단위)."""
+    fac, planner = _planner()
+    for slot, target in ((0, -90.0), (1, -90.0), (2, 90.0), (3, 90.0)):
+        tool_yaw, turn = planner.label_outward_turn(slot, label_deg)
+        assert -180.0 <= turn < 180.0
+        assert (label_deg + turn - target) % 360.0 == pytest.approx(0.0, abs=1e-9)
+        place_yaw = planner.tool_yaw(tool_yaw) + turn
+        assert (place_yaw - fac.GRID_ALIGNED_TOOL_YAW_DEG) % 90.0 == pytest.approx(0.0, abs=1e-9) or \
+            (place_yaw - fac.GRID_ALIGNED_TOOL_YAW_DEG) % 90.0 == pytest.approx(90.0, abs=1e-9)
+
+
+def test_label_world_deg_from_physx_quaternion():
+    import math
+
+    for yaw in (-150.0, -20.0, 0.0, 75.0, 179.0):
+        h = math.radians(yaw) / 2.0
+        quat = (0.0, 0.0, math.sin(h), math.cos(h))             # (qx, qy, qz, qw)
+        assert pz.label_world_deg(quat) == pytest.approx(yaw)
+        assert (pz.label_world_deg(quat, 30.0) - yaw - 30.0 + 180.0) % 360.0 - 180.0 == pytest.approx(0.0, abs=1e-9)
+
+
+def test_label_turn_plans_stay_feasible_and_short():
+    """[한글] 라벨을 돌려도 모든 자리 · 라벨 각에서 궤적이 풀리고, 늘어나는 시간은 드럼 회전 속도 상한만큼이다."""
+    _, planner = _planner()
+    planner.clean_pickup_xy = planner.nominal_clean_pickup_xy
+    base = planner.plan_arm1_palletize("A", 0, drum_mass_kg=220.0).total_duration_sec
+    for grade in "AB":
+        for slot in range(4):
+            for label in range(-180, 180, 45):
+                tool_yaw, turn = planner.label_outward_turn(slot, float(label))
+                plan = planner.plan_arm1_palletize(grade, slot, drum_mass_kg=220.0, tool_yaw_deg=tool_yaw, place_turn_deg=turn)
+                # 시간은 드럼 회전 속도 상한(LOAD_SPIN_PEAK_DEG_S)이 정함: 최대 180 도 회전 = 선회 약 11 s 이상
+                assert base - 0.5 <= plan.total_duration_sec < base + 1.5 * 180.0 / 25.0 * 2.0
+
+
+def test_label_turn_keeps_load_spin_and_wrist_slow():
+    """[한글] 드럼이 공중에서 도는 속도(J1 + J6) <= LOAD_SPIN_PEAK, 손목 J6 <= J6_PEAK, 손목은 360 도 단위 중 가장 적게 돎."""
+    import numpy as np
+
+    fac, planner = _planner()
+    planner.clean_pickup_xy = planner.nominal_clean_pickup_xy
+    for grade in "AB":
+        for slot in range(4):
+            tool_yaw, turn = planner.label_outward_turn(slot, 90.0)          # 드럼은 라벨이 북쪽인 채로 옴 (drum_mix.yaml)
+            plan = planner.plan_arm1_palletize(grade, slot, drum_mass_kg=220.0, tool_yaw_deg=tool_yaw, place_turn_deg=turn)
+            for seg in plan.segments:
+                if not seg.name.startswith("SWING"):
+                    continue
+                dt = np.diff(seg.times_sec)
+                spin = np.abs(np.diff(seg.joints_deg[:, 0] + seg.joints_deg[:, 5]) / dt)
+                wrist = np.abs(np.diff(seg.joints_deg[:, 5]) / dt)
+                assert spin.max() <= fac.LOAD_SPIN_PEAK_DEG_S + 0.5
+                assert wrist.max() <= fac.J6_PEAK_DEG_S + 0.5
+            swing = [s for s in plan.segments if s.name.startswith("SWING")]
+            assert abs(swing[-1].joints_deg[-1][5] - swing[0].joints_deg[0][5]) <= 180.0 + 1e-6
+
+
+def test_pallet_refill_line_speed_scale_shortens_only_free_moves():
+    _, planner = _planner()
+    kw = dict(stack_top_z_m=0.872, pallet_top_tcp_m=0.189, transfer_sec=10.0)
+    slow = planner.plan_arm1_pallet_refill("A", (16.30, 24.15), **kw)
+    fast = planner.plan_arm1_pallet_refill("A", (16.30, 24.15), line_speed_scale=1.6, **kw)
+    seg = lambda plan: {s.name: s.duration_sec for s in plan.segments}  # noqa: E731
+    s, f = seg(slow), seg(fast)
+    assert fast.total_duration_sec < slow.total_duration_sec - 10.0
+    assert f["TEST_LIFT_ASCENT"] == pytest.approx(s["TEST_LIFT_ASCENT"])          # 시험 들기는 그대로
+    assert f["RETREAT_VERTICAL"] < s["RETREAT_VERTICAL"]

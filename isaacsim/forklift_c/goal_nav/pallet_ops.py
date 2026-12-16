@@ -132,13 +132,21 @@ class Step:
 
 
 def exchange_steps(pickup: Destination, drop: Destination, home: Destination, handling: ForkHandling, pallet_size_m: float,
-                   *, pick_event: str, drop_event: str, pick_payload=None, drop_payload=None) -> List[Step]:
-    """팔레트 하나를 pickup 에서 들어 drop 에 내려놓고 home 으로."""
-    return [
+                   *, pick_event: str, drop_event: str, pick_payload=None, drop_payload=None,
+                   exit_m: float = 0.0) -> List[Step]:
+    """팔레트 하나를 pickup 에서 들어 drop 에 내려놓고 home 으로.
+
+    exit_m > 0 이면 든 뒤 들어온 방향 그대로 exit_m 만큼 곧게 후진한 다음 drop 으로 계획합니다
+    (펜스 · 라이트 커튼 안의 적재 자리에서 조향하며 빠져나오다 차체 모서리가 기둥에 닿지 않게)."""
+    steps = [
         Step(GOTO, dest=pickup, label=f"{pickup.name} 로"),
         Step(CREEP, target_xy=pickup.target_xy, label="포크 넣기"),
         Step(EMIT, event=pick_event, payload=dict(pick_payload or {})),
         Step(LIFT, height=handling.carry_lift_m, label="들기"),
+    ]
+    if exit_m > 0.0:
+        steps.append(Step(CREEP, distance=-float(exit_m), loaded=True, label="적재 자리에서 곧게 후진"))
+    return steps + [
         Step(GOTO, dest=drop, loaded=True, label=f"{drop.name} 로"),
         Step(LIFT, height=0.0, label="내리기"),
         Step(EMIT, event=drop_event, payload=dict(drop_payload or {}, drop_xy=list(drop.target_xy))),

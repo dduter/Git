@@ -40,6 +40,23 @@ def load_facility_config(config_path: Optional[Path] = None) -> Dict:
         return yaml.safe_load(fh) or {}
 
 
+STORAGE_BOLLARD_RADIUS_M = 0.080
+
+
+def storage_door_bollards(cfg: Dict, gate_id: str) -> tuple[tuple[str, tuple[float, float]], ...]:
+    """Return the post centres on both sides of a storage doorway."""
+    gate = cfg["gates"][gate_id]
+    gx, gy = map(float, gate["center_xy"])
+    facility = cfg["facility"]
+    wall = float(facility.get("central_wall_thickness_m", facility["shielding_wall_thickness_m"]))
+    dx = wall / 2.0 + 0.42
+    dy = float(gate["width_m"]) / 2.0 + 0.36
+    return (
+        ("WN", (gx - dx, gy + dy)), ("WS", (gx - dx, gy - dy)),
+        ("EN", (gx + dx, gy + dy)), ("ES", (gx + dx, gy - dy)),
+    )
+
+
 @dataclass(frozen=True)
 class WallBox:
     name: str

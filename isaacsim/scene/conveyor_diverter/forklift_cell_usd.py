@@ -4,7 +4,7 @@
                기준점 P 와 포크 방향) 에 참조합니다. 원본의 크기 op (0.01, cm 메시) 는 그대로 두고 위치 · 방향 값만 적습니다.
                forklift_c/goal_nav/isaac_plant.prepare_usd 로 바퀴 구동을 force 형으로, 몸체 · 리프트 질량을 덮어씁니다.
                청정 자동문은 지게차가 지나가므로 문짝 충돌체를 끕니다 (문은 forklift_cell.py 가 열고 닫는 그림).
-  팔레트       forklift_b/forklift_rig.build_4way_dynamic_pallet_usd 로 만든 4 방향 팔레트. 키네마틱 강체이고 윗면(deck)만
+  팔레트       steel_pallet_v2 로 만든 진입구가 있는 강철 팔레트. 대기 중에는 키네마틱 강체이고 윗면만
                충돌합니다 (포크가 블록에 걸리지 않게, 드럼은 윗면에 섬). 재생 중에는 forklift_cell.py 가 자세를 옮깁니다.
                  Load A / Load B   적재 자리 (ARM #1 이 드럼을 놓는 팔레트)
                  Stack_00 ..       ARM #1 빈 팔레트 보충 스택 (아래부터)
@@ -77,31 +77,25 @@ def _kinematic(stage, path: str, deck: bool) -> None:
         if prim.HasAPI(UsdPhysics.RigidBodyAPI):
             UsdPhysics.RigidBodyAPI(prim).CreateKinematicEnabledAttr(True)
         if prim.HasAPI(UsdPhysics.CollisionAPI):
-            UsdPhysics.CollisionAPI(prim).CreateCollisionEnabledAttr(bool(deck and prim.GetName() == "deck"))
+            UsdPhysics.CollisionAPI(prim).CreateCollisionEnabledAttr(bool(deck and (prim.GetName() == "deck" or prim.GetName().startswith("Deck_"))))
 
 
 def build_pallet(stage, path: str, xy, base_z: float, spec, grade: str, *, deck: bool) -> float:
-    """4 방향 팔레트 하나 (윗면 높이를 돌려줌). 회전 op 를 더해 둡니다 (재생 중에 돌려 옮김)."""
-    from pxr import UsdGeom
+    """v2 그리퍼용 강철 팔레트를 만들고 윗면 높이를 돌려준다."""
+    from . import steel_pallet_v2
 
-    if str(ISAACSIM_DIR) not in sys.path:
-        sys.path.append(str(ISAACSIM_DIR))
-    from forklift_b.forklift_rig import build_4way_dynamic_pallet_usd
-
-    p = spec.pallet
-    top = build_4way_dynamic_pallet_usd(stage, path, (float(xy[0]), float(xy[1])), base_z_m=float(base_z),
-                                        size_xy_m=p.size, pallet_mass_kg=p.mass_kg, block_h_m=p.block_h,
-                                        stringer_h_m=p.stringer_h, deck_h_m=p.deck_h, lip_rgb=GRADE_LIP_RGB[grade])
-    UsdGeom.Xformable(stage.GetPrimAtPath(path)).AddRotateZOp().Set(0.0)
+    steel_pallet_v2.build_steel_pallet(stage, path, (float(xy[0]), float(xy[1])),
+                                     float(base_z), mass=spec.pallet.mass_kg)
     _kinematic(stage, path, deck)
-    return top
+    return float(base_z) + steel_pallet_v2.HEIGHT
+
 
 
 def attach_forklift_cell(stage, out_usd: Path, spec=None) -> Dict:
     """Forklift C 와 팔레트를 놓고 시설의 모형을 끕니다. 만든 것들을 돌려줍니다."""
     import math
 
-    from pxr import Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
     for path in (ISAACSIM_DIR, SCENE_DIR):
         if str(path) not in sys.path:
@@ -167,7 +161,16 @@ def attach_forklift_cell(stage, out_usd: Path, spec=None) -> Dict:
         deck_top[grade] = build_pallet(stage, f"{spec.pallets_path}/Load{grade}", zone["center_xy"],
                                        float(zone.get("floor_z_m", 0.0)), spec, grade, deck=True)
     stack = zones["arm1_pallet_stack"]
-    count = int(stack.get("initial_count", 5))
+    count = int(stack.get("initial_count", 1))
+    # 공급 벨트 그림은 충돌이 없고 시설의 받침 충돌체(Arm1PalletDeckCollider_*)는 숨기므로, ARM #1 픽업 자리에
+    # 벨트 윗면 높이의 정적 받침을 둡니다 (보충 때 동적으로 바꾼 팔레트가 떨어지지 않게).
+    support = UsdGeom.Cube.Define(stage, f"{spec.pallets_path}/SupplyPickupSupport")
+    support.CreateSizeAttr(1.0)
+    support.CreatePurposeAttr(UsdGeom.Tokens.guide)
+    sup_z = stack_base_z(stack, spec, 0)
+    support.AddTranslateOp().Set(Gf.Vec3d(float(stack["center_xy"][0]), float(stack["center_xy"][1]), sup_z - 0.01))
+    support.AddScaleOp().Set(Gf.Vec3f(1.40, 1.40, 0.02))
+    UsdPhysics.CollisionAPI.Apply(support.GetPrim())
     for level in range(count):
         build_pallet(stage, f"{spec.pallets_path}/Stack_{level:02d}", stack["center_xy"],
                      stack_base_z(stack, spec, level), spec, "S", deck=False)

@@ -86,6 +86,27 @@ def load_spec(config_path: Optional[Path] = None, enabled: Optional[bool] = None
     return spec
 
 
+def drum_label_face_deg(stage, path: str) -> float:
+    """드럼 로컬 좌표에서 라벨 중심이 보는 방위 (도). 에셋 customData drum.label_face_deg (make_drum_assets.py), 없으면 0 (+X)."""
+    prim = stage.GetPrimAtPath(path) if stage is not None else None
+    data = prim.GetCustomDataByKey("drum") if prim else None
+    try:
+        return float((data or {}).get("label_face_deg", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def label_world_deg(quat_xyzw, label_face_deg: float = 0.0) -> float:
+    """PhysX 자세 쿼터니언 (qx, qy, qz, qw) 의 드럼에서 라벨이 보는 월드 방위 (도, 수평 투영)."""
+    qx, qy, qz, qw = (float(v) for v in quat_xyzw)
+    a = math.radians(label_face_deg)
+    lx, ly = math.cos(a), math.sin(a)                       # 로컬 라벨 방향 (수평)
+    # 회전 행렬의 위 두 행으로 (lx, ly, 0) 을 돌림
+    wx = (1 - 2 * (qy * qy + qz * qz)) * lx + 2 * (qx * qy - qz * qw) * ly
+    wy = 2 * (qx * qy + qz * qw) * lx + (1 - 2 * (qx * qx + qz * qz)) * ly
+    return math.degrees(math.atan2(wy, wx))
+
+
 def grade_of(info, verdict: Optional[Dict]) -> str:
     """드럼을 올릴 팔레트의 등급: 라벨 판독 결과가 있으면 그것, 없으면 드럼을 뽑을 때 정한 등급."""
     kind = ((verdict or {}).get("label") or {}).get("kind")
@@ -261,6 +282,8 @@ class Palletizer:
             self._watch_refill(time)
         elif self.job is not None:
             self._watch(time, give_up)
+        elif self.cell is not None and self.cell.curtain_stop:
+            pass                                                # 라이트 커튼이 무언가를 감지하는 동안 새 작업을 시작하지 않음
         elif self._start_refill(time):                          # 빈 팔레트를 기다리는 적재 자리가 먼저
             pass
         elif waiting is not None and time - waiting["stopped_at"] >= self.spec.settle:
@@ -275,57 +298,93 @@ class Palletizer:
         self.cell.estop = self.estop
         self.cell.update(time, steps)
         grade = self.refill["grade"] if self.refill is not None else (self.job["grade"] if self.job is not None else None)
-        self._fork_lock = (self.refill is not None or self.job is not None) and self.cell.arm_lock(grade)
+        busy = self.refill is not None or self.job is not None
+        # 라이트 커튼 A · B 중 하나라도 무언가를 감지하면(뮤팅 · 보호정지) 무엇을 하든 멈춤. 커튼이 없으면 예전 규칙
+        self._fork_lock = self.cell.curtain_stop if self.cell.curtains else (busy and self.cell.arm_lock(grade))
+
+    def _refill_failed(self, reason: str) -> None:
+        """실패를 보충 완료로 위장하거나 팔레트를 순간이동시키지 않는다."""
+        self.executor.active_plan = None
+        self.executor.aborted_reason = reason
+        self.failed = reason
+        self.errors.append(reason)
+        self.notify(f"[intake] 빈 팔레트 물리 보충 중지: {reason}")
+
+    def _label_outward(self, path: str, pose, slot: int) -> Tuple[float, float]:
+        """드럼 라벨이 팔레트 바깥(북쪽 두 자리 = 북, 남쪽 두 자리 = 남)을 보게 하는 (공구 yaw, 이송 중 돌릴 각)."""
+        return self.planner.label_outward_turn(slot, label_world_deg(pose[1], drum_label_face_deg(self.stage, path)))
 
     def _start_refill(self, time: float) -> bool:
-        """팔레트가 떠난 적재 자리에 보충 스택의 빈 팔레트를 옮기기 시작합니다. 시작했으면 True."""
-        if self.cell is None or self._planning is not None or self.executor.is_busy or (self._handle is None and self.failed is None):
+        """팔레트가 떠난 적재 자리에 공급 컨베이어 끝의 빈 팔레트를 물리로 옮기기 시작합니다 (궤적 계산을 맡겼으면 True)."""
+        if self.cell is None or self._planning is not None or self.executor.is_busy or self._handle is None or self.failed is not None:
             return False
         request = self.cell.next_refill(time)
         if request is None:
             return False
         grade = request["grade"]
-        if self.failed is not None:                             # 로봇을 못 쓰면 대역이 빈 팔레트를 놓음 (교체가 멈추지 않게)
-            self._refill_done(grade, self.cell.refill_stand_in(request, time, self.failed), time)
-            return True
         ticket = self.plans.submit(
             self.planner.plan_arm1_pallet_refill, (grade, request["stack_xy"]),
             dict(stack_top_z_m=request["stack_top_z"], dock_floor_z_m=request["dock_floor"],
                  pallet_height_m=request["pallet_height"], pallet_top_tcp_m=request["pallet_top_tcp"],
-                 pallet_mass_kg=request["mass_kg"], transfer_sec=request["transfer_s"]),
+                 pallet_mass_kg=request["mass_kg"], transfer_sec=request["transfer_s"],
+                 line_speed_scale=float(request.get("line_speed_scale", 1.0))),
             label=f"ARM #1 빈 팔레트 Load {grade}")
         self._planning = dict(kind="refill", ticket=ticket, request=request)
         self._poll_plan(time, [])                               # 메인 스레드에서 계산했으면 (계산 프로세스를 못 쓸 때) 바로 시작
         return True
 
     def _refill_planned(self, time: float, pending: Dict, plan, error: Optional[BaseException], give_up: List[int]) -> None:
+        """빈 팔레트 궤적이 왔으면 맨 위 팔레트를 동적 강체로 바꾸고 v2 갈고리 접촉으로 집기 시작합니다.
+        못 하면 보충한 것처럼 꾸미거나 팔레트를 순간이동시키지 않고 팔레타이저를 멈춥니다 (_refill_failed)."""
         request = pending["request"]
         grade = request["grade"]
-        if error is not None:
-            self.errors.append(f"빈 팔레트 궤적 계획 실패 (Load {grade}): {error!r}")
-            self._refill_done(grade, self.cell.refill_stand_in(request, time, f"궤적을 만들지 못함: {error}"), time)
+        try:
+            if error is not None:
+                raise error
+            if len(self._handle["hooks"]) != 4 or self.fac.GRIPPER_VERSION != "v2":
+                raise RuntimeError("물리 보충에는 v2 갈고리 관절 4개가 필요합니다")
+            self.cell.take_pallet(request)
+            self.executor.start_plan(plan)
+        except Exception as exc:
+            self._refill_failed(f"Load {grade} 보충 시작 실패: {exc!r}")
             return
-        self.cell.take_pallet(request)
-        self.executor.start_plan(plan)
-        self.refill = dict(request, started_at=time, grab_dz=None, duration=plan.total_duration_sec)
-        self.notify(f"[intake] t={time:6.1f}s 팔레타이저: 보충 스택의 빈 팔레트를 Load {grade} 에 놓기 시작 "
+        self.refill = dict(request, started_at=time, duration=plan.total_duration_sec, lift_checked=False)
+        self.notify(f"[intake] t={time:6.1f}s 팔레타이저: 공급 컨베이어의 빈 팔레트를 v2 갈고리로 집어 Load {grade} 에 놓기 시작 "
                     f"(한 번에 {plan.total_duration_sec:.0f} s)")
 
     def _watch_refill(self, time: float) -> None:
         job = self.refill
-        if self.phase in CARRY_PHASES:                          # 든 팔레트를 공구 아래에 (잡은 순간의 높이 차를 유지)
-            x, y, z = self.planner.tool_world_xyz("arm_1", self.executor.current_q_deg)
-            base = z - job["pallet_top_tcp"] - job["pallet_height"]
-            if job["grab_dz"] is None:
-                job["grab_dz"] = (job["stack_top_z"] - job["pallet_height"]) - base
-            self.cell.hold_pallet(job["pallet"], (x, y, base + job["grab_dz"]))
+        pose = self.pose(job["pallet"])
+        if pose is None:
+            self._refill_failed("보충 팔레트 물리 자세를 읽지 못함")
+            return
+        if not job["lift_checked"] and self.phase in ("TEST_LIFT_VERIFY", "ASCEND_PICK_CLEAR", "SWING_TRANSFER", "SWING_TRANSFER_ARC_1"):
+            # 100 mm 시험 들기의 끝에서 실제 상승을 측정한다.
+            if self.phase != "TEST_LIFT_VERIFY" or self.executor.seg_elapsed >= 0.20:
+                rise = float(pose[0][2]) - (job["stack_top_z"] - job["pallet_height"])
+                if rise < 0.06 or self._tilt(pose) > 3.0:
+                    self._refill_failed(f"시험 들기 실패: 상승 {rise:.3f} m, 기울기 {self._tilt(pose):.1f}도")
+                    return
+                job["lift_checked"] = True
+                self.notify(f"[intake] 빈 팔레트 시험 들기 통과: {rise:.3f} m")
         if self.executor.active_plan is not None:
             return
-        self.refill = None
-        if self.executor.aborted_reason:
-            done = self.cell.refill_stand_in(job, time, f"중단됨: {self.executor.aborted_reason}")
-        else:
+        if self.executor.aborted_reason or not job["lift_checked"]:
+            self._refill_failed(f"보충 중단: {self.executor.aborted_reason or '시험 들기 미검증'}")
+            return
+        xyz = pose[0]
+        target = self.cell.dock_xy[job["grade"]]
+        error = math.hypot(float(xyz[0])-target[0], float(xyz[1])-target[1])
+        height = abs(float(xyz[2])-job["dock_floor"])
+        if error > 0.05 or height > 0.03 or self._tilt(pose) > 3.0:
+            self._refill_failed(f"내려놓기 실패: 위치 오차 {error:.3f} m, 높이 오차 {height:.3f} m")
+            return
+        try:
             done = self.cell.refilled(job["grade"], job["pallet"], time)
+        except Exception as exc:
+            self._refill_failed(f"보충 등록 실패: {exc!r}")
+            return
+        self.refill = None
         self._refill_done(job["grade"], done, time)
 
     def _refill_done(self, grade: str, job: Dict, time: float) -> None:
@@ -436,7 +495,7 @@ class Palletizer:
             return "드럼 자세를 읽지 못함"
         pick = order.get("pick_xy")
         pick_xy = (float(pick[0]), float(pick[1])) if pick else (float(pose[0][0]), float(pose[0][1]))
-        self._planning = dict(kind="remote", ticket=self._submit_palletize(pick_xy, grade, slot, info), order=order,
+        self._planning = dict(kind="remote", ticket=self._submit_palletize(pick_xy, grade, slot, info, drum["path"], pose), order=order,
                               drum=drum, info=info, grade=grade, slot=slot, pose=pose, pick=pick, pick_xy=pick_xy)
         return None
 
@@ -469,16 +528,19 @@ class Palletizer:
         if pose is None:
             return
         pick_xy = (float(pose[0][0]), float(pose[0][1]))                       # 드럼이 실제로 멈춘 자리에서 집습니다
-        self._planning = dict(kind="palletize", ticket=self._submit_palletize(pick_xy, grade, slot, info), drum=drum,
+        self._planning = dict(kind="palletize", ticket=self._submit_palletize(pick_xy, grade, slot, info, drum["path"], pose), drum=drum,
                               info=info, grade=grade, slot=slot, pose=pose)
         self._poll_plan(time, give_up)                          # 메인 스레드에서 계산했으면 (계산 프로세스를 못 쓸 때) 바로 시작
 
-    def _submit_palletize(self, pick_xy, grade: str, slot: int, info):
-        """ARM #1 적재 궤적을 계산 프로세스에 맡깁니다 (plan_worker). 계획기 사본에 집는 자리를 실어 보냅니다."""
+    def _submit_palletize(self, pick_xy, grade: str, slot: int, info, path: str, pose):
+        """ARM #1 적재 궤적을 계산 프로세스에 맡깁니다 (plan_worker). 계획기 사본에 집는 자리를 실어 보냅니다.
+        드럼 라벨이 팔레트 바깥을 보게 집을 때 공구를 틀고 이송 중에 돌립니다 (_label_outward)."""
         self.planner.clean_pickup_xy = pick_xy
+        tool_yaw, turn = self._label_outward(path, pose, slot)
         return self.plans.submit(self.planner.plan_arm1_palletize, (grade, slot),
                                  dict(drum_mass_kg=float(info.mass_kg), pallet_surface_z_m=self.spec.deck_top_z,
-                                      pickup_surface_z_m=self.line_spec.belt_z, transfer_sec=self.spec.transfer),
+                                      pickup_surface_z_m=self.line_spec.belt_z, transfer_sec=self.spec.transfer,
+                                      tool_yaw_deg=tool_yaw, place_turn_deg=turn),
                                  label=f"ARM #1 드럼 #{info.index}")
 
     def _busy_grade(self) -> Optional[str]:

@@ -51,6 +51,12 @@ def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots
     assert len(cfg["storage_zones"]["Q1"]["slots_xy"]) == 0
     assert len(cfg["storage_zones"]["Q2"]["slots_xy"]) == 2
     assert all(len(cfg["storage_zones"][z]["floor_slot_markers_xy"]) == 4 for z in ("A", "B", "Q1", "Q2"))
+    bounds = cfg["facility"]["bounds_m"]
+    assert all(
+        bounds["x_min"] <= x <= bounds["x_max"] and bounds["y_min"] <= y <= bounds["y_max"]
+        for zone in cfg["storage_zones"].values()
+        for x, y in zone["slots_xy"]
+    )
     assert cfg["enclosures"]["decon_booth"]["mode"] == "black_box"
 
     assert abs(m["arm1_pickup_m"] - 1.80) < 1e-6
@@ -416,8 +422,22 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     assert len(stage.prims) <= 1050, f"Keep enclosed scene prim budget bounded (got {len(stage.prims)})"
     assert "/World/Facility/WallDetails/HotCell_North_LeadGlass_Bezel_Header" in stage.prims
     assert "/World/Facility/WallDetails/HotCell_HEPA" in stage.prims
-    assert "/World/Facility/Doors/CleanAutoDoor/FrameHeader" in stage.prims
-    assert "/World/Facility/Doors/CleanAutoDoor/Bollard_WN_Post" in stage.prims
+    assert "/World/Facility/Doors/CleanAutoDoor/Frame" in stage.prims
+    assert "/World/Facility/Doors/CleanAutoDoor/Bollards_Post" in stage.prims
+    # [한글] ARM #1 펜스: 북쪽은 차폐 외벽이 대신하므로 패널이 없고, 남쪽 라이트 커튼 기둥은 있음
+    assert not any(p.startswith("/World/Facility/SafetyFence/ARM1/North_") for p in stage.prims)
+    assert any(p.startswith("/World/Facility/SafetyFence/ARM1/East_Panel") for p in stage.prims)
+    assert "/World/Facility/SafetyFence/ARM1/LightCurtains" in stage.prims
+    # 점검용 문 + ISO 14119 인터록 스위치, 뮤팅 표시등, 지게차 충돌 방지 볼라드
+    assert any(p.startswith("/World/Facility/SafetyFence/ARM1/East_Door") and p.endswith("_Interlock") for p in stage.prims)
+    assert "/World/Facility/SafetyFence/ARM1/MutingLamp_LoadA" in stage.prims
+    assert "/World/Facility/SafetyFence/ARM1/MutingLamp_LoadB" in stage.prims
+    assert "/World/Facility/SafetyFence/ARM1/MutingSensors" in stage.prims
+    assert "/World/Facility/SafetyFence/ARM1/MutingSensorBrackets" in stage.prims
+    for name in ("LoadA", "LoadB"):                                    # 레이저 시각화
+        assert f"/World/Facility/SafetyFence/ARM1/CurtainRays_{name}" in stage.prims
+        assert f"/World/Facility/SafetyFence/ARM1/MutingRays_{name}" in stage.prims
+    assert "/World/Facility/SafetyFence/ARM1/Bollards" in stage.prims
     assert "/World/Facility/Conveyors/Mainline_Intake_Belt" in stage.prims
     assert "/World/Facility/Conveyors/Bypass_South_ShieldHood" in stage.prims
 
@@ -865,3 +885,19 @@ def test_arm1_far_to_near_slots_standalone_patrol_and_radiation_shielding():
         door_ctrl.step(0.1)
         assert door_ctrl.check_airlock_invariant()
     assert patrol.stage_idx >= 5  # Reached inside/past Patrol Airlock cleanly!
+
+
+def test_merged_parts_geometry_keeps_box_and_cylinder_bounds():
+    """[한글] 정적 부품 병합 Mesh: 상자 · 원기둥의 범위가 원래 Cube · Cylinder 와 같다."""
+    from facility.facility_builder import _merged_parts_geometry
+
+    points, counts, indices = _merged_parts_geometry(
+        boxes=[((1.0, 2.0, 0.5), (0.2, 0.4, 1.0))],
+        cyls=[((5.0, 0.0, 1.0), 0.1, 2.0, "Y")],
+    )
+    assert len(counts) == 6 + 2 + 12 and sum(counts) == len(indices)
+    assert max(indices) == len(points) - 1
+    box, cyl = points[:8], points[8:]
+    assert min(p[0] for p in box) == pytest.approx(0.9) and max(p[2] for p in box) == pytest.approx(1.0)
+    assert min(p[1] for p in cyl) == pytest.approx(-1.0) and max(p[1] for p in cyl) == pytest.approx(1.0)
+    assert max(p[0] for p in cyl) == pytest.approx(5.1) and max(p[2] for p in cyl) <= 1.1 + 1e-9

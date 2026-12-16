@@ -211,6 +211,7 @@ while [[ $# -gt 0 ]]; do
         --seed) SEED="${2:?--seed 뒤에 숫자가 필요합니다}"; shift ;;
         --port) PORT="${2:?--port 뒤에 숫자가 필요합니다}"; shift ;;
         --rebuild) REBUILD=1 ;;
+        --cutaway-roof) BUILD_ARGS+=(--cutaway-roof) ;;
         --no-monitor) USE_MONITOR=0 ;;
         --monitor-port) MONITOR_PORT="${2:?--monitor-port 뒤에 숫자가 필요합니다}"; shift ;;
         --no-browser) OPEN_BROWSER=0 ;;
@@ -314,13 +315,14 @@ FACILITY_STALE=0     # 시설 빌더나 시설 설정이 내보낸 USD 보다 �
 if [[ -f "$FACILITY_USD" ]]; then
     for source in "$SCENE_DIR/facility/facility_builder.py" "$SCENE_DIR/facility/layout_spec.py" \
                   "$SCENE_DIR/facility/mockup_pallet_factory.py" "$SCENE_DIR/facility/sim_runner.py" \
-                  "$SCENE_DIR/facility/config/facility_zones.yaml"; do
+                  "$SCENE_DIR/facility/config/facility_zones.yaml" "$FEATURE_DIR/intake_line.sh"; do
         [[ "$source" -nt "$FACILITY_USD" ]] && FACILITY_STALE=1
     done
 fi
 if [[ ! -f "$FACILITY_USD" || $FACILITY_STALE -eq 1 ]]; then
     say "시설 USD 를 내보냅니다 (facility/facility.usd, 1 분쯤)"
     "$ISAAC_PYTHON" "$SCENE_DIR/facility/sim_runner.py" --no-ros2 --only scene --headless --duration-sec 1 \
+        --no-radiation-field \
         --export-usd "$FACILITY_USD" > "$LOG_DIR/facility_export.log" 2>&1 \
         || die "시설 USD 를 내보내지 못했습니다. 기록: $LOG_DIR/facility_export.log"
 fi

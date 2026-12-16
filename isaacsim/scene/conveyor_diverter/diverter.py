@@ -198,6 +198,16 @@ class DiverterSpec:
             pieces.append((start, half))
         return pieces
 
+    def pickup_guides(self) -> List[Box]:
+        """ARM #1 픽업 지점의 깔때기 · 평행 레일 · 멈춤판 (본선 끝 정지가 있는 첫 분기점만). pickup_guide.py"""
+        if not self.owns_main or self.end_stop is None:
+            return []
+        from .pickup_guide import guide_boxes
+
+        return guide_boxes("Pickup", self.world_xy, self.heading_deg(1.0, 0.0), self.downstream,
+                           rim_radius=self.drum_rim_radius, outer_t=self.rail_center - self.rail_thickness / 2.0,
+                           half_width=self.half_width, belt_z=self.belt_z)
+
     def rails(self) -> List[Box]:
         c, h, w = self.rail_center, self.rail_thickness / 2.0, self.half_width
         z0, z1 = self.belt_z + 0.01, self.belt_z + 0.01 + self.rail_height

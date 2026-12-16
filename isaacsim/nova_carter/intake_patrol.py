@@ -10,7 +10,8 @@ ROS 2 토픽 이름 앞부분은 /nova_carter 입니다 (Nav2 · patrol 노드 �
   ros           PatrolSimControlLink (/patrol/sim/*): Nav2 + /patrol/{manager, navigator, inspector} 노드가 몰음
                 (다른 셸에서 ros2 launch nuclear_fleet_nav patrol.launch.py, ROS_DOMAIN_ID 를 같게)
 을 돌립니다. 이 쪽이 움직이는 문은 순찰 에어록 두 개 (patrol_airlock_north / south) 뿐이고, 청정 자동문은 지게차 셀
-(conveyor_diverter/forklift_cell.py) 이 맡습니다. Carter 는 지게차가 2.6 m 안에 오면 서고 (StandalonePatrolPlanner),
+(conveyor_diverter/forklift_cell.py) 이 맡습니다. Carter 는 지게차가 2.6 m 안에 오면 서고, 지게차가 임무 중이면 가장 가까운
+에어락 안으로 비켜 섭니다 (StandalonePatrolPlanner, forklift_busy).
 지게차는 Carter 가 길 앞을 막으면 서서 다시 계획합니다 (forklift_cell.set_other_robots).
 
 INTAKE_PATROL (intake_line.sh --patrol) = on (= local) | ros | off.  patrol_mode, lidar_mode, door_specs 는 Isaac Sim 없이 씁니다.
@@ -244,7 +245,8 @@ class IntakePatrol:
         self.notify(f"[intake] 순찰 Nova Carter 준비 ({'내장 순찰' if self.mode == 'local' else 'ROS 2 Nav2 순찰 노드'}), "
                     f"에어록 문 {sorted(self._door_ops) or '없음'}")
 
-    def update(self, time: float, *, forklift_xy: Optional[Tuple[float, float]] = None, estop: bool = False) -> None:
+    def update(self, time: float, *, forklift_xy: Optional[Tuple[float, float]] = None, forklift_busy: bool = False,
+               estop: bool = False) -> None:
         if self.failed is not None:
             return
         if self.runtime is None:
@@ -272,7 +274,8 @@ class IntakePatrol:
             dose = out.get("dose") or {}
             self._dose = float(dose.get("dose_msvh", self._dose))
             if self.rig is not None:
-                status = self.rig.step(dt, door_ctrl=self.door_ctrl, forklift_xy=forklift_xy, ambient_dose_msvh=self._dose,
+                status = self.rig.step(dt, door_ctrl=self.door_ctrl, forklift_xy=forklift_xy, forklift_busy=forklift_busy,
+                                       ambient_dose_msvh=self._dose,
                                        hold=bool(estop or self.runtime.estop_active or self.runtime.watchdog_hold))
                 self.state = str(status.get("state", self.state)) if isinstance(status, dict) else self.state
                 xy, _ = self.rig.get_world_xy_and_yaw()

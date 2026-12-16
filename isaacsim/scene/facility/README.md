@@ -40,7 +40,7 @@ ROS_DOMAIN_ID=129 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
 
 # 5) 단위 테스트 (ROS 2 미포함 순수 Python 격리 검증)
 env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
-  python3 -m pytest -q isaacsim/scene/facility/test_facility.py
+  python3 -m pytest -q isaacsim/scene/facility/test_facility.py isaacsim/scene/facility/tests/test_safety_fence.py
 
 # 6) 선택형 물리 반입 라인(--intake-line) 통합 실행 (conveyor_diverter + intake_inspection 연동)
 env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
@@ -59,6 +59,24 @@ env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
   - `--intake-count N`: 반입 드럼 수 제한 (미지정 시 `drum_mix.yaml` 기본값)
   - `--intake-line-interval-sec SEC`: 반입 라인 투입 간격 (미지정 시 `drum_mix.yaml` 기본값)
   - 단위 테스트: `python3 -m pytest -q isaacsim/scene/facility/tests/test_intake_line_bridge.py`
+
+## ARM #1 안전 펜스와 뮤팅 라이트 커튼 (`safety_fence.py`)
+
+설정은 `config/facility_zones.yaml` 의 `cells.kuka_1_sorter.safety_fence` 입니다 (`ros2_ws/src/nuclear_fleet_nav/config/`, `ros2_ws/src/nuclear_manager/config/` 와 같은 내용). 바꾸면 Nav2 지도를 `generate_facility_map` 으로 다시 만듭니다 (펜스 막힌 변 · 볼라드가 지도에 들어감). KS B ISO 10218-2 · ISO 13857 · ISO 14119 를 참고해 배치했습니다.
+
+| 항목 | 값 |
+| --- | --- |
+| 펜스 | `rect_xy` [11.55, 21.00, 17.65, 27.20] (로봇 작업 반경 2.55 m + 0.5 m 바깥), 높이 2.0 m, 하단 틈새 0.10 m (≤ 0.18 m), 반투명 철망 패널 + 기둥 (정적 충돌) |
+| 벽 쪽 | 북쪽은 차폐 외벽이 방호 울을 대신해 펜스 없음 (`wall_sides`) |
+| 지게차 출입구 | 남쪽, 적재 자리마다 하나: Load A x 12.60 ~ 14.58, Load B x 14.62 ~ 16.60 (폭 1.98 m) |
+| 뮤팅 라이트 커튼 | 출입구마다 투광 · 수광 기둥, 뮤팅 센서 4 개 (커튼 선 바깥 S1 · S2, 안쪽 S3 · S4, 선에서 0.30 · 0.60 m, 높이 0.5 m), 뮤팅 표시등 (뮤팅 중에만 켬). 레이저 빔은 보이기만 함 (충돌 없음) |
+| 그 밖의 개구부 | 서쪽 본선 컨베이어 (y 23.40 ~ 24.60), 북벽 팔레트 공급 투입구. 사람 침입 방호는 아직 없음 |
+| 점검용 문 | 동쪽 y 21.60 ~ 22.50, 바깥으로 열림, ISO 14119 잠금 인터록 스위치 (닫힌 상태만 모델링, 지도에서는 벽) |
+| 충돌 방지 볼라드 | 남쪽 펜스 바깥 모서리 (11.70, 20.85) · (17.50, 20.85), 높이 1.2 m |
+
+뮤팅 판정 (`MutingLightCurtain`, 순수 파이썬): 이웃 센서가 `t_seq_min_s` ~ `t_seq_max_s` 차이로 차례로 가려지면 뮤팅, 센서가 모두 풀리면 끝, `max_mute_s` 초과 또는 뮤팅 없이 커튼이 가려지면 보호정지 (커튼이 빈 뒤 `reset_after_clear_s` 에 리셋 = 시뮬레이션 대역). 반입 라인에서는 커튼 A · B 중 하나라도 감지하면 ARM #1 이 멈춥니다 (`conveyor_diverter/README.md` 의 "인터록"). 시설 실행기(`sim_runner.py`)의 Forklift B 에는 커튼을 아직 잇지 않았습니다.
+
+정적 부품 병합: `_add_merged_parts` 는 같은 재질의 정적 상자 · 원기둥을 Mesh 하나로 만듭니다 (문틀 · 볼라드 · RPM 모니터, 셔터 레일 · 롤 후드, 컨베이어 다리 · 롤러, 펜스 기둥 · 센서 · 레이저). 충돌이 있는 펜스 기둥 · 볼라드는 삼각형 메시 충돌(정적 전용)입니다.
 
 ## ROS 2 통합 실행
 

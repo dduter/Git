@@ -63,6 +63,12 @@ ARM_JOINT_NAMES: Tuple[str, ...] = ("J1", "J2", "J3", "J4", "J5", "J6")
 HOOK_JOINT_NAMES: Tuple[str, ...] = ("hook_1_joint", "hook_2_joint", "hook_3_joint", "hook_4_joint")
 ARM_MOUNT_PLINTH_Z_M: float = 0.35
 GRID_ALIGNED_TOOL_YAW_DEG: float = 0.0  # Keeps 4 diagonal hooks at 45 deg to X/Y pallet grid (+35 mm C7 clearance)
+# [한글] ARM #1 이 든 물체를 돌리는 속도 상한 (smoothstep 최고 속도). 갈고리는 드럼 테를 마찰로 잡으므로 공중에서 드럼이 빨리
+# 돌면 미끄러져 놓칩니다 (2026-12-16 라벨 정렬 180 도를 4 s 에 돌려 드럼을 떨어뜨림: 최고 약 67 도/s).
+#   LOAD_SPIN_PEAK_DEG_S  든 물체의 월드 yaw 변화 (도구가 아래를 볼 때 = J1 + J6 변화)
+#   J6_PEAK_DEG_S         손목 J6 관절 자체
+LOAD_SPIN_PEAK_DEG_S: float = 25.0
+J6_PEAK_DEG_S: float = 60.0
 FANUC_ARM_YELLOW_RGB: Tuple[float, float, float] = (0.97, 0.78, 0.02)
 FANUC_JOINT_BLACK_RGB: Tuple[float, float, float] = (0.08, 0.08, 0.09)
 HIGH_CLEARANCE_EE_Z_WORLD_M: float = 2.38  # Drum bottom = 1.296m (> 1.194m standing drums + 102mm; > 0.65m conveyor + 646mm!)
@@ -357,6 +363,21 @@ class DualFanucSafetyPlanner:
         return GRID_ALIGNED_TOOL_YAW_DEG + (float(tool_yaw_deg) - GRID_ALIGNED_TOOL_YAW_DEG + 45.0) % 90.0 - 45.0
 
     @staticmethod
+    def label_outward_turn(slot_index: int, label_world_deg: float) -> Tuple[float, float]:
+        """[한글] 팔레트에 놓을 때 드럼 라벨이 바깥을 보게 하는 (집을 때 공구 yaw, 이송 중 돌릴 각) (월드, 도).
+
+        팔레트 북쪽 두 자리(2, 3)는 라벨이 북(+Y, 90 도), 남쪽 두 자리(0, 1)는 남(-Y, -90 도)을 봅니다.
+        label_world_deg = 지금(픽업 지점에서) 라벨이 보는 월드 방위. 드럼을 turn 만큼 돌려 놓고, 갈고리는 90 도마다
+        같으므로 집을 때 공구를 -turn 쪽으로 틀어 두면 놓을 때 공구 yaw 는 평소(격자 정렬)와 같습니다
+        (이웃 드럼과의 갈고리 여유가 바뀌지 않음).
+        """
+        if not 0 <= int(slot_index) < len(SAFE_2X2_SLOT_OFFSETS_XY):
+            raise ValueError(f"slot_index must be in 0..3, got {slot_index}")
+        target = 90.0 if SAFE_2X2_SLOT_OFFSETS_XY[int(slot_index)][1] > 0.0 else -90.0
+        turn = (target - float(label_world_deg) + 180.0) % 360.0 - 180.0
+        return GRID_ALIGNED_TOOL_YAW_DEG - turn, turn
+
+    @staticmethod
     def _point_to_segment_dist_xy(
         pt: Tuple[float, float],
         a: Tuple[float, float],
@@ -482,7 +503,10 @@ class DualFanucSafetyPlanner:
         standby_q_deg: Optional[np.ndarray] = None,
         tool_yaw_deg: Optional[float] = None,
         place_turn_deg: float = 0.0,
+        line_speed_scale: float = 1.0,
     ) -> ArmTrajectoryPlan:
+        # line_speed_scale: speeds up the free vertical line moves only (not the 0.05 m/s contact zone or the test lift)
+        fast = max(0.1, float(line_speed_scale))
         yaw_deg = self.tool_yaw(tool_yaw_deg)  # kept from pick to place: the load is not turned on the way,
         yaw_place_deg = yaw_deg + float(place_turn_deg)  # unless place_turn_deg asks for it (world yaw, + = counter-clockwise)
         ok, reason, _ = self.validate_drum_payload(drum_mass_kg)
@@ -514,6 +538,11 @@ class DualFanucSafetyPlanner:
             if arm1:
                 # Smoothstep peaks at 1.5 × average speed. Limit J1 to 80% of 80°/s.
                 seconds = max(seconds, 1.5 * abs(end[0] - start[0]) / 64.0)
+                # 손목 J6 와, 들고 있는 물체가 공중에서 도는 속도 (J1 + J6) 를 제한합니다
+                seconds = max(seconds, 1.5 * abs(end[5] - start[5]) / J6_PEAK_DEG_S)
+                if abs(hook - HOOK_TARGETS_M["grip"]) < 1e-9:                # 들고 있을 때만
+                    spin = abs((end[0] - start[0]) + (end[5] - start[5]))
+                    seconds = max(seconds, 1.5 * spin / LOAD_SPIN_PEAK_DEG_S)
             return _smoothstep_segment(name, start, end, seconds, hook)
 
         pick_desc = K.line_down(
@@ -597,6 +626,44 @@ class DualFanucSafetyPlanner:
                 place_desc = [{**q, "J6": q["J6"] + 360.0 * turn} for q in place_desc]
                 q_place_start = _q_dict_to_arr(place_desc[0])
 
+        if task_type == "PALLET_REFILL":
+            # 빈 팔레트와 v2 갈고리는 90 도마다 같은 모양이므로, 내려놓을 때 J6 를 90 도 단위로 골라
+            # 들어 올린 손목 각도에서 가장 적게 돌도록 합니다 (팔레트를 들고 크게 회전하지 않게).
+            wrist_index = ARM_JOINT_NAMES.index("J6")
+            wrist = self.chain["joints"][wrist_index]
+            angles = [q["J6"] for q in place_desc]
+            first = math.ceil((wrist["lower_deg"] - min(angles)) / 90.0)
+            last = math.floor((wrist["upper_deg"] - max(angles)) / 90.0)
+            turn = min(range(first, last + 1), key=lambda n: abs(angles[0] + 90.0 * n - q_up_end[wrist_index]))
+            if turn:
+                place_desc = [{**q, "J6": q["J6"] + 90.0 * turn} for q in place_desc]
+                q_place_start = _q_dict_to_arr(place_desc[0])
+            if swing_segs:                                      # 중간점 손목도 두 끝의 가운데로 (한 방향으로 조금만)
+                q_mid = np.array(swing_segs[0].joints_deg[-1], dtype=float)
+                q_mid[wrist_index] = 0.5 * (q_up_end[wrist_index] + q_place_start[wrist_index])
+                swing_segs[0] = move("SWING_TRANSFER_ARC_1", q_up_end, q_mid, safe_transfer_sec * 0.5, h_grip)
+                transfer_start = q_mid
+
+        if task_type == "PALLETIZE_CLEAN":
+            # [한글] 드럼을 돌려 놓을 때 (라벨 정렬): 같은 자세가 되는 J6 (360 도 단위) 중 손목이 가장 적게 도는 것을 고르고,
+            # 드럼이 공중에서 도는 양(J1 + J6)을 두 호에 반씩 나눠 한 구간에 몰리지 않게 합니다 (LOAD_SPIN_PEAK_DEG_S).
+            wrist_index = ARM_JOINT_NAMES.index("J6")
+            wrist = self.chain["joints"][wrist_index]
+            angles = [q["J6"] for q in place_desc]
+            first = math.ceil((wrist["lower_deg"] - min(angles)) / 360.0)
+            last = math.floor((wrist["upper_deg"] - max(angles)) / 360.0)
+            if first <= last:
+                turn = min(range(first, last + 1), key=lambda n: abs(angles[0] + 360.0 * n - q_up_end[wrist_index]))
+                if turn:
+                    place_desc = [{**q, "J6": q["J6"] + 360.0 * turn} for q in place_desc]
+                    q_place_start = _q_dict_to_arr(place_desc[0])
+            if swing_segs:
+                q_mid = np.array(swing_segs[0].joints_deg[-1], dtype=float)
+                spin = (q_place_start[0] - q_up_end[0]) + (q_place_start[wrist_index] - q_up_end[wrist_index])
+                q_mid[wrist_index] = q_up_end[wrist_index] + 0.5 * spin - (q_mid[0] - q_up_end[0])
+                swing_segs[0] = move("SWING_TRANSFER_ARC_1", q_up_end, q_mid, safe_transfer_sec * 0.5, h_grip)
+                transfer_start = q_mid
+
         if swing_segs:
             swing_segs.append(move("SWING_TRANSFER_ARC_2", transfer_start, q_place_start, safe_transfer_sec * 0.5, h_grip))
         else:
@@ -608,19 +675,19 @@ class DualFanucSafetyPlanner:
                 self.chain,
                 "DESCEND_PICK",
                 pick_desc,
-                lambda z: 0.05 if z < (z_close_loc + 0.05) else 0.14,
+                lambda z: 0.05 if z < (z_close_loc + 0.05) else 0.14 * fast,
                 h_open,
             ),
             _hold_segment("CLOSE_HOOKS", _q_dict_to_arr(pick_desc[-1]), 1.6, h_grip),
             _time_param_line_segment(self.chain, "TEST_LIFT_ASCENT", pick_up_1, lambda _z: 0.08, h_grip),
             _hold_segment("TEST_LIFT_VERIFY", _q_dict_to_arr(pick_up_1[-1]), 0.45, h_grip, is_test_lift_check=True),
-            _time_param_line_segment(self.chain, "ASCEND_PICK_CLEAR", pick_up_2, lambda _z: 0.16, h_grip),
+            _time_param_line_segment(self.chain, "ASCEND_PICK_CLEAR", pick_up_2, lambda _z: 0.16 * fast, h_grip),
             *swing_segs,
             _time_param_line_segment(
                 self.chain,
                 "DESCEND_PLACE_ZERO_DROP",
                 place_desc,
-                lambda z: 0.05 if z < (z_contact_loc + 0.05) else 0.18,
+                lambda z: 0.05 if z < (z_contact_loc + 0.05) else 0.18 * fast,
                 h_grip,
             ),
             _hold_segment("RELEASE_HOOKS", _q_dict_to_arr(place_desc[-1]), 1.4, h_rel),
@@ -628,7 +695,7 @@ class DualFanucSafetyPlanner:
                 self.chain,
                 "RETREAT_VERTICAL",
                 list(reversed(place_desc)),
-                lambda _z: 0.16,
+                lambda _z: 0.16 * fast,
                 h_rel,
             ),
             move("RETURN_STANDBY", _q_dict_to_arr(place_desc[0]), q_zero, 2.4, h_open),
@@ -674,8 +741,13 @@ class DualFanucSafetyPlanner:
         pallet_surface_z_m: float = 0.31,
         pickup_surface_z_m: float = 0.65,
         transfer_sec: float = 4.0,
+        tool_yaw_deg: Optional[float] = None,
+        place_turn_deg: float = 0.0,
     ) -> ArmTrajectoryPlan:
-        """Plan `ARM #1` Clean 2x2 palletizing from `CleanPickup` onto `Load A` or `Load B`."""
+        """Plan `ARM #1` Clean 2x2 palletizing from `CleanPickup` onto `Load A` or `Load B`.
+
+        `tool_yaw_deg` / `place_turn_deg` turn the drum on the way (see `label_outward_turn`).
+        """
         g = grade.upper()
         if g not in ("A", "B"):
             raise ValueError(f"ARM #1 clean palletizer accepts grade 'A' or 'B', got {grade!r}")
@@ -691,6 +763,8 @@ class DualFanucSafetyPlanner:
             pick_approach_z_world_m=HIGH_CLEARANCE_EE_Z_WORLD_M,
             place_xy=place_xy,
             place_floor_z_m=pallet_surface_z_m,
+            tool_yaw_deg=tool_yaw_deg,
+            place_turn_deg=place_turn_deg,
             place_approach_z_world_m=HIGH_CLEARANCE_EE_Z_WORLD_M,
             drum_mass_kg=drum_mass_kg,
             release_mode="open",
@@ -710,6 +784,7 @@ class DualFanucSafetyPlanner:
         pallet_top_tcp_m: float = 0.260,
         pallet_mass_kg: float = 55.0,
         transfer_sec: float = 5.0,
+        line_speed_scale: float = 1.0,
     ) -> ArmTrajectoryPlan:
         """Plan `ARM #1` moving the top empty pallet of `arm1_pallet_stack` onto an emptied `Load A` / `Load B` dock.
 
@@ -740,6 +815,8 @@ class DualFanucSafetyPlanner:
             transfer_sec=transfer_sec,
             lid_seal_on_complete=False,
             standby_q_deg=self.arm1_standby_joints(),
+            tool_yaw_deg=45.0,
+            line_speed_scale=line_speed_scale,
         )
 
     def plan_arm2_overpack(
@@ -1080,7 +1157,7 @@ def spawn_overpack_on_1x1_pallet_unit(
     Returns `(unit_translate_op, overpack_prim_path)` so the entire pallet+overpack assembly glides
     kinematically along `SouthOverpack_In` rollers as one unit!
     """
-    from pxr import Gf, Sdf, UsdGeom, UsdShade
+    from pxr import Gf, UsdGeom, UsdPhysics
     from isaacsim.core.utils.stage import add_reference_to_stage
 
     unit_xf = UsdGeom.Xform.Define(stage, unit_prim_path)
@@ -1088,45 +1165,19 @@ def spawn_overpack_on_1x1_pallet_unit(
     t_op = unit_xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble)
     t_op.Set(Gf.Vec3d(float(xyz[0]), float(xyz[1]), float(xyz[2])))
 
-    # Matte dark-steel/hardwood 1x1 pallet material (`collide=False` visual assembly while gliding on rollers)
-    mat_path = "/World/Facility/Looks/AutoSupplyOverpackPallet"
-    mat_prim = stage.GetPrimAtPath(mat_path)
-    if not (mat_prim and mat_prim.IsValid()):
-        mat = UsdShade.Material.Define(stage, mat_path)
-        sh = UsdShade.Shader.Define(stage, f"{mat_path}/Shader")
-        sh.CreateIdAttr("UsdPreviewSurface")
-        sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.24, 0.26, 0.29))
-        sh.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.08)
-        sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.86)
-        mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
-    else:
-        mat = UsdShade.Material(mat_prim)
+    # [한글] 지게차 Load A/B 팔레트와 같은 모양. 충돌체는 만들되 꺼 둔다:
+    #        출고 도크에 서 있는 동안만 sim_runner 가 켠다 (롤러로 흘러가거나 지게차가 나를 때는 꺼짐).
+    from forklift_b.forklift_rig import build_4way_dynamic_pallet_usd
 
-    plank_h = 0.026
-    blk_h = float(pallet_height_m) - plank_h
-    for idx, py in enumerate((-0.44, -0.22, 0.0, 0.22, 0.44)):
-        c = UsdGeom.Cube.Define(stage, f"{unit_prim_path}/Pallet1x1_TopSlat_{idx}")
-        c.CreateSizeAttr(1.0)
-        cxf = UsdGeom.Xformable(c)
-        cxf.AddTranslateOp().Set(Gf.Vec3d(0.0, py, float(pallet_height_m) - plank_h / 2.0))
-        cxf.AddScaleOp().Set(Gf.Vec3f(float(pallet_size_xy_m), 0.17, plank_h))
-        UsdShade.MaterialBindingAPI.Apply(c.GetPrim()).Bind(mat)
-
-    edge = float(pallet_size_xy_m) / 2.0 - 0.075
-    for ix, bx in enumerate((-edge, 0.0, edge)):
-        sk = UsdGeom.Cube.Define(stage, f"{unit_prim_path}/Pallet1x1_BottomSkid_{ix}")
-        sk.CreateSizeAttr(1.0)
-        sxf = UsdGeom.Xformable(sk)
-        sxf.AddTranslateOp().Set(Gf.Vec3d(bx, 0.0, 0.010))
-        sxf.AddScaleOp().Set(Gf.Vec3f(0.13, float(pallet_size_xy_m), 0.020))
-        UsdShade.MaterialBindingAPI.Apply(sk.GetPrim()).Bind(mat)
-        for iy, by in enumerate((-edge, 0.0, edge)):
-            bk = UsdGeom.Cube.Define(stage, f"{unit_prim_path}/Pallet1x1_Block_{ix}_{iy}")
-            bk.CreateSizeAttr(1.0)
-            bxf = UsdGeom.Xformable(bk)
-            bxf.AddTranslateOp().Set(Gf.Vec3d(bx, by, blk_h / 2.0 + 0.010))
-            bxf.AddScaleOp().Set(Gf.Vec3f(0.13, 0.13, blk_h - 0.010))
-            UsdShade.MaterialBindingAPI.Apply(bk.GetPrim()).Bind(mat)
+    pallet_path = f"{unit_prim_path}/Pallet1x1"
+    build_4way_dynamic_pallet_usd(
+        stage, pallet_path, (0.0, 0.0), size_xy_m=float(pallet_size_xy_m),
+        block_h_m=float(pallet_height_m) - 0.03 - 0.026, deck_h_m=0.026,
+        lip_rgb=(0.86, 0.60, 0.10), rim_h_m=0.06, rigid=False,
+    )
+    for prim in stage.GetPrimAtPath(pallet_path).GetChildren():
+        if prim.HasAPI(UsdPhysics.CollisionAPI):
+            UsdPhysics.CollisionAPI(prim).CreateCollisionEnabledAttr().Set(False)
 
     op_prim_path = f"{unit_prim_path}/Overpack320L"
     op_usd = DRUM_BAND_DIR / "overpack_320L.usd"
@@ -1379,6 +1430,8 @@ class FacilityDualArmRig:
         self._active_overpack_t_op = None
         self._exiting_overpack_t_op = None
         self._exiting_overpack_xy: Optional[List[float]] = None
+        self.exit_dock_occupied: bool = False      # sim_runner 가 매 프레임 갱신: 도크에 통/지게차가 있음
+        self.outfeed_pending: bool = False         # 밀봉 완료된 통이 핫셀에서 도크가 비기를 기다리는 중
         self._supplying_overpack_xy: Optional[List[float]] = None
         self._overpack_unit_seq: int = 1
         self._arm2_prev_completed: int = 0
@@ -1826,6 +1879,10 @@ class FacilityDualArmRig:
         load_xy = self.planner.overpack_load_xy
         if self._active_overpack_t_op is None:
             return
+        if self.exit_dock_occupied or self._exiting_overpack_t_op is not None:
+            self.outfeed_pending = True
+            return
+        self.outfeed_pending = False
         op_prim = self.stage.GetPrimAtPath(self.hotcell_overpack_prim_path)
         if op_prim and op_prim.IsValid():
             try:
@@ -1886,6 +1943,9 @@ class FacilityDualArmRig:
                     self.pending_arm3_lid_seals += 1
                 else:
                     self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
+
+        if self.outfeed_pending and not self.exit_dock_occupied:
+            self._trigger_overpack_outfeed_and_resupply(door_ctrl=door_ctrl)
 
         if self._exiting_overpack_t_op is not None and self._exiting_overpack_xy is not None:
             dx = float(exit_xy[0]) - self._exiting_overpack_xy[0]

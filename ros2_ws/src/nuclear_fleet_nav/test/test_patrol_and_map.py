@@ -145,3 +145,31 @@ def test_alara_q_safe_retreat_and_speed_limits_on_36x20m_facility(configs):
     assert safety.compute_zone_speed_limit(28.5, 14.82) == pytest.approx(0.45)
     assert safety.compute_zone_speed_limit(29.2, 14.82) == pytest.approx(0.45)
     assert safety.compute_zone_speed_limit(33.6, 15.80) == pytest.approx(0.45)
+
+
+def test_arm1_safety_fence_blocks_map_except_openings(configs):
+    """ARM #1 안전 펜스: 막힌 변은 점유, 라이트 커튼(지게차 진입) · 컨베이어 통과 구간은 비어 있음."""
+    zones, _ = configs
+    fence = zones["cells"]["kuka_1_sorter"]["safety_fence"]
+    x0, y0, x1, y1 = fence["rect_xy"]
+    grid = build_facility_map(zones, resolution=0.05)
+    # 동쪽 변 전체와 남쪽 라이트 커튼 바깥 구간은 막힘
+    for y in (21.5, 23.0, 25.5, 26.8):
+        assert not grid.is_free(x1, y)
+    assert not grid.is_free(12.00, y0) and not grid.is_free(17.20, y0)
+    # 남쪽 뮤팅 라이트 커튼 출입구 (Load A, Load B 하나씩)는 비어 있고, 사이 칸막이는 막힘
+    for x in (13.0, 14.0, 15.2, 16.2):
+        assert grid.is_free(x, y0)
+    assert not grid.is_free(14.60, y0)
+    # 북쪽은 차폐 외벽이 대신함: 펜스 변을 따로 그리지 않고, 동 · 서 변은 벽 안쪽 면까지 이어짐
+    from nuclear_fleet_nav.map_generator import fence_wall_rects
+
+    assert "north" in fence["wall_sides"]
+    rects = fence_wall_rects(fence)
+    assert not any(abs((r[2] + r[3]) / 2.0 - y1) < 1e-6 and (r[1] - r[0]) > 1.0 for r in rects)
+    assert max(r[3] for r in rects) >= y1
+    # 점검용 문은 닫힌 벽, 볼라드는 점유
+    door = next(o for o in fence["openings"] if o["kind"] == "door")
+    assert not grid.is_free(x1, (door["from"] + door["to"]) / 2.0)
+    for bx, by in fence["bollards_xy"]:
+        assert not grid.is_free(bx, by)

@@ -27,7 +27,8 @@ scene/
 │                                 물리 벨트, 분기점 두 곳(우회 터널 · 제염)의 광전 센서(Lightbeam Sensor)와 스윙 암, 끝 구간 정지(끝 빔 → 벨트 정지), 드럼 투입,
 │                                 모델 연동 실행 (diverter*.py, line_runtime.py, intake_line_behavior.py, build_intake_line.py, open_intake_line.py)
 │                                 · 본선 끝 팔레타이저: ARM #1 이 드럼을 집어 팔레트에 쌓음 (palletizer*.py, pickup_camera.py, pallet_camera.py)
-│                                 · 팔레트 교체: Forklift C 가 꽉 찬 팔레트를 저장 구역으로 (forklift_c/goal_nav 주행), ARM #1 이 빈 팔레트 보충 (forklift_cell*.py, config/forklift.yaml).
+│                                 · 팔레트 교체: Forklift C 가 꽉 찬 팔레트를 저장 구역으로 (forklift_c/goal_nav 주행, 적재 자리에서 2.50 m 곧게 후진), ARM #1 이 공급 컨베이어의 빈 팔레트 보충 (forklift_cell*.py, config/forklift.yaml).
+│                                 · pickup_guide.py: 벨트 끝 픽업 가이드 (깔때기 · 평행 레일 · 멈춤판, ARM #1 · ARM #2), steel_pallet_v2.py: v2 갈고리 진입구가 있는 강철 팔레트
 │                                   주행 계산은 forklift_drive.py (--control ros 면 ROS 2 노드 forklift_node.py 가)
 │                                 · 순찰: Nova Carter 를 함께 띄움 (nova_carter/intake_patrol.py, --patrol on|ros|off)
 │                                 · 재포장: 우회 터널 굽이 · 핫셀 받침 정지 빔 · ARM #2 가 상단 RGB-D 카메라(못 쓰면 위치 측정 커튼)로 잰 자리에서 집어 오버팩에 넣음
@@ -47,8 +48,10 @@ scene/
 ├── facility/                     43.2 m × 28 m 시설 씬 빌더와 실행기 (순찰 개편 + 북쪽 4 m 확장 맵)
 │   ├── config/                   구역 · 드럼 규격 yaml (ros2_ws/src/nuclear_fleet_nav/config · ros2_ws/src/nuclear_manager/config 와 같은 내용)
 │   ├── facility_builder.py 외    빌더, 자동문, 컨베이어, 팔레트, 평면도 렌더
+│   ├── safety_fence.py           ARM #1 안전 펜스 기하 · 뮤팅 라이트 커튼 판정 (Isaac Sim 없이 import)
 │   ├── sim_runner.py             Isaac Sim 실행 진입점
-│   └── test_facility.py          단위 테스트
+│   ├── test_facility.py          단위 테스트
+│   └── tests/                    반입 라인 연결 · 팔레트 배치 · 작업 위치 비전 · 펜스 · 뮤팅 단위 테스트
 ├── launch/radiation.sh           방사선 필드 데모 실행
 ├── scripts/radiation_demo.py     방사선 필드와 계측기 프로브를 Isaac Sim에 그리는 코드
 ├── config/                       radiation.yaml, isaac.env

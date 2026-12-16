@@ -753,10 +753,12 @@ class IntakeLineRuntime:
             self.notify(f"[intake] 경고: 순찰 Nova Carter 를 켜지 못했습니다: {exc}")
 
     def _patrol_frame(self) -> None:
-        """순찰 Carter 와 지게차가 서로를 봄: Carter 는 지게차가 가까우면 서고, 지게차는 Carter 가 길을 막으면 섬."""
+        """순찰 Carter 와 지게차가 서로를 봄: Carter 는 지게차가 가까우면 서고 지게차가 임무 중이면 에어락으로 비켜 서며,
+        지게차는 Carter 가 길을 막으면 섬."""
         cell = getattr(self.palletizer, "cell", None) if self.palletizer is not None else None
         fork_xy = cell.forklift_xy() if cell is not None else None
-        self.patrol.update(self.time, forklift_xy=fork_xy, estop=self._estop)
+        busy = bool(cell is not None and cell.forklift_busy())
+        self.patrol.update(self.time, forklift_xy=fork_xy, forklift_busy=busy, estop=self._estop)
         if cell is not None:
             cell.set_other_robots({"nova_carter": self.patrol.xy})
 

@@ -202,6 +202,62 @@ def _add_box(
     return cube, t_op
 
 
+def _merged_parts_geometry(boxes=(), cyls=(), segments: int = 12):
+    """정적 부품(상자 · 원기둥)을 Mesh 하나의 (points, faceVertexCounts, faceVertexIndices) 로 합친다.
+
+    boxes: (중심, 크기) 목록. cyls: (중심, 반지름, 높이, 축 "X"/"Y"/"Z") 목록 (segments 각기둥으로 근사).
+    """
+    points: List[Tuple[float, float, float]] = []
+    counts: List[int] = []
+    indices: List[int] = []
+    for (cx, cy, cz), (sx, sy, sz) in boxes:
+        b = len(points)
+        hx, hy, hz = sx / 2.0, sy / 2.0, sz / 2.0
+        for dz in (-hz, hz):
+            for dx, dy in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)):
+                points.append((cx + dx, cy + dy, cz + dz))
+        for f in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+            counts.append(4)
+            indices.extend(b + v for v in f)
+    for (cx, cy, cz), r, h, axis in cyls:
+        b = len(points)
+        n = int(segments)
+        for s in (-h / 2.0, h / 2.0):
+            for k in range(n):
+                a = 2.0 * math.pi * k / n
+                u, v = r * math.cos(a), r * math.sin(a)
+                local = {"Z": (u, v, s), "X": (s, u, v), "Y": (v, s, u)}[str(axis).upper()]
+                points.append((cx + local[0], cy + local[1], cz + local[2]))
+        bottom, top = list(range(b, b + n)), list(range(b + n, b + 2 * n))
+        counts += [n, n]
+        indices += list(reversed(bottom)) + top
+        for k in range(n):
+            counts.append(4)
+            indices += [bottom[k], bottom[(k + 1) % n], top[(k + 1) % n], top[k]]
+    return points, counts, indices
+
+
+def _add_merged_parts(stage, path: str, mat=None, *, boxes=(), cyls=(), collide: bool = False):
+    """[한글] 같은 재질의 정적 부품 여러 개를 Mesh prim 하나로 만든다 (prim 수 절감).
+
+    collide=True 면 삼각형 메시 충돌(approximation none, 정적 물체 전용)을 붙인다.
+    """
+    from pxr import Gf, UsdGeom, UsdPhysics, UsdShade
+
+    points, counts, indices = _merged_parts_geometry(boxes, cyls)
+    mesh = UsdGeom.Mesh.Define(stage, path)
+    mesh.CreatePointsAttr([Gf.Vec3f(*p) for p in points])
+    mesh.CreateFaceVertexCountsAttr(counts)
+    mesh.CreateFaceVertexIndicesAttr(indices)
+    mesh.CreateSubdivisionSchemeAttr("none")
+    if mat is not None:
+        UsdShade.MaterialBindingAPI(mesh.GetPrim()).Bind(mat)
+    if collide:
+        UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
+        UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("none")
+    return mesh
+
+
 def _add_guide_collider(
     stage,
     path: str,
@@ -563,17 +619,11 @@ def _add_aisle_guide_stripes(
     _add_box(stage, f"{root_path}/FloorMarkings/{lane_name}_LineS", (cx, y_center - half_w, 0.005), (lx, 0.055, 0.003), stripe_mat, collide=False)
 
 
-def _add_safety_bollard(
-    stage,
-    path: str,
-    xy: Tuple[float, float],
-    yellow_mat,
-    dark_mat,
-    height: float = 0.92,
-) -> None:
-    x, y = float(xy[0]), float(xy[1])
-    _add_cyl(stage, f"{path}_Post", (x, y, height / 2.0), 0.075, height, yellow_mat, collide=False)
-    _add_cyl(stage, f"{path}_Cap", (x, y, height - 0.08), 0.080, 0.18, dark_mat, collide=False)
+def _add_safety_bollards(stage, path: str, xys, yellow_mat, dark_mat, height: float = 0.92) -> None:
+    """[한글] 볼라드 여러 개: 기둥 Mesh 하나(노랑) + 캡 Mesh 하나(검정)."""
+    xys = [(float(x), float(y)) for x, y in xys]
+    _add_merged_parts(stage, f"{path}_Post", yellow_mat, cyls=[((x, y, height / 2.0), 0.075, height, "Z") for x, y in xys])
+    _add_merged_parts(stage, f"{path}_Cap", dark_mat, cyls=[((x, y, height - 0.08), 0.080, 0.18, "Z") for x, y in xys])
 
 
 def _add_lead_glass_bezel(
@@ -766,6 +816,125 @@ def _try_reference_asset(
     return True
 
 
+
+def _build_arm1_safety_fence(stage, root_path: str, cfg: Dict, mats: Dict) -> int:
+    """[한글] ARM #1 안전 펜스 (cells.kuka_1_sorter.safety_fence): 기둥 + 철망 패널(충돌), 열린 곳은 비우고
+    라이트 커튼 자리에는 투광 · 수광 기둥(충돌 없음)을 세운다. 만든 패널 수를 돌려준다."""
+    fence = (cfg.get("cells", {}).get("kuka_1_sorter", {}) or {}).get("safety_fence")
+    if not fence:
+        return 0
+    from pxr import UsdGeom
+
+    x0, y0, x1, y1 = (float(v) for v in fence["rect_xy"])
+    h = float(fence.get("height_m", 2.0))
+    spacing = float(fence.get("post_spacing_m", 2.0))
+    root = f"{root_path}/SafetyFence/ARM1"
+    UsdGeom.Xform.Define(stage, f"{root_path}/SafetyFence")
+    UsdGeom.Xform.Define(stage, root)
+    sides = {  # 변 이름 -> (고정 좌표 축, 고정 값, 따라가는 범위)
+        "south": ("y", y0, x0, x1), "north": ("y", y1, x0, x1),
+        "west": ("x", x0, y0, y1), "east": ("x", x1, y0, y1),
+    }
+    openings: Dict[str, List[Tuple[float, float, str, str]]] = {k: [] for k in sides}
+    for o in fence.get("openings") or []:
+        openings[str(o["side"])].append((float(o["from"]), float(o["to"]), str(o.get("kind", "open")),
+                                         str(o.get("name") or f"{o['side']}_{len(openings[str(o['side'])])}")))
+    muting = fence.get("muting") or {}
+    sensor_offsets = [float(v) for v in muting.get("sensor_offsets_m", (0.30, 0.60))]
+    curtain_beam_z = [float(v) for v in fence.get("curtain_beam_z_m", (0.30, 0.60, 0.90, 1.20, 1.50, 1.80))]
+    # 철망 패널: 반투명 (카메라 · 관찰자가 로봇을 볼 수 있게)
+    panel_mat = _preview_mat(stage, f"{root}/Looks/FenceMesh", (0.78, 0.80, 0.82), metallic=0.5, roughness=0.45, opacity=0.30)
+    post_mat = mats["safety_amber"]
+    laser_red = _preview_mat(stage, f"{root}/Looks/LaserRed", (1.0, 0.05, 0.05), emissive=(1.0, 0.05, 0.05))
+    laser_amber = _preview_mat(stage, f"{root}/Looks/LaserAmber", (1.0, 0.55, 0.05), emissive=(1.0, 0.55, 0.05))
+    t, gap_z = 0.03, float(fence.get("bottom_gap_m", 0.10))    # 패널 두께, 바닥 틈 (<= 0.18 m: 기어 들어오기 방지)
+    n = 0
+    posts, curtains, sensors, brackets = [], [], [], []
+    wall_sides = {str(v) for v in fence.get("wall_sides") or ()}   # 벽이 방호 울을 대신하는 변 (펜스 없음)
+    for side, (axis, fixed, lo, hi) in sides.items():
+        if side in wall_sides:
+            continue
+        cuts = sorted(openings[side])
+        spans, start = [], lo
+        for a, b, _, _ in cuts:
+            if a > start:
+                spans.append((start, a))
+            start = max(start, b)
+        if start < hi:
+            spans.append((start, hi))
+        for a, b in spans:
+            k = max(1, int(math.ceil((b - a) / spacing - 1e-6)))
+            step = (b - a) / k
+            for i in range(k + 1):
+                u = a + i * step
+                pos = (u, fixed) if axis == "y" else (fixed, u)
+                posts.append(((pos[0], pos[1], h / 2.0), (0.06, 0.06, h)))
+            mid, length = (a + b) / 2.0, b - a
+            pos = (mid, fixed) if axis == "y" else (fixed, mid)
+            size = (length, t, h - gap_z) if axis == "y" else (t, length, h - gap_z)
+            _add_box(stage, f"{root}/{side.title()}_Panel_{n}", (pos[0], pos[1], gap_z + (h - gap_z) / 2.0), size, panel_mat, collide=True)
+            n += 1
+        for j, (a, b, kind, oname) in enumerate(cuts):
+            if kind == "door":
+                # [한글] 점검용 문 (닫힌 상태): 문짝 + 양쪽 기둥 + ISO 14119 인터록 스위치 (잠금 포함). 바깥쪽으로 열림
+                mid, length = (a + b) / 2.0, b - a
+                pos = (mid, fixed) if axis == "y" else (fixed, mid)
+                size = (length - 0.04, t, h - gap_z) if axis == "y" else (t, length - 0.04, h - gap_z)
+                _add_box(stage, f"{root}/{side.title()}_Door{j}", (pos[0], pos[1], gap_z + (h - gap_z) / 2.0), size, panel_mat, collide=True)
+                for u in (a, b):
+                    p2 = (u, fixed) if axis == "y" else (fixed, u)
+                    posts.append(((p2[0], p2[1], h / 2.0), (0.06, 0.06, h)))
+                out = 0.06 if side in ("east", "north") else -0.06              # 스위치는 바깥쪽 면
+                sw = (b - 0.08, fixed + out) if axis == "y" else (fixed + out, b - 0.08)
+                _add_box(stage, f"{root}/{side.title()}_Door{j}_Interlock", (sw[0], sw[1], 1.10), (0.08, 0.08, 0.16),
+                         mats["safety_red"], collide=False)
+                continue
+            if kind != "light_curtain":
+                continue
+            out = 1.0 if side in ("north", "east") else -1.0
+            lamp_boxes = []
+            for tag, u in (("Emitter", a), ("Receiver", b)):
+                pos = (u, fixed) if axis == "y" else (fixed, u)
+                curtains.append(((pos[0], pos[1], 0.95), (0.08, 0.08, 1.90)))
+                lamp_boxes.append(((pos[0], pos[1], 1.98), (0.10, 0.10, 0.12)))  # 뮤팅 표시등 (기둥 위)
+                # 뮤팅 센서 머리: 커튼 선 바깥 S1 · S2, 안쪽 S3 · S4 (높이 0.5 m, 지게차 차체 높이).
+                # 커튼 기둥에서 앞뒤로 뻗은 가로 브래킷(각관 40 mm)에 붙입니다 (공중에 떠 있지 않게)
+                for off in (-sensor_offsets[1], -sensor_offsets[0], sensor_offsets[0], sensor_offsets[1]):
+                    v = fixed + out * off
+                    sp = (u, v) if axis == "y" else (v, u)
+                    sensors.append(((sp[0], sp[1], 0.50), (0.06, 0.06, 0.10)))
+                reach = sensor_offsets[1] + 0.03
+                arm = (u, fixed) if axis == "y" else (fixed, u)
+                size = (0.04, 2.0 * reach, 0.04) if axis == "y" else (2.0 * reach, 0.04, 0.04)
+                brackets.append(((arm[0], arm[1], 0.43), size))                   # 센서 머리 바로 아래
+            # [한글] 레이저 시각화 (반입 라인의 드럼 감지 빔과 같은 가는 선, 충돌 없음 = 센서에 잡히지 않음)
+            #   커튼: 투광 -> 수광 기둥 사이 가로 빔 (curtain_beam_z_m 높이마다), 빨강
+            #   뮤팅 센서: S1 ~ S4 높이 0.5 m 에서 출입구를 가로지르는 빔, 주황
+            length, mid = b - a, (a + b) / 2.0
+            ray = lambda c, z: (((mid, c, z), (length, 0.006, 0.006)) if axis == "y"        # noqa: E731
+                                else ((c, mid, z), (0.006, length, 0.006)))
+            _add_merged_parts(stage, f"{root}/CurtainRays_{oname}", laser_red,
+                              boxes=[ray(fixed, z) for z in curtain_beam_z])
+            _add_merged_parts(stage, f"{root}/MutingRays_{oname}", laser_amber,
+                              boxes=[ray(fixed + out * off, 0.50) for off in
+                                     (-sensor_offsets[1], -sensor_offsets[0], sensor_offsets[0], sensor_offsets[1])])
+            # 출입구마다 따로 둬서 뮤팅 중에만 켭니다 (forklift_cell 이 보이기를 바꿈)
+            lamp = _add_merged_parts(stage, f"{root}/MutingLamp_{oname}", mats["safety_amber"], boxes=lamp_boxes)
+            UsdGeom.Imageable(lamp.GetPrim()).CreateVisibilityAttr().Set("invisible")
+    # [한글] 기둥 전부 = Mesh 하나 (정적 삼각형 메시 충돌), 라이트 커튼 투광 · 수광 기둥 = Mesh 하나 (충돌 없음)
+    _add_merged_parts(stage, f"{root}/Posts", post_mat, boxes=posts, collide=True)
+    if curtains:
+        _add_merged_parts(stage, f"{root}/LightCurtains", mats["safety_red"], boxes=curtains)
+        _add_merged_parts(stage, f"{root}/MutingSensors", mats["rubber_dark"], boxes=sensors)
+        _add_merged_parts(stage, f"{root}/MutingSensorBrackets", post_mat, boxes=brackets)
+    # [한글] 지게차 충돌 방지 볼라드 (펜스 앞): 노란 기둥 Mesh 하나 (정적 충돌)
+    bollards = [(float(x), float(y)) for x, y in fence.get("bollards_xy") or ()]
+    if bollards:
+        _add_merged_parts(stage, f"{root}/Bollards", mats["scanner_yellow"],
+                          cyls=[((x, y, 0.60), 0.10, 1.20, "Z") for x, y in bollards], collide=True)
+    return n
+
+
 def build_facility_scene(
     stage,
     cfg: Optional[Dict] = None,
@@ -883,15 +1052,6 @@ def build_facility_scene(
     _add_floor_marking_square(stage, root_path, "LoadA_7oclock", tuple(pz["load_a"]["center_xy"]), psize, mats["stencil_load"], mats["scanner_yellow"])
     _add_floor_marking_square(stage, root_path, "LoadB_5oclock", tuple(pz["load_b"]["center_xy"]), psize, mats["stencil_load"], mats["scanner_yellow"])
     _add_floor_marking_square(stage, root_path, "BufferB_South", tuple(pz["buffer_b"]["center_xy"]), psize, mats["stencil_buffer"], mats["scanner_yellow"])
-    _add_floor_marking_square(
-        stage,
-        root_path,
-        "EmptyPalletStack",
-        tuple(pz["empty_pallet_stack"].get("dispense_xy", pz["empty_pallet_stack"]["center_xy"])),
-        psize,
-        mats["stencil_empty"],
-        mats["scanner_yellow"],
-    )
 
     cl_lane = cfg["lanes"]["clean_lane"]
     ql_lane = cfg["lanes"]["quarantine_lane"]
@@ -1060,9 +1220,12 @@ def build_facility_scene(
             leaf_len = half_w - 0.04
             frame_depth = max(thick + 0.12, t_central + 0.06 if "auto_door" in gate_id else hc_t + 0.06)
 
-            _add_box(stage, f"{prim_path}/FrameNorth", (gx, gy + half_w + 0.07, h / 2.0), (frame_depth, 0.14, h + 0.14), mats["steel_carbon"], collide=False)
-            _add_box(stage, f"{prim_path}/FrameSouth", (gx, gy - half_w - 0.07, h / 2.0), (frame_depth, 0.14, h + 0.14), mats["steel_carbon"], collide=False)
-            _add_box(stage, f"{prim_path}/FrameHeader", (gx, gy, h + 0.11), (frame_depth + 0.04, w + 0.34, 0.22), mats["steel_carbon"], collide=False)
+            # [한글] 문틀 좌 · 우 · 상인방 = Mesh 하나 (정적 장식, prim 절감)
+            _add_merged_parts(stage, f"{prim_path}/Frame", mats["steel_carbon"], boxes=(
+                ((gx, gy + half_w + 0.07, h / 2.0), (frame_depth, 0.14, h + 0.14)),
+                ((gx, gy - half_w - 0.07, h / 2.0), (frame_depth, 0.14, h + 0.14)),
+                ((gx, gy, h + 0.11), (frame_depth + 0.04, w + 0.34, 0.22)),
+            ))
 
             ln_xf = UsdGeom.Xform.Define(stage, f"{prim_path}/LeafNorth")
             op_n = UsdGeom.Xformable(ln_xf).AddTranslateOp()
@@ -1083,14 +1246,16 @@ def build_facility_scene(
             if "auto_door" in gate_id and include_decor and not fast_dev:
                 bol_off_x = t_central / 2.0 + 0.42
                 bol_off_y = half_w + 0.36
-                for btag, (bx, by) in (("WN", (gx - bol_off_x, gy + bol_off_y)), ("WS", (gx - bol_off_x, gy - bol_off_y)), ("EN", (gx + bol_off_x, gy + bol_off_y)), ("ES", (gx + bol_off_x, gy - bol_off_y))):
-                    _add_safety_bollard(stage, f"{prim_path}/Bollard_{btag}", (bx, by), mats["scanner_yellow"], mats["rubber_dark"])
+                bollard_xy = ((gx - bol_off_x, gy + bol_off_y), (gx - bol_off_x, gy - bol_off_y), (gx + bol_off_x, gy + bol_off_y), (gx + bol_off_x, gy - bol_off_y))
+                _add_safety_bollards(stage, f"{prim_path}/Bollards", bollard_xy, mats["scanner_yellow"], mats["rubber_dark"])
 
             if g.get("rpm_monitor_enabled"):
                 rpm_off = max(0.62, t_central / 2.0 + 0.22)
-                for rtag, ry in (("North", gy + half_w + 0.22), ("South", gy - half_w - 0.22)):
-                    _add_box(stage, f"{prim_path}/RPM_{rtag}_Body", (gx - rpm_off, ry, 1.32), (0.28, 0.24, 2.54), mats["steel_stainless"], collide=False)
-                    _add_box(stage, f"{prim_path}/RPM_{rtag}_Cap", (gx - rpm_off, ry, 2.65), (0.30, 0.26, 0.12), mats["scanner_yellow"], collide=False)
+                rpm_y = (gy + half_w + 0.22, gy - half_w - 0.22)
+                _add_merged_parts(stage, f"{prim_path}/RPM_Body", mats["steel_stainless"],
+                                  boxes=[((gx - rpm_off, ry, 1.32), (0.28, 0.24, 2.54)) for ry in rpm_y])
+                _add_merged_parts(stage, f"{prim_path}/RPM_Cap", mats["scanner_yellow"],
+                                  boxes=[((gx - rpm_off, ry, 2.65), (0.30, 0.26, 0.12)) for ry in rpm_y])
         elif axis == "x":
             _, op_s = _add_tiled_box(stage, f"{prim_path}/Leaf", (gx, gy, h / 2.0), (w - 0.04, thick, h), mats["steel_stainless"], tile_m=1.2, collide=True, uv_origin=(0.0, 0.0, 0.0))
             door_ops[gate_id] = {"mode": "slide_x", "center": (gx, gy, h / 2.0), "width": w, "op": op_s, "spec": g}
@@ -1101,13 +1266,19 @@ def build_facility_scene(
             is_floor_door = z_base <= 0.05
 
             if is_x_spanning:
-                _add_box(stage, f"{prim_path}/TrackW", (gx - w / 2.0 - 0.05, gy, z_base + h / 2.0), (0.10, thick + 0.08, h + 0.12), mats["steel_carbon"], collide=False)
-                _add_box(stage, f"{prim_path}/TrackE", (gx + w / 2.0 + 0.05, gy, z_base + h / 2.0), (0.10, thick + 0.08, h + 0.12), mats["steel_carbon"], collide=False)
-                _add_box(stage, f"{prim_path}/RollHood", (gx, gy, z_base + h + 0.14), (w + 0.24, thick + 0.18, 0.24), mats["steel_carbon"], collide=False)
+                frame_boxes = (
+                    ((gx - w / 2.0 - 0.05, gy, z_base + h / 2.0), (0.10, thick + 0.08, h + 0.12)),
+                    ((gx + w / 2.0 + 0.05, gy, z_base + h / 2.0), (0.10, thick + 0.08, h + 0.12)),
+                    ((gx, gy, z_base + h + 0.14), (w + 0.24, thick + 0.18, 0.24)),
+                )
             else:
-                _add_box(stage, f"{prim_path}/TrackS", (gx, gy - w / 2.0 - 0.05, z_base + h / 2.0), (thick + 0.08, 0.10, h + 0.12), mats["steel_carbon"], collide=False)
-                _add_box(stage, f"{prim_path}/TrackN", (gx, gy + w / 2.0 + 0.05, z_base + h / 2.0), (thick + 0.08, 0.10, h + 0.12), mats["steel_carbon"], collide=False)
-                _add_box(stage, f"{prim_path}/RollHood", (gx, gy, z_base + h + 0.14), (thick + 0.18, w + 0.24, 0.24), mats["steel_carbon"], collide=False)
+                frame_boxes = (
+                    ((gx, gy - w / 2.0 - 0.05, z_base + h / 2.0), (thick + 0.08, 0.10, h + 0.12)),
+                    ((gx, gy + w / 2.0 + 0.05, z_base + h / 2.0), (thick + 0.08, 0.10, h + 0.12)),
+                    ((gx, gy, z_base + h + 0.14), (thick + 0.18, w + 0.24, 0.24)),
+                )
+            # [한글] 셔터 가이드 레일 2개 + 롤 후드 = Mesh 하나
+            _add_merged_parts(stage, f"{prim_path}/Frame", mats["steel_carbon"], boxes=frame_boxes)
 
             sh_xf = UsdGeom.Xform.Define(stage, f"{prim_path}/ShutterLeaf")
             op_z = UsdGeom.Xformable(sh_xf).AddTranslateOp()
@@ -1214,16 +1385,17 @@ def build_facility_scene(
         # Clean spaced support stanchions every ~3.2m (`collide=False`)
         leg_h = max(0.15, cz - 0.02 - bed_h)
         n_legs = max(2, int(round(seg_len / 3.2)) + 1)
+        leg_boxes = []
         for li in range(n_legs):
             frac = 0.12 + 0.76 * (li / max(1, n_legs - 1))
             if along_x:
                 lx = (cx_s - sx_s / 2.0) + frac * sx_s
-                _add_box(stage, f"{root_path}/Conveyors/{name}_LegA_{li}", (lx, cy_s + (bw / 2.0 - 0.08), leg_h / 2.0), (0.08, 0.08, leg_h), mats["steel_carbon"], collide=False)
-                _add_box(stage, f"{root_path}/Conveyors/{name}_LegB_{li}", (lx, cy_s - (bw / 2.0 - 0.08), leg_h / 2.0), (0.08, 0.08, leg_h), mats["steel_carbon"], collide=False)
+                leg_boxes += [((lx, cy_s + sgn * (bw / 2.0 - 0.08), leg_h / 2.0), (0.08, 0.08, leg_h)) for sgn in (1.0, -1.0)]
             else:
                 ly = (cy_s - sy_s / 2.0) + frac * sy_s
-                _add_box(stage, f"{root_path}/Conveyors/{name}_LegA_{li}", (cx_s + (bw / 2.0 - 0.08), ly, leg_h / 2.0), (0.08, 0.08, leg_h), mats["steel_carbon"], collide=False)
-                _add_box(stage, f"{root_path}/Conveyors/{name}_LegB_{li}", (cx_s - (bw / 2.0 - 0.08), ly, leg_h / 2.0), (0.08, 0.08, leg_h), mats["steel_carbon"], collide=False)
+                leg_boxes += [((cx_s + sgn * (bw / 2.0 - 0.08), ly, leg_h / 2.0), (0.08, 0.08, leg_h)) for sgn in (1.0, -1.0)]
+        # [한글] 한 구간의 다리 전부 = Mesh 하나
+        _add_merged_parts(stage, f"{root_path}/Conveyors/{name}_Legs", mats["steel_carbon"], boxes=leg_boxes)
 
         # HOLLOW 3-Sided Open-Ended U-Channel Shielded Tunnel (2 side walls + 1 roof, ZERO end-cap walls!)
         if enclosed:
@@ -1438,16 +1610,16 @@ def build_facility_scene(
             _add_box(stage, f"{root_path}/Conveyors/{name}_SideN", (cx_r, cy_r + op_w / 2.0 - 0.06, op_z / 2.0), (sx_r, 0.12, op_z), mats["steel_carbon"], collide=False)
             _add_box(stage, f"{root_path}/Conveyors/{name}_SideS", (cx_r, cy_r - op_w / 2.0 + 0.06, op_z / 2.0), (sx_r, 0.12, op_z), mats["steel_carbon"], collide=False)
             n_rol = max(3, int(sx_r / 0.65))
-            for k in range(n_rol):
-                rx = (cx_r - sx_r / 2.0 + 0.22) + k * ((sx_r - 0.44) / max(1, n_rol - 1))
-                _add_cyl(stage, f"{root_path}/Conveyors/{name}_Roller_{k}", (rx, cy_r, op_z - 0.045), 0.045, op_w - 0.24, mats["steel_stainless"], collide=False, axis="Y")
+            rollers = [(((cx_r - sx_r / 2.0 + 0.22) + k * ((sx_r - 0.44) / max(1, n_rol - 1)), cy_r, op_z - 0.045), 0.045, op_w - 0.24, "Y")
+                       for k in range(n_rol)]
         else:
             _add_box(stage, f"{root_path}/Conveyors/{name}_SideW", (cx_r - op_w / 2.0 + 0.06, cy_r, op_z / 2.0), (0.12, sy_r, op_z), mats["steel_carbon"], collide=False)
             _add_box(stage, f"{root_path}/Conveyors/{name}_SideE", (cx_r + op_w / 2.0 - 0.06, cy_r, op_z / 2.0), (0.12, sy_r, op_z), mats["steel_carbon"], collide=False)
             n_rol = max(3, int(sy_r / 0.65))
-            for k in range(n_rol):
-                ry = (cy_r - sy_r / 2.0 + 0.22) + k * ((sy_r - 0.44) / max(1, n_rol - 1))
-                _add_cyl(stage, f"{root_path}/Conveyors/{name}_Roller_{k}", (cx_r, ry, op_z - 0.045), 0.045, op_w - 0.24, mats["steel_stainless"], collide=False, axis="X")
+            rollers = [((cx_r, (cy_r - sy_r / 2.0 + 0.22) + k * ((sy_r - 0.44) / max(1, n_rol - 1)), op_z - 0.045), 0.045, op_w - 0.24, "X")
+                       for k in range(n_rol)]
+        # [한글] 롤러 전부 = Mesh 하나 (장식, 충돌 없음)
+        _add_merged_parts(stage, f"{root_path}/Conveyors/{name}_Rollers", mats["steel_stainless"], cyls=rollers)
 
     _heavy_roller_bed("SouthOverpack_In", so_load_x, so_spawn_y - 0.30, so_load_x, so_load_y - op_w / 2.0, collide=False)
     _add_box(stage, f"{root_path}/Conveyors/OverpackCorner_Deck", (so_load_x, so_load_y, op_z / 2.0 - 0.02), (op_w, op_w, op_z - 0.04), mats["steel_carbon"], collide=False)
@@ -1477,18 +1649,8 @@ def build_facility_scene(
 
     la_xy = pz["load_a"]["center_xy"]
     lb_xy = pz["load_b"]["center_xy"]
-    em_xy = pz["empty_pallet_stack"]["center_xy"]
-    spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/ActiveLoadA", (la_xy[0], la_xy[1], 0.01), grade_label="A", num_drums=2, collide=False)
-    spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/ActiveLoadB", (lb_xy[0], lb_xy[1], 0.01), grade_label="B", num_drums=2, collide=False)
-    n_empty_stack = 3
-    for k in range(n_empty_stack):
-        spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/EmptyStack_{k}", (em_xy[0], em_xy[1], 0.01 + k * 0.16), grade_label="EMPTY", num_drums=0, collide=False)
-    em_size_x, em_size_y = float(pz["pallet_size_m"][0]), float(pz["pallet_size_m"][1])
-    em_h = 0.01 + n_empty_stack * 0.16
-    _add_guide_collider(
-        stage, f"{root_path}/Pallets/EmptyStackCollider",
-        (float(em_xy[0]), float(em_xy[1]), em_h / 2.0), (em_size_x, em_size_y, em_h),
-    )
+    spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/ActiveLoadA", (la_xy[0], la_xy[1], 0.01), grade_label="A", num_drums=0, collide=False)
+    spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/ActiveLoadB", (lb_xy[0], lb_xy[1], 0.01), grade_label="B", num_drums=0, collide=False)
 
     # [한글] 빈 팔레트 공급 벨트: 북벽 투입구 -> ARM #1 팔레트 자리. 끝에 ARM 이 집을 빈 팔레트 1장 (겉모양).
     #        예전의 바닥 적재 스택(Arm1PalletStack) 자리를 벨트가 대신한다.
@@ -1505,14 +1667,14 @@ def build_facility_scene(
     for sgn, tag in ((1.0, "E"), (-1.0, "W")):
         _add_box(stage, f"{pr}_Rail{tag}", (sx1 + sgn * (pbw / 2.0 - 0.025), cy_b, belt_z + 0.04), (0.045, seg_len, 0.07), mats["steel_stainless"], collide=False)
         _add_box(stage, f"{pr}_Trim{tag}", (sx1 + sgn * (pbw / 2.0 + 0.006), cy_b, belt_z - 0.10), (0.014, seg_len, 0.05), mats["safety_amber"], collide=False)
-    for li, ly in enumerate((seg_y0 + 0.15, cy_b, seg_y1 - 0.15)):
-        for sgn, tag in ((1.0, "E"), (-1.0, "W")):
-            _add_box(stage, f"{pr}_Leg{tag}_{li}", (sx1 + sgn * (pbw / 2.0 - 0.08), ly, (belt_z - 0.17) / 2.0), (0.08, 0.08, belt_z - 0.17), mats["steel_carbon"], collide=False)
+    _add_merged_parts(stage, f"{pr}_Legs", mats["steel_carbon"], boxes=[
+        ((sx1 + sgn * (pbw / 2.0 - 0.08), ly, (belt_z - 0.17) / 2.0), (0.08, 0.08, belt_z - 0.17))
+        for ly in (seg_y0 + 0.15, cy_b, seg_y1 - 0.15) for sgn in (1.0, -1.0)])
     _add_box(stage, f"{pr}_InletDark", (sx0, sy0 - 0.015, belt_z + 0.30), (pbw + 0.02, 0.02, 0.60), mats["rubber_dark"], collide=False)
     _add_box(stage, f"{pr}_InletHeader", (sx0, sy0 - 0.06, belt_z + 0.66), (pbw + 0.24, 0.12, 0.12), mats["safety_amber"], collide=False)
     for sgn, tag in ((1.0, "E"), (-1.0, "W")):
         _add_box(stage, f"{pr}_InletPost{tag}", (sx0 + sgn * (pbw / 2.0 + 0.07), sy0 - 0.06, belt_z + 0.26), (0.10, 0.12, 0.70), mats["safety_amber"], collide=False)
-    spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/SupplyBeltPallet", (sx1, sy1, belt_z + 0.012), grade_label="EMPTY", num_drums=0, collide=False)
+    spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/SupplyBeltPallet", (sx1, sy1, belt_z + 0.012), grade_label="EMPTY", num_drums=0, collide=False, height_m=0.15)
 
     # Option 2-Plus: Mechanical L-shaped Pallet Alignment Guides (±5mm datum stops) & Pallet Seating Presence Sensors
     pal_w, pal_h = float(pz["pallet_size_m"][0]), float(pz["pallet_size_m"][1])
@@ -1668,6 +1830,9 @@ def build_facility_scene(
         if spawn_forklift_placeholder:
             if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
                 _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)
+
+    # 9b. ARM #1 안전 펜스 (사람이 로봇 작업 반경에 들어가지 못하게)
+    _build_arm1_safety_fence(stage, root_path, cfg, mats)
 
     # 10. Closed concrete roof and a lower sealed hot-cell lid. Keep render visibility
     # separate from collision so an overhead diagnostic cutaway does not open the cell.

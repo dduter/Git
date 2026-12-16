@@ -7,6 +7,8 @@ ROS 2 `Nav2` is not driving `/nova_carter/cmd_vel` (e.g., `--no-ros2` or `--demo
 - Enforces strict Dual-Door Airlock Interlock (never requests one door open until partner door is 100% closed)
   and mandatory 3-Stage Decontamination (`from_quarantine=True`) when returning South -> North.
 - Automatically yields right-of-way (`0.0 m/s` smooth brake) whenever `Forklift B` is within `2.60 m`.
+- [한글] 지게차가 임무 중(`forklift_busy`)이면 순찰로봇이 멈춰 서서 길을 막지 않고 가장 가까운 에어락 안으로 피한다.
+  지게차는 AMR 이 1.45 m 안이면 안전 정지하므로, 둘 다 멈추면 서로 기다리는 교착이 생긴다 (Isaac에서 확인).
 - Computes Differential-Drive wheel velocities `(omega_left, omega_right)` with smooth acceleration/deceleration.
 """
 
@@ -137,6 +139,13 @@ class StandalonePatrolPlanner:
             PatrolStageSpec("AIRLOCK_NORTH_CLEAR", n_wait, max_speed_mps=0.36, gate_action="CLOSE_NORTH_AFTER_EXIT", dwell_sec=0.20),
             PatrolStageSpec("HOME_SAFE_CHECKPOINT", self.home_xy, max_speed_mps=0.42, dwell_sec=0.80),
         ]
+        names = [st.name for st in self.route]
+        # [한글] 지게차가 임무 중일 때 피신하는 곳: 에어락 안(통로가 아님). 북쪽에서는 4 -> 5, 남쪽에서는 11 -> 12 단계.
+        self._refuge_north = (names.index("AIRLOCK_NORTH_APPROACH"), names.index("AIRLOCK_VESTIBULE_SOUTHBOUND"))
+        self._refuge_south = (names.index("AIRLOCK_SOUTH_APPROACH"), names.index("AIRLOCK_VESTIBULE_3STAGE_DECON"))
+        self._refuge_hold_names = {names[self._refuge_north[1]], names[self._refuge_south[1]]}
+        rect = facility_cfg.get("enclosures", {}).get("patrol_airlock", {}).get("rect_xy", [39.22, 10.02, 41.42, 13.02])
+        self._airlock_y = (float(rect[1]), float(rect[3]))
         self.stage_idx: int = 0
         self.state: str = "PATROLLING"
         self._dwell_remaining: float = 0.0
@@ -173,6 +182,24 @@ class StandalonePatrolPlanner:
         self.inspections.append(report or {"viewpoint": view.vid, "status": "TIMEOUT"})
         self.inspections = self.inspections[-64:]
         return (0.0, True)
+
+    def _redirect_to_refuge(self, carter_xy: Tuple[float, float]) -> None:
+        """[한글] 지게차가 임무를 시작하면 지금 있는 쪽(북쪽 청정 / 남쪽 격리 / 에어락 안)의 에어락 안쪽으로 단계를 돌린다."""
+        y = float(carter_xy[1])
+        y0, y1 = self._airlock_y
+        if y > y1 + 0.1:
+            approach, inside = self._refuge_north
+        elif y < y0 - 0.1:
+            approach, inside = self._refuge_south
+        else:
+            # 이미 에어락 안: 지나온 방향의 안쪽 단계로 (이미 그 단계들 중이면 그대로)
+            approach, inside = self._refuge_north if self.stage_idx <= self._refuge_south[0] else self._refuge_south
+            if self.stage_idx in (approach, inside):
+                return
+            self.stage_idx, self._arrived_current, self._dwell_remaining = inside, False, 0.0
+            return
+        if self.stage_idx not in (approach, inside):
+            self.stage_idx, self._arrived_current, self._dwell_remaining = approach, False, 0.0
 
     def _gate_ready_to_leave(self, gate_action: str, door_ctrl) -> bool:
         if not gate_action or door_ctrl is None:
@@ -239,8 +266,13 @@ class StandalonePatrolPlanner:
         forklift_xy: Optional[Tuple[float, float]] = None,
         ambient_dose_msvh: float = 0.02,
         inspector=None,
+        forklift_busy: bool = False,
     ) -> Tuple[float, float, Dict]:
-        """Compute smooth `(v_mps, w_radps, status_dict)` for Nova Carter."""
+        """Compute smooth `(v_mps, w_radps, status_dict)` for Nova Carter.
+
+        `forklift_busy=True`: 적재·하차가 먼저다. 제자리에서 양보하며 멈추지 않고 가장 가까운 에어락 안으로 피해 있다가,
+        지게차가 쉬면 순찰을 이어간다.
+        """
         dt = max(1e-4, float(dt))
         self.last_dose_msvh = float(ambient_dose_msvh)
         self.dose_spike_alert = self.last_dose_msvh >= 1.0
@@ -258,8 +290,12 @@ class StandalonePatrolPlanner:
             self.current_w_radps = 0.0
             return (0.0, 0.0, self.get_status_dict(carter_xy))
 
+        if forklift_busy:
+            self._redirect_to_refuge(carter_xy)
+
         # Right-of-way yield when Forklift B is within 2.60 m
-        if forklift_xy is not None:
+        # [한글] 지게차가 임무 중이면 양보하며 멈추지 않는다: 피신하러 계속 움직여야 지게차의 안전 정지가 풀린다
+        if forklift_xy is not None and not forklift_busy:
             d_fk = math.hypot(carter_xy[0] - forklift_xy[0], carter_xy[1] - forklift_xy[1])
             if d_fk <= self.yield_dist_m:
                 self.state = "YIELD_TO_FORKLIFT"
@@ -284,6 +320,16 @@ class StandalonePatrolPlanner:
             if self._dwell_remaining <= 0.0:
                 self._dwell_remaining = max(0.05, stg.dwell_sec)
             self._dwell_remaining = max(0.0, self._dwell_remaining - dt)
+            if forklift_busy and stg.name in self._refuge_hold_names:
+                # [한글] 에어락 안에 들어왔다: 지게차 임무가 끝날 때까지 문을 닫고 기다린다
+                self._dwell_remaining = max(self._dwell_remaining, 0.05)
+                if door_ctrl is not None:
+                    for door in ("patrol_airlock_north", "patrol_airlock_south"):
+                        d = door_ctrl.doors.get(door)
+                        if d is not None and not d.is_closed and d.target_open:
+                            door_ctrl.request_close(door, "nova_carter")
+                self.state = "REFUGE_FOR_FORKLIFT"
+                return (0.0, 0.0, self.get_status_dict(carter_xy))
             gate_ok = self._gate_ready_to_leave(stg.gate_action, door_ctrl)
             self.state = f"HOLD_AIRLOCK:{stg.name}" if not gate_ok else f"AT_{stg.name}"
             if self._dwell_remaining <= 0.0 and gate_ok:
@@ -421,6 +467,7 @@ class StandalonePatrolRig:
         forklift_xy: Optional[Tuple[float, float]] = None,
         ambient_dose_msvh: float = 0.02,
         hold: bool = False,
+        forklift_busy: bool = False,
     ) -> Dict:
         import numpy as np
         from isaacsim.core.utils.types import ArticulationAction
@@ -447,6 +494,7 @@ class StandalonePatrolRig:
             forklift_xy=forklift_xy,
             ambient_dose_msvh=ambient_dose_msvh,
             inspector=self.inspector,
+            forklift_busy=forklift_busy,
         )
         if self.art is not None and self.left_idx >= 0 and self.right_idx >= 0:
             wl, wr = self.planner.twist_to_wheel_radps(v, w)

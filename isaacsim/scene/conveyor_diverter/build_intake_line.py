@@ -61,21 +61,22 @@ def parse_args():
     ap.add_argument("--decon", action="store_true",
                     help="제염 루프 (--repack 과 함께): 제염 드럼을 세척대로 보내 씻고 선량을 다시 재서 본선 · 우회 터널로 "
                          "(config/decon.yaml)")
+    ap.add_argument("--cutaway-roof", action="store_true", help="시설 천장 표시만 임시로 숨김 (충돌체와 원본 에셋은 유지)")
     return ap.parse_args()
 
 
 def build(facility_usd: Path, out_usd: Path, repack: bool = False, seal: bool = False, forklift: bool = False,
-          decon: bool = False, patrol: bool = False) -> Path:
+          decon: bool = False, patrol: bool = False, cutaway_roof: bool = False) -> Path:
     """_build 를 부르고, 도중에 실패하면 반쯤 쓴 USD 를 지웁니다 (남겨 두면 소스보다 새것이라 다음 실행이 빈 USD 를 엽니다)."""
     try:
-        return _build(facility_usd, out_usd, repack=repack, seal=seal, forklift=forklift, decon=decon, patrol=patrol)
+        return _build(facility_usd, out_usd, repack=repack, seal=seal, forklift=forklift, decon=decon, patrol=patrol, cutaway_roof=cutaway_roof)
     except BaseException:
         Path(out_usd).unlink(missing_ok=True)
         raise
 
 
 def _build(facility_usd: Path, out_usd: Path, repack: bool = False, seal: bool = False, forklift: bool = False,
-           decon: bool = False, patrol: bool = False) -> Path:
+           decon: bool = False, patrol: bool = False, cutaway_roof: bool = False) -> Path:
     """시설 USD 위에 카메라 · 반입 라인 · 재생 스크립트를 얹은 USD 를 씁니다. 참조는 모두 상대 경로입니다.
 
     forklift 면 Forklift C 와 적재 자리 · ARM #1 보충 스택의 4 방향 팔레트를 더합니다 (forklift_cell_usd.py, ARM #1 이 있어야 함).
@@ -119,6 +120,10 @@ def _build(facility_usd: Path, out_usd: Path, repack: bool = False, seal: bool =
     root.endTimeCode = 1_000_000.0                               # 타임라인이 끝까지 가서 되감기지 않게 넉넉히
     if facility_layer.defaultPrim:
         root.defaultPrim = facility_layer.defaultPrim
+    if cutaway_roof:
+        roof = stage.GetPrimAtPath("/World/Facility/Roof")
+        if roof and roof.IsValid():
+            UsdGeom.Imageable(roof).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
 
     attach_gate_structure(stage)                                 # 스캐너 게이트를 옮겨 세움 (시설의 게이트는 이 USD 에서만 끔)
     attach_inspection_lights(stage)                              # 첫 검출부 검사 조명 (gate_camera.yaml 의 lighting)
@@ -489,7 +494,7 @@ def main():
     code = 0
     try:
         usd = build(args.facility_usd, args.out_usd, repack=args.repack, seal=args.seal, forklift=args.forklift, decon=args.decon,
-                    patrol=args.patrol)
+                    patrol=args.patrol, cutaway_roof=args.cutaway_roof)
         print(f"[intake_line] USD: {usd}", flush=True)
         if args.play_sec > 0.0:
             result = check(app, usd, args)

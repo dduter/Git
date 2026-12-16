@@ -237,6 +237,23 @@ def _add_flange_overpack_look(stage, path: str, pos: Tuple[float, float, float],
     _strip_physics(prim)
 
 
+def _build_load_pallet(stage, prim_path, xyz, *, size_m, height_m, lip_rgb, rim_h_m, collide) -> None:
+    """Use the hook-window v2 asset for 2x2 pallets; keep the 1x1 overpack skid geometry."""
+    if abs(float(size_m) - 1.36) <= 1e-6 and abs(float(height_m) - 0.15) <= 1e-6:
+        from conveyor_diverter.steel_pallet_v2 import build_steel_pallet
+
+        build_steel_pallet(stage, prim_path, (float(xyz[0]), float(xyz[1])), float(xyz[2]),
+                           rigid=False, collide=bool(collide))
+        return
+    from forklift_b.forklift_rig import build_4way_dynamic_pallet_usd
+
+    build_4way_dynamic_pallet_usd(
+        stage, prim_path, (xyz[0], xyz[1]), base_z_m=xyz[2], size_xy_m=size_m,
+        block_h_m=height_m - 0.03 - 0.026, deck_h_m=0.026, lip_rgb=lip_rgb, rim_h_m=rim_h_m,
+        rigid=False, collide=collide,
+    )
+
+
 def spawn_mockup_2x2_pallet(
     stage,
     prim_path: str,
@@ -244,14 +261,17 @@ def spawn_mockup_2x2_pallet(
     grade_label: str = "A",
     num_drums: int = 0,
     collide: bool = False,
-    *,
+    height_m: float = 0.15,
+    rim_h_m: float = 0.12,
     use_storage_asset: bool = False,
 ):
-    """Build a realistic slatted 4-way industrial hardwood + steel corner-bracket 2x2 pallet (background collide=False)."""
-    from pxr import Gf, UsdGeom
+    """2x2 pallet with the same design as the forklift Load A/B pallets (static: no rigid body)."""
+    from pxr import UsdGeom
 
+    _build_load_pallet(stage, prim_path, xyz, size_m=PALLET_2X2_SIZE[0], height_m=height_m,
+                       lip_rgb=(0.76, 0.24, 0.18) if grade_label == "A" else (0.82, 0.65, 0.14),
+                       rim_h_m=rim_h_m, collide=collide)
     root = UsdGeom.Xform.Define(stage, prim_path)
-    UsdGeom.Xformable(root).AddTranslateOp().Set(Gf.Vec3d(*xyz))
 
     steel_tex = Path(__file__).resolve().parents[1] / "assets" / "steel_pallet" / "steel_checker_albedo.png"
     steel_deck_mat = _make_preview_material(stage, "/World/Facility/Looks/HeavySteelPallet", (0.38, 0.42, 0.47), 0.78, 0.38, tex_file=steel_tex)
@@ -259,41 +279,7 @@ def spawn_mockup_2x2_pallet(
     rim_rgb = (0.78, 0.24, 0.18) if grade_label == "A" else (0.84, 0.66, 0.14)
     rim_mat = _make_preview_material(stage, f"/World/Facility/Looks/PalletRim_{grade_label}", rim_rgb, 0.35, 0.42)
 
-    lx, ly, hz = PALLET_2X2_SIZE
-    plank_h = 0.024
-    str_h = 0.028
-    blk_h = hz - plank_h - str_h
-
-    if collide:
-        _create_box(stage, f"{prim_path}/TopDeckCollider", (0.0, 0.0, hz - plank_h / 2.0), (lx, ly, plank_h), steel_deck_mat, collide=True)
-
-    # Solid welded steel top deck plate + 2 steel channel ribs
-    _create_box(stage, f"{prim_path}/SteelTopPlate", (0.0, 0.0, hz - plank_h / 2.0), (lx, ly, plank_h), steel_deck_mat, collide=False)
-    for r_idx, ry in enumerate((-ly * 0.24, ly * 0.24)):
-        _create_box(stage, f"{prim_path}/SteelRib_{r_idx}", (0.0, ry, hz + 0.004), (lx - 0.04, 0.06, 0.008), steel_mat, collide=False)
-
-    # 3 steel C-channel stringers + 9 (3x3) steel box-section legs + 3 bottom skids
-    edge_x = lx / 2.0 - 0.065
-    edge_y = ly / 2.0 - 0.065
-    for ix, bx in enumerate((-edge_x, 0.0, edge_x)):
-        _create_box(stage, f"{prim_path}/Stringer_{ix}", (bx, 0.0, blk_h + str_h / 2.0), (0.095, ly, str_h), steel_mat, collide=False)
-        _create_box(stage, f"{prim_path}/BottomSkid_{ix}", (bx, 0.0, 0.007), (0.095, ly, 0.014), steel_mat, collide=False)
-        for iy, by in enumerate((-edge_y, 0.0, edge_y)):
-            _create_box(stage, f"{prim_path}/Block_{ix}_{iy}", (bx, by, blk_h / 2.0 + 0.007), (0.095, 0.095, blk_h - 0.007), steel_mat, collide=False)
-
-    # 4-sided raised steel retention rim (120mm) to prevent drum tipping
-    rim_t = 0.022
-    rim_zc = hz + PALLET_RIM_H / 2.0
-    _create_box(stage, f"{prim_path}/RimNorth", (0.0, ly / 2.0 - rim_t / 2.0, rim_zc), (lx, rim_t, PALLET_RIM_H), rim_mat, collide=collide)
-    _create_box(stage, f"{prim_path}/RimSouth", (0.0, -ly / 2.0 + rim_t / 2.0, rim_zc), (lx, rim_t, PALLET_RIM_H), rim_mat, collide=collide)
-    _create_box(stage, f"{prim_path}/RimWest", (-lx / 2.0 + rim_t / 2.0, 0.0, rim_zc), (rim_t, ly - 2.0 * rim_t, PALLET_RIM_H), rim_mat, collide=collide)
-    _create_box(stage, f"{prim_path}/RimEast", (lx / 2.0 - rim_t / 2.0, 0.0, rim_zc), (rim_t, ly - 2.0 * rim_t, PALLET_RIM_H), rim_mat, collide=collide)
-
-    # 4 outer dark-steel corner brackets + side grade ID plate
-    c_off = lx / 2.0 - 0.025
-    for ci, (cx, cy) in enumerate(((-c_off, -c_off), (-c_off, c_off), (c_off, -c_off), (c_off, c_off))):
-        _create_box(stage, f"{prim_path}/CornerBracket_{ci}", (cx, cy, hz + PALLET_RIM_H / 2.0), (0.05, 0.05, PALLET_RIM_H), steel_mat, collide=False)
-    _create_box(stage, f"{prim_path}/GradePlate", (0.0, -ly / 2.0 - 0.004, blk_h + str_h / 2.0), (0.34, 0.010, str_h), rim_mat, collide=False)
+    hz = float(height_m)
 
     drum_count = min(4, max(0, int(num_drums)))
     if drum_count and not use_storage_asset:

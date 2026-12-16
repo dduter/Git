@@ -319,12 +319,12 @@ pallet_zones:
     grade: "B"
     edge_gap_from_load_m: 0.70
   arm1_pallet_stack:
-    display_name: "ARM #1 빈 팔레트 보충 스택"
+    display_name: "ARM #1 팔레트 공급 컨베이어"
     center_xy: [16.30, 24.15]
-    floor_z_m: 0.0
+    floor_z_m: 0.562
     refill_approach_dir: "-x"
     refill_approach_xy: [21.34, 24.15]
-    initial_count: 5
+    initial_count: 1
   empty_pallet_stack:
     display_name: "빈 팔레트 보충 스택 (Clean NE Corner)"
     center_xy: [22.30, 25.20]
@@ -353,6 +353,37 @@ cells:
       A: [13.60, 22.45]
       B: [15.60, 22.45]
     pickup_xy: [12.80, 24.00]
+    # [한글] ARM #1 안전 펜스: 작업 반경(2.55 m) + 0.5 m 바깥 사각형, 높이 2.0 m (ISO 10218-2 / ISO 13857 방호 울)
+    #        북쪽 = 차폐 외벽(안쪽 면 y 27.20, 높이 6.5 m)이 방호 울을 대신하므로 펜스를 두지 않고, 동 · 서 변을 벽까지 붙임
+    #        (wall_sides). 팔레트 공급 컨베이어는 북벽 투입구로 들어옴.
+    #        열린 곳: 남쪽 = Forklift B 의 Load A/B 진입 (라이트 커튼, 지게차 연동은 forklift handoff_interlock_arm1),
+    #                서쪽 = 본선 컨베이어
+    safety_fence:
+      rect_xy: [11.55, 21.00, 17.65, 27.20]
+      height_m: 2.0
+      post_spacing_m: 2.0
+      wall_sides: ["north"]
+      bottom_gap_m: 0.10                # 하단 틈새 <= 0.18 m (기어 들어오기 방지)
+      mesh_opening_mm: 40               # 철망 눈 (ISO 13857: 위험원까지 3 m 이상이라 충분)
+      # 지게차 출입구 = 뮤팅 라이트 커튼 (적재 자리마다 하나, 개구부 폭 최소화: 1.98 m = 지게차 폭 1.38 m + 양옆 약 0.3 m, 사이 칸막이 0.04 m).
+      #   커튼 선 바깥 S1 · S2, 안쪽 S3 · S4 (선에서 0.30 · 0.60 m). 이웃 센서가 시간 차 안에 차례로 가려지면 뮤팅,
+      #   뮤팅 없이 커튼이 가려지면 ARM #1 보호정지 (facility/safety_fence.py). 뮤팅 중에는 기둥 위 표시등이 켜짐
+      curtain_beam_z_m: [0.30, 0.60, 0.90, 1.20, 1.50, 1.80]   # 시각화하는 커튼 빔 높이 (실제 커튼은 더 촘촘함)
+      muting:
+        sensor_offsets_m: [0.30, 0.60]
+        t_seq_min_s: 0.05
+        t_seq_max_s: 10.0
+        max_mute_s: 180.0
+        reset_after_clear_s: 3.0        # 시뮬레이션 대역 (실제는 펜스 밖 수동 리셋 버튼)
+      openings:
+        - {side: "south", from: 12.60, to: 14.58, kind: "light_curtain", name: "LoadA"}
+        - {side: "south", from: 14.62, to: 16.60, kind: "light_curtain", name: "LoadB"}
+        - {side: "west", from: 23.40, to: 24.60, kind: "conveyor"}
+        # 점검용 문: 바깥(+x)으로 열림, ISO 14119 인터록(잠금 포함) -> 열리면 ARM #1 보호정지. 지도에서는 닫힌 벽으로 봄
+        - {side: "east", from: 21.60, to: 22.50, kind: "door", opens: "outward", interlock: "iso14119_guard_locking"}
+      # 지게차 충돌 방지 볼라드 (남쪽 펜스 바깥 모서리, 펜스 앞 0.15 m). 높이 1.2 m, 지름 0.2 m.
+      # 출입구 가장자리에는 두지 않음: Load A/B 로 돌아 들어오는 지게차 앞 모서리가 지나가는 자리 (2026-12-16 실행에서 막힘)
+      bollards_xy: [[11.70, 20.85], [17.50, 20.85]]
   kuka_2_overpack:
     display_name: "ARM #2 (FANUC M-900iB/700E Overpack 200L Encapsulator)"
     base_xyz: [10.30, 4.85, 0.35]

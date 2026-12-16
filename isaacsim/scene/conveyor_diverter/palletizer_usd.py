@@ -92,6 +92,8 @@ def attach_fanuc(stage, robot_path: str, gripper_path: str, base, yaw_deg: float
     mount.CreateLocalPos1Attr(Gf.Vec3f(0, 0, 0))
     mount.CreateLocalRot1Attr(Gf.Quatf(1, 0, 0, 0))
     for name in grig.HOOKS:
+        hook = grig._find(stage, gripper_path, name.removesuffix("_joint"), UsdPhysics.RigidBodyAPI)
+        grig.enable_contact_colliders(hook)
         drive = UsdPhysics.DriveAPI.Apply(grig._find(stage, gripper_path, name, None), "linear")
         drive.CreateTypeAttr("force")
         drive.CreateStiffnessAttr(grig.HOOK_KP)

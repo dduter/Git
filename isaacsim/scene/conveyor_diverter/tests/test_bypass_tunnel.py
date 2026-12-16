@@ -165,7 +165,20 @@ def test_stand_beam_stops_drum_at_center(tunnel):
     drums = {1: tunnel.stand_u - 2.0}
     control, _, stood = _run(tunnel, drums, 12.0, beam=True)
     assert 1 in stood and control.stops == 1 and control.factor[bt.STAND_BELT] == 0.0
-    assert drums[1] == pytest.approx(tunnel.stand_u, abs=0.01)
+    # 이 간이 모형에는 멈춤판이 없어 STAND_PUSH_M 만큼 더 갑니다 (실제로는 멈춤판 = 받침 중심 + 바닥 테 반지름에 닿아 섬)
+    assert drums[1] == pytest.approx(tunnel.stand_u + bt.STAND_PUSH_M, abs=0.01)
+
+
+def test_stand_guides_center_drum(tunnel):
+    """받침 가이드: 평행 레일 안쪽 면이 드럼 바닥 테 + 틈, 멈춤판 앞면이 받침 중심 + 바닥 테 반지름."""
+    boxes = {b.name: b for b in tunnel.pickup_guides()}
+    assert set(boxes) == {"StandChannelLeft", "StandChannelRight", "StandFunnelLeft", "StandFunnelRight", "StandStopPlate"}
+    for name in ("StandChannelLeft", "StandChannelRight"):
+        u, v = tunnel.uv(boxes[name].center[:2])
+        assert abs(v) - boxes[name].size[1] / 2.0 == pytest.approx(tunnel.drum_rim_radius + 0.008, abs=1e-6)
+    u, v = tunnel.uv(boxes["StandStopPlate"].center[:2])
+    assert u - boxes["StandStopPlate"].size[0] / 2.0 == pytest.approx(tunnel.stand_u + tunnel.drum_rim_radius, abs=1e-6)
+    assert boxes["StandStopPlate"].center[2] + boxes["StandStopPlate"].size[2] / 2.0 < tunnel.belt_z + tunnel.stand_beam_height
 
 
 def test_stand_beam_restarts_after_drum_taken(tunnel):
@@ -174,4 +187,4 @@ def test_stand_beam_restarts_after_drum_taken(tunnel):
     control, log, stood = _run(tunnel, drums, 18.0, take_after=6.0, beam=True)
     assert 1 in stood and 2 in stood and stood[2] > stood[1] + 6.0
     assert control.stops == 2 and control.beam.passed == 1
-    assert drums[2] == pytest.approx(tunnel.stand_u, abs=0.01)
+    assert drums[2] == pytest.approx(tunnel.stand_u + bt.STAND_PUSH_M, abs=0.01)

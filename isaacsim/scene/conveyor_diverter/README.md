@@ -28,7 +28,7 @@ conveyor_diverter/
 │                               ARM #2 위치 측정 커튼(locator)
 ├── config/seal.yaml            덮개 · 볼트 체결: ARM #3 자리 · 쉬는 자세, 체결 정지 지점, 덮개 받침, 볼트 러너 속도 · 토크 · 정지 판정
 ├── config/repack_camera.yaml   재포장 공간 상단 RGB-D 카메라: 자리 · 광학계, 찍는 조건, 추정 허용치, 넣기 보정 한도
-├── config/forklift.yaml        팔레트 교체: Forklift C USD · 주행 (nav) · 포크 다루기 (handling), 4 방향 팔레트 치수, ARM #1 빈 팔레트 옮기기, 보충
+├── config/forklift.yaml        팔레트 교체: Forklift C USD · 주행 (nav, 적재 자리 후진 load_dock_exit_m) · 포크 다루기 (handling), 강철 팔레트 치수, ARM #1 빈 팔레트 옮기기 (v2 갈고리)
 ├── config/decon.yaml           제염 루프: 감속 · 붙잡는 틈, 합류 자리 확인 거리, 셔터, 씻는 · 재는 시간, 다시 잰 선량 비율
 ├── config/ros_bridge.yaml      ROS 2 발행 (기본 켬): /clock, 로봇 관절 상태 토픽, 검사 카메라의 네임스페이스 · 보낼 영상 · 주기
 ├── config/ros_control.yaml     ROS 2 제어 (--control): 토픽 네임스페이스, 명령이 끊겼다고 볼 시간 (본선 · 지게차), 투입 서비스 대기 시간
@@ -43,7 +43,9 @@ conveyor_diverter/
 │                               ROS 2 로 맡길 때 Isaac Sim 쪽 (RemoteDriver) 과 노드 쪽 (DriveService)
 ├── forklift_node.py            Forklift C 주행 ROS 2 노드: forklift/state · mission 을 받아 forklift/cmd · events 로 (ROS 2 셸의 파이썬)
 │                               (설정 읽기는 Isaac Sim 없이 import, ForkliftCell 은 재생 중에 palletizer 가 만듦)
-├── forklift_cell_usd.py        Forklift C (forklift_c.usd) 와 적재 자리 · 보충 스택의 4 방향 팔레트를 재생용 USD 에 얹기
+├── forklift_cell_usd.py        Forklift C (forklift_c.usd) 와 적재 자리 · 공급 컨베이어 끝의 강철 팔레트를 재생용 USD 에 얹기
+├── steel_pallet_v2.py          v2 갈고리 진입구가 있는 강철 팔레트 형상 · 충돌체 (충돌 없는 모형은 상판 Mesh 1 개)
+├── pickup_guide.py             벨트 끝 픽업 가이드: 깔때기 레일 · 평행 레일 · 멈춤판 (ARM #1 픽업 지점, ARM #2 받침, Isaac Sim 없이 import)
 ├── decon_loop.py               제염 루프 형상 (벨트 · 정사각 모듈 · 셔터), 본선 · 터널의 합류 자리, 다시 재기, 제어기 (Isaac Sim 없이 import)
 ├── decon_loop_usd.py           제염 루프 벨트 · 모듈 · 레일 충돌체, 부스 안 벨트 · 불합격 벨트 그림 · 불합격 통로 개구부 · 셔터, 벨트 · 모듈 · 셔터 쓰기
 ├── decon_runtime.py            재생 중 동작: 세척대에서 씻기 · 오염 지우기 · 선량 다시 재기, 본선 · 터널로 합류 (DeconCell)
@@ -269,6 +271,7 @@ Lightbeam Sensor 는 투광기 한쪽만 있는 센서입니다. 수광기를 �
 - **투입도 미뤄집니다.** 투입 간격(12 초)은 본선 벨트가 돈 시간으로 셉니다. 본선이 선 동안에는 다음 드럼도 올라오지 않아 드럼 간격(3.84 m)이 유지됩니다. 그만큼 라인 전체의 처리량이 줄어듭니다: 드럼을 집어 가는 시간이 길수록 본선이 서 있는 시간이 깁니다.
 - 드럼은 잠들지 않게 올립니다 (`physxRigidBody:sleepThreshold = 0`). 선 벨트 위에서 잠든 강체는 벨트가 다시 돌아도 깨어나지 않기 때문입니다.
 - 재생 중 상태는 라인 prim 의 `intake:waiting_at_pickup` (기다리는 드럼 번호) 와 요약의 `end_stop` (`stops`, `main_holds`, `main_held_s`, `max_pickup_error_m`, `max_wait_s`) 로 볼 수 있습니다.
+- **픽업 가이드** (`pickup_guide.py`, `DiverterSpec.pickup_guides`): 픽업 지점(ARM #1)과 핫셀 받침(ARM #2) 앞에 노란 깔때기 레일 → 평행 레일(드럼 바닥 테 + 틈 8 mm) → 멈춤판을 둡니다 (벨트 위 0.01 ~ 0.08 m, 멈춤판 0.15 m, 그리퍼가 잡는 윗면 테와 닿지 않음). 드럼은 가운데로 모여 멈춤판에 닿아 늘 같은 자리에 섭니다. 끝 빔 정지 자리는 0.01 m 하류 (`end_stop.stop_offset_m: 0.01`, 받침은 `bypass_tunnel.STAND_PUSH_M`) 입니다.
 - 로봇 암(ARM #1)이 드럼을 집어 갑니다: 아래 "팔레타이저". 로봇을 끄면(`--no-arm` 또는 `palletizer.enabled: false`) `takeaway_after_s` 의 대역이 치웁니다.
 
 ## 팔레타이저 (본선 끝 ARM #1)
@@ -278,7 +281,7 @@ Lightbeam Sensor 는 투광기 한쪽만 있는 센서입니다. 수광기를 �
 - **드럼은 끝까지 동적 강체입니다** (컨베이어 위와 같은 설정). 갈고리 4 개가 드럼 밴드 아래로 닫혀 접촉으로만 들어 올립니다. 드럼을 그리퍼에 붙이거나 자세를 덮어쓰지 않습니다 (시설 실행기 `sim_runner.py` 는 운반 중 드럼을 kinematic 으로 두고 그리퍼 위치에 맞춰 옮깁니다).
 - **순서**: 드럼이 멈추고 0.6 초 뒤 → 접근 → 하강 → 갈고리 닫기 → 100 mm 시험 들기 (드럼이 5 cm 넘게 따라 올라왔는지 확인) → 넘기기 → 내려놓기 → 갈고리 열기 → 복귀. 한 번에 37 초쯤 걸립니다.
 - **로봇 자리**: 받침대 (14.60, 24.03), 장착 각도 -105 도 (`cells.kuka_1_sorter.yaw_deg`). USD 에서 로봇 · 그리퍼를 받침 중심으로 돌리고 (`facility_arm_controller._apply_arm1_mount_yaw`), 역기구학은 로봇 기준 좌표 · 각도로 풉니다. 쉬는 자세는 픽업 지점 옆입니다 (`arm1_standby_joints`, 재생 시작에 관절을 그 자세로 둠).
-- **팔레트**: 라벨 판독 결과(없으면 드럼에 정해 둔 등급)가 중준위면 Load A, 저준위면 Load B. 자리는 J1 회전이 큰 자리부터 채웁니다 (`ordered_pallet_slots_by_j1_rotation`: 실제 궤적의 J1 회전량, 이미 놓인 드럼 위를 지나는 수, 픽업 지점에서의 거리 순). 시설의 팔레트는 충돌체가 없는 모형이라, 이 USD 에서만 그 위의 모형 드럼을 끄고 윗면(0.16 m)에 보이지 않는 충돌체를 둡니다. 팔레트 교체 셀이 있으면 (기본) 모형 대신 4 방향 팔레트(윗면 0.31 m)를 씁니다.
+- **팔레트**: 라벨 판독 결과(없으면 드럼에 정해 둔 등급)가 중준위면 Load A, 저준위면 Load B. 자리는 J1 회전이 큰 자리부터 채웁니다 (`ordered_pallet_slots_by_j1_rotation`: 실제 궤적의 J1 회전량, 이미 놓인 드럼 위를 지나는 수, 픽업 지점에서의 거리 순). 시설의 팔레트는 충돌체가 없는 모형이라, 이 USD 에서만 그 위의 모형 드럼을 끄고 윗면(0.16 m)에 보이지 않는 충돌체를 둡니다. 팔레트 교체 셀이 있으면 (기본) 모형 대신 강철 팔레트(`steel_pallet_v2.py`, 윗면 0.31 m)를 씁니다.
 - **팔레트가 차면** 4 초 뒤에 그 드럼 4 개를 치웁니다 (지게차가 팔레트를 바꿔 간 것으로 침). 팔레트 교체 셀이 있으면 (기본) Forklift C 가 저장 구역으로 옮기고 ARM #1 이 빈 팔레트를 놓습니다 (아래 "팔레트 교체").
 - **못 잡으면** 빈 손으로 한 바퀴 돌고 다시 집어 봅니다. 2 번 못 잡으면 대역이 치웁니다. 내려놓은 자리가 8 cm 넘게 벗어나면 놓친 것으로 기록하고 그 드럼을 치웁니다.
 - **처리량**: 로봇 한 번이 37 초라 직진 드럼이 이어서 오면 끝 구간과 본선이 서서 기다립니다 (투입도 그만큼 미뤄짐).
@@ -466,7 +469,7 @@ ARM #1 이 드럼을 집기 시작할 때의 궤적 계획 (170 ~ 250 ms, `plan_
 - 1.2 배 맵 (43.2 × 24 m): 본선 y 15.85 → 20.00, 우회 터널 11.85 → 16.0 m, 핫셀 [7.20, 1.40, 14.50, 8.50], ARM #2 (10.30, 4.85), 덮개 받침 (10.30, 6.85), 출구 도크 (15.65, 5.20).
 - 순찰 개편 (project `fe9a5ee` · `8c813c9` · `98ea639`): 순찰 에어록(x 40.32 → 29.20) · 동쪽 교차 통로 · 임시 거치 B · 저장 구역(A 에 팔레트 2 개, A1 은 2 단, B 에 1 개 2 단, 바닥 구획 4 칸씩)이 바뀌었습니다.
 - 북쪽 4 m 확장 (minjin `63fa90c` · `99a0015` · `783074a` 의 맵 부분, 2026-12-16): 시설 43.2 × 28 m. 본선 · Cam1 · Cam2 · ARM #1 · 적재 자리(Load A (13.60, 22.45) · Load B (15.60, 22.45)) · 보충 스택(16.30, 24.15)이 y 20 → 24 로, 우회 터널과 제염 분기는 4 m 길어졌습니다. 순찰 대기 자리와 북쪽 홀 경유점, 저장 칸 · 바닥 구획도 4 m 북쪽입니다. 북벽에서 보충 스택 자리로 빈 팔레트 공급 벨트(`conveyors.pallet_supply`)가 들어왔습니다.
-  - 이 라인은 공급 벨트를 쓰지 않습니다. 라인 USD 에서 벨트와 끝의 모형 팔레트를 끄고 (`config/forklift.yaml` 의 `hide` · `hide_prefix`), 그 자리에 바닥 보충 스택(`arm1_pallet_stack`)을 그대로 놓습니다.
+  - (2026-12-16 project `cf7ed46` 반영) 이 라인도 공급 벨트를 씁니다: 벨트는 켜 두고 끝의 모형 팔레트(`SupplyBeltPallet`)만 끄고, 그 자리에 강철 팔레트를 놓습니다 (아래 "팔레트 교체" 3).
 - 제염 부스 · 핫셀 옮김 (2026-12-16): 제염 부스 [4.40, 5.40, 7.50, 9.20] · 핫셀 [7.50, 1.40, 15.80, 9.50] (8.30 × 8.10 m). 두 부스를 동쪽으로 0.30 m 옮겨 제염 벨트(x 5.10 · 6.35)의 셔터 개구부가 부스 북쪽 벽 가운데에 오게 했고 (전에는 통과 개구부 동쪽 벽이 2.5 cm), 핫셀은 동쪽 · 북쪽으로 1 m 씩 넓혔습니다. 핫셀 안 장비(받침 · ARM #2 · ARM #3 · 덮개 받침 · 적재 지점)는 그대로이고, 벽에 붙은 우회 터널 셔터 (x 7.50) · 출구 에어록 (x 15.80) · 출구 도크 (x 16.95) 는 벽과 함께 옮겼습니다. 출구 벨트가 길어져 체결 정지 지점이 출구 문에서 멀어졌으므로, 풀린 오버팩은 문을 기다리지 않고 바로 갑니다 (문은 다가갈 때 열림).
   - minjin 의 지게차 변경(RTX 센서 · 계획기 · 순찰 양보 · 저장실 빈 채로 시작 · `sim_runner` 의 저장 순서)은 넣지 않았습니다. 지게차는 Forklift C 기종에 우리 목적지 주행(`forklift_c/goal_nav`)을 씁니다 (아래 "팔레트 교체").
   - **검사 기준은 4 m 확장 전의 맵에서 모은 것입니다.** 카메라는 벨트와 함께 옮겨졌지만 천장 조명과 배경이 달라졌으므로, 판정이 흔들리면 `--calibrate-only` 로 다시 모읍니다.
@@ -475,24 +478,28 @@ ARM #1 이 드럼을 집기 시작할 때의 궤적 계획 (170 ~ 250 ms, `plan_
 
 `build_intake_line.py --forklift` (`INTAKE_FORKLIFT=on`, 기본). 팔레트 교체를 대역 대신 Forklift C 와 ARM #1 이 합니다.
 
-- **ARM #1**: 위의 "팔레타이저" (장착 각도, 쉬는 자세, J1 순서). 적재 자리 Load A · Load B (13.60, 22.45) · (15.60, 22.45) 는 바닥에 놓인 4 방향 팔레트 (`forklift_b.forklift_rig.build_4way_dynamic_pallet_usd`, 윗면 0.31 m)이고, 키네마틱 강체에 윗면만 충돌합니다.
+- **ARM #1**: 위의 "팔레타이저" (장착 각도, 쉬는 자세, J1 순서). 적재 자리 Load A · Load B (13.60, 22.45) · (15.60, 22.45) 는 바닥에 놓인 강철 팔레트 (`steel_pallet_v2.py`: v2 갈고리 진입구 4 개, 다리를 0.16 m 높여 윗면 0.31 m, Forklift C 포크 구멍 0.014 ~ 0.258 m)이고, 대기 중에는 키네마틱 강체에 윗면(`Deck_*`)만 충돌합니다.
+- **라벨 방향**: 팔레트에 놓은 드럼은 라벨이 바깥을 봅니다 (북쪽 두 자리 2 · 3 = 북, 남쪽 두 자리 0 · 1 = 남). 픽업 지점에서 드럼 자세로 라벨 방위(에셋 customData `drum.label_face_deg`)를 읽어 (`palletizer.label_world_deg`) 이송 중에 돌립니다 (`DualFanucSafetyPlanner.label_outward_turn`, 계획 프로세스에 `tool_yaw_deg` · `place_turn_deg` 로 넘김). 갈고리는 90 도마다 같으므로 집을 때 공구를 미리 틀어 두어 놓을 때 공구 각도는 평소와 같습니다. 든 드럼이 도는 속도(J1 + J6)는 `LOAD_SPIN_PEAK_DEG_S` (25 도/s), 손목 J6 은 `J6_PEAK_DEG_S` (60 도/s) 로 묶습니다.
 - **지게차**: NVIDIA Forklift C (`/World/Robots/ForkliftC`, 관절 바퀴 4 · 뒷바퀴 조향 2 · 리프트 1). 주행은 `forklift_c/goal_nav` 를 그대로 씁니다: 이름 붙은 목적지 -> Hybrid A* (차체를 원 6 개로 덮어 격자에서 검사) -> MPC 추종 + 속도 PID (`isaac_plant.ForkliftCPlant` 가 바퀴 · 조향 · 리프트 관절에 씀). 계획은 스레드에서 돌고 (최대 몇 초), 그동안 지게차는 섭니다. 제어는 `nav.control_dt_s` (30 Hz) 마다입니다. 이 계산 (격자 · 임무 단계 · 계획 · 추종 · 양보) 은 `forklift_drive.ForkliftDriver` 하나에 있고, `--control ros` (`forklift`) 면 ROS 2 노드 `forklift_node.py` 가 돌립니다 (아래 "ROS 2 제어").
-  - **격자**: AMR 지도 (`facility_zones.yaml` 에서 만든 것과 같은 규칙, `nuclear_fleet_nav.map_generator`) + 이 USD 의 충돌체 상자 (`nav.stage_skip` 의 드럼 · Nova Carter · ARM #1 팔은 뺌) + 적재 자리 · 저장 칸 · 보충 스택 · 패드의 팔레트 + 순찰 Nova Carter. 지도에 그려진 빈 팔레트 공급 벨트(`pallet_supply`, 반입 라인에서는 끔)는 비웁니다 (`nav.amr_clear`).
-  - **포크 다루기** (`goal_nav/pallet_ops.py`, `handling`): 팔레트 앞 `standoff` 에 서서 -> 포크 끝이 팔레트 가운데 `hold_x_m` (1.55 m) 에 올 때까지 곧게 밀고 들어감 (방향 · 옆 어긋남 보정) -> 리프트 `lift_contact_m` -> `carry_lift_m` 로 들고 -> 내려놓을 자리까지 실은 차체 (앞이 팔레트 끝까지) 로 계획 -> 내려놓고 곧게 뒤로 빠짐. 좁은 자리에서 차체 덮개 원이 벽에 닿아 계획이 시작되지 못하면 고정 조향 호로 먼저 빠져나옵니다 (`arc_escape`).
+  - **격자**: AMR 지도 (`facility_zones.yaml` 에서 만든 것과 같은 규칙, `nuclear_fleet_nav.map_generator`, ARM #1 안전 펜스의 막힌 변 · 볼라드 포함) + 이 USD 의 충돌체 상자 (`nav.stage_skip` 의 드럼 · Nova Carter · ARM #1 팔은 뺌) + 적재 자리 · 저장 칸 · 보충 자리의 팔레트 + 순찰 Nova Carter. 팔레트 공급 컨베이어(`pallet_supply`)는 이 라인도 쓰므로 격자에 그대로 둡니다 (`nav.amr_clear: []`).
+  - **포크 다루기** (`goal_nav/pallet_ops.py`, `handling`): 팔레트 앞 `standoff` 에 서서 -> 포크 끝이 팔레트 가운데 `hold_x_m` (1.55 m) 에 올 때까지 곧게 밀고 들어감 (방향 · 옆 어긋남 보정) -> 리프트 `lift_contact_m` -> `carry_lift_m` 로 들고 -> 적재 자리(Load A · B)에서는 들어온 방향 그대로 `nav.load_dock_exit_m` (2.50 m) 곧게 후진해 펜스 · 라이트 커튼 밖으로 나온 뒤 (`pallet_ops.exchange_steps` 의 `exit_m`) -> 내려놓을 자리까지 실은 차체 (앞이 팔레트 끝까지) 로 계획 -> 내려놓고 곧게 뒤로 빠짐. 좁은 자리에서 차체 덮개 원이 벽에 닿아 계획이 시작되지 못하면 고정 조향 호로 먼저 빠져나옵니다 (`arc_escape`).
 - **팔레트 교체** (`forklift_cell.py`):
   1. 팔레트 4 자리가 차고 `exchange_after_s` 뒤 교체 임무(`EXCHANGE_A` · `EXCHANGE_B`)를 냅니다. 저장 칸(`forklift_cell.storage_slots`)은 차례로 씁니다: 시설 설정에 바닥 구획선(`floor_slot_markers_xy`)이 없으면 등급 구역의 `slots_xy` 4 칸, 있으면 모형 팔레트(`slots_xy`)가 없는 구획 중 열마다 통로에 가장 가까운 구획입니다. 지금 맵에서는 A (32.50, 21.85) · (35.20, 21.85), B (37.50, 21.85) · (40.20, 21.85) 를 씁니다. 저장 칸에는 `storage_fork` (+y, 북쪽을 보며) 로 내려놓습니다.
   2. Forklift C 가 적재 자리에 들어가 팔레트를 드럼째 들고 (`PICK_DOCK_PALLET`), 청정 자동문(`clean_auto_door`: 7 m 안에 오면 열고, 3.6 m 안에서 다 열리기 전이면 섬. 이 USD 에서는 문짝 충돌체를 끔)을 지나 저장 칸에 내려놓고 (`DROP_AT_STORAGE`) 대기 자리(`robots.forklift_b.home_xy`)로 돌아갑니다. 팔레트 묶음은 키네마틱으로 포크를 따라 옮기고, 내려놓을 때 0.25 m 격자 · 90 도 방향으로 맞춥니다. 저장 칸이 다 찬 뒤 다시 쓰는 칸은 교체 명령을 낼 때 먼저 있던 팔레트를 치웁니다 (`storage_clear`).
-  3. 팔레트가 떠난 적재 자리에는 ARM #1 이 보충 스택 (`arm1_pallet_stack` (16.30, 24.15), 처음 5 장)의 맨 위 빈 팔레트를 옮겨 놓습니다 (`facility_arm_controller.plan_arm1_pallet_refill`). 지게차가 ARM #1 작업 범위에서 1 초 넘게 벗어나 있어야 시작합니다.
+  3. 팔레트가 떠난 적재 자리에는 ARM #1 이 팔레트 공급 컨베이어 끝 (`arm1_pallet_stack` (16.30, 24.15), 벨트 윗면 `floor_z_m` 0.562 m, 처음 1 장)의 빈 팔레트를 옮겨 놓습니다 (`facility_arm_controller.plan_arm1_pallet_refill`: 팔레트 윗면이 TCP 아래 `pallet_top_tcp_m` 0.189 m, 시험 들기 · 높은 호 · J1 속도 제한). 맨 위 팔레트만 동적 강체로 바꿔 v2 갈고리 4 개의 접촉으로 집습니다 (공구에 붙이지 않음, v1 그리퍼면 시작하지 않음). 100 mm 시험 들기에서 6 cm 넘게 올라오지 않거나 3 도 넘게 기울면, 또 내려놓은 자리가 적재 자리에서 5 cm · 높이 3 cm 넘게 벗어나면 보충한 것으로 치지 않고 팔레타이저를 멈춥니다 (`Palletizer._refill_failed`, 대역이 대신 놓지 않음). 빈 팔레트는 55 kg 이라 상하 직선 이동을 1.6 배 (`refill_line_speed_scale`, 접촉 직전 0.05 m/s 구간 · 시험 들기는 그대로), 선회를 10 s (`refill_transfer_s`) 로 합니다. 라이트 커튼 A · B 가 모두 빈 뒤 `refill_clear_s` (1 s) 가 지나야 시작합니다.
+     놓은 팔레트가 적재 자리에 서면 (물리 자세 그대로 등록) 공급 컨베이어 입구(북벽 투입구)에서 새 팔레트를 하나 만들어 0.45 m/s 로 끝까지 보냅니다 (`ForkliftCell._start_supply_feed` · `_step_supply_feed`). 픽업 자리에는 벨트 윗면 높이의 정적 받침(`SupplyPickupSupport`, 보이지 않음)을 둡니다.
   4. 새 팔레트가 서면 그 등급의 자리 장부를 비우고 다시 채웁니다. 그동안 그 등급 드럼은 픽업 지점에서 기다립니다 (다른 등급은 계속).
-  5. 보충 스택이 비면 (`RESTOCK`) 빈 팔레트 패드(`empty_pallet_stack`)에 5 장 묶음을 내놓고 (`DISPENSE_EMPTY_STACK`), Forklift C 가 들어 (`PICK_EMPTY_STACK`) 보충 스택에 서쪽을 보며 `arm1_stack_run_in_m` (1.0 m) 만 곧게 들어가 내려놓습니다 (`DROP_AT_ARM1_STACK`).
-- **인터록**: 지게차 차체 (+ 실은 팔레트) 사각형이 그 등급 적재 자리 가운데에서 `interlock.dock_m` (1.0 m) 안이거나 ARM #1 베이스에서 `arm1_reach_m` (2.55 m) 안이면 ARM #1 은 그 자리에서 멈춥니다 (ISO 10218-2). 비상 정지는 지게차 · 자동문에도 걸립니다.
-- **순찰 로봇 양보**: 순찰 Nova Carter (아래 "순찰") 가 지게차 차체에서 `nav.others.body_clear_m` 안이거나 주행 경로 앞 `look_ahead_m` 안에 있으면 지게차가 서고, `replan_after_s` 뒤 Carter 를 장애물로 넣어 다시 계획합니다. Carter 쪽은 지게차가 2.6 m 안에 오면 섭니다.
+  5. 먼 빈 팔레트 더미(`empty_pallet_stack`)에서 지게차가 가져오는 보충(`RESTOCK`)은 쓰지 않습니다 (`restock: false`). 코드는 남아 있어 `restock: true` 면 예전처럼 돕니다.
+- **인터록 (뮤팅 라이트 커튼)**: ARM #1 둘레 안전 펜스(`facility/safety_fence.py`, 설정은 `facility_zones.yaml` 의 `cells.kuka_1_sorter.safety_fence`)의 지게차 출입구는 적재 자리마다 하나 (Load A · Load B, 폭 1.98 m) 이고 뮤팅 라이트 커튼이 있습니다. **커튼 A · B 중 하나라도 무언가를 감지하면(뮤팅 중 · 보호정지) ARM #1 은 그 자리에서 멈추고 새 작업을 시작하지 않습니다** (`ForkliftCell.curtain_stop`). 두 커튼이 비면 다시 움직입니다.
+  - 뮤팅: 커튼 선 바깥 S1 · S2, 안쪽 S3 · S4 (선에서 0.30 · 0.60 m) 중 이웃 두 센서가 0.05 ~ 10 s 차이로 차례로 가려지면 지게차로 보고 뮤팅합니다 (기둥 위 표시등 `MutingLamp_LoadA/B` 켬). 센서가 모두 풀리면 끝, 180 s 를 넘기면 보호정지. 뮤팅 없이 커튼이 가려지면 보호정지 (커튼이 빈 뒤 3 s 에 리셋하는 것은 시뮬레이션 대역, 실제는 펜스 밖 수동 리셋). 보호정지 동안은 ARM #1 이 하던 일도 멈춥니다 (`arm_lock`).
+  - 판정은 매 프레임 Forklift C 차체 바닥 사각형 (USD 원점 기준 앞 `body_front_x_m` · 뒤 `body_rear_x_m` · 반폭, 짐을 실으면 짐 끝까지) 으로 합니다. `INTAKE_FORKLIFT_TRACK=<csv 경로>` 면 지게차 자세를 0.1 s 마다 적습니다. 비상 정지는 지게차 · 자동문에도 걸립니다.
+- **순찰 로봇 양보**: 순찰 Nova Carter (아래 "순찰") 가 지게차 차체에서 `nav.others.body_clear_m` 안이거나 주행 경로 앞 `look_ahead_m` 안에 있으면 지게차가 서고, `replan_after_s` 뒤 Carter 를 장애물로 넣어 다시 계획합니다. Carter 쪽은 지게차가 임무 중이면 (`ForkliftCell.forklift_busy`: 지금 · 기다리는 임무가 있음) 제자리에서 서지 않고 가장 가까운 순찰 에어락 안으로 비켜 섰다가 (`REFUGE_FOR_FORKLIFT`) 지게차가 쉬면 순찰을 이어 갑니다 (`nova_carter/standalone_patrol_driver.py`). 쉬는 지게차가 2.6 m 안에 오면 예전처럼 섭니다. ROS 2 순찰(`--patrol ros`)에는 아직 넘기지 않습니다.
 - **지게차를 못 쓰면** (USD 없음, 관절을 못 잡음, 임무 실패): 교체는 대역이 드럼을 지우고, 빈 팔레트는 ARM #1 이 그대로 놓습니다. 실패 이유는 요약의 `failed_missions` · `errors` 에 남습니다.
 - **ROS 2 제어**: arm1 노드의 `exchange` 를 받으면 `started` 를 보내고 위 순서로 한 뒤, 새 팔레트가 서면 `exchanged` 를 보냅니다. `forklift` 를 넘기면 주행 계산은 `forklift_node.py` 가 하고 Isaac Sim 은 관절 구동 · 팔레트 옮기기 · 자동문 · 인터록만 합니다 (요약의 `drive` = ros).
-- **요약**: `palletizer.forklift` (`forklift` = "Forklift C", `mission`, `completed_missions`, `failed_missions`, `exchanges`, `refills`, `restocks`, `stack_left`, `storage`, `records`, `errors`).
+- **요약**: `palletizer.forklift` (`forklift` = "Forklift C", `mission`, `completed_missions`, `failed_missions`, `exchanges`, `refills`, `restocks`, `stack_left`, `storage`, `curtains`, `curtain_trips`, `curtain_events`, `records`, `errors`).
 - Forklift C USD 는 `forklift_c/goal_nav/cache_forklift_c.py` 로 받은 사본 (`forklift_c/usd/nvidia_forklift_c/`, 약 500 MB, 커밋하지 않음) 을 상대 경로로 참조합니다. 없으면 NVIDIA 에셋 서버 주소 (Isaac Sim 5.1) 로 참조하므로 USD 를 만들 때와 열 때 인터넷이 필요합니다.
 - 들어가지 않은 것: 봉인한 오버팩을 지게차가 격리 구역(Q1)으로 옮기는 일 (`DELIVER_SEALED_OVERPACK`)은 하지 않고 출구 문으로 내보냅니다.
-- **확인한 것 · 아직인 것**: 시설 격자 · 이 USD 의 충돌체 상자 위에서 운동학 모형으로 교체 A · 보충 · 교체 B (+ 두 번째 칸) 임무를 끝까지 돌려 봤습니다 (내려놓은 자리 오차 0.014 m 안). **Isaac Sim 에서는 아직 실행으로 확인하지 않았습니다**: 관절 부호 · 리프트 · 마찰, 포크가 팔레트 틈에 들어가는지, 실은 팔레트와 문 · 벽 사이.
+- **확인한 것 · 아직인 것**: 시설 격자 · 이 USD 의 충돌체 상자 위에서 운동학 모형으로 교체 A · 보충 · 교체 B (+ 두 번째 칸) 임무를 끝까지 돌려 봤습니다 (내려놓은 자리 오차 0.014 m 안). 펜스를 넣은 지도에서 2.50 m 후진이 들어간 교체 A 를 운동학 모형으로 다시 돌렸습니다 (`tests/test_forklift_cell.py`, `tests/test_forklift_drive.py`). 공급 컨베이어 · v2 갈고리 보충 · 라이트 커튼 · 라벨 회전은 project 브랜치 `cf7ed46` 에서 옮긴 것으로, **이 라인(Forklift C)에서는 아직 Isaac Sim 실행으로 확인하지 않았습니다**. **Isaac Sim 에서는 아직 실행으로 확인하지 않았습니다**: 관절 부호 · 리프트 · 마찰, 포크가 팔레트 틈에 들어가는지, 실은 팔레트와 문 · 벽 사이.
 
 ## 순찰
 

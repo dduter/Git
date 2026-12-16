@@ -570,9 +570,9 @@ def test_end_stop_splits_the_main_belt_after_the_last_junction(specs):
     assert first.world_xy(end.seam, 0.0)[0] < 6.35 - first.half_width
     # 끝 빔: 드럼 중심이 픽업 지점에 멈추도록 드럼 앞쪽보다 '멈추는 거리'만큼 앞에. 기둥은 낮게, 벨트 밖에
     beam = first.beams()[dv.END_BEAM]
-    assert end.stop_center == pytest.approx(first.downstream)
-    assert first.world_xy(end.stop_center, 0.0) == pytest.approx((12.80, MAIN_Y))
-    assert beam.emitter[0] == pytest.approx(12.80 + first.drum_body_radius - dv.stop_distance_m(first, end.stop_time))
+    assert end.stop_center == pytest.approx(first.downstream + 0.01)   # stop_offset_m: 멈춤판에 붙임
+    assert first.world_xy(end.stop_center - 0.01, 0.0) == pytest.approx((12.80, MAIN_Y))
+    assert beam.emitter[0] == pytest.approx(12.81 + first.drum_body_radius - dv.stop_distance_m(first, end.stop_time))
     assert 12.80 < beam.emitter[0] < 12.80 + first.drum_body_radius
     assert beam.emitter[2] - first.belt_z < 0.269 and beam.emitter[2] - first.belt_z > first.rail_height + 0.05
     assert abs(beam.emitter[1] - MAIN_Y) > first.half_width and abs(beam.receiver[1] - MAIN_Y) > first.half_width

@@ -131,8 +131,9 @@ def test_node_restart_resends_unfinished_missions():
     link.service.close()
 
 
-def test_exchange_and_restock_through_the_ros_boundary():
-    """기구학 모델로 Load A 교체 -> 보충을 Isaac Sim 쪽 (RemoteDriver) 과 노드 쪽 (DriveService) 사이 JSON 만으로 돌림."""
+def test_exchange_through_the_ros_boundary():
+    """기구학 모델로 Load A 교체를 Isaac Sim 쪽 (RemoteDriver) 과 노드 쪽 (DriveService) 사이 JSON 만으로 돌림.
+    (빈 팔레트는 공급 컨베이어가 보내므로 보충 임무는 돌리지 않음)"""
     from forklift_c.goal_nav.forklift_c_model import origin_from_ref
     from forklift_nav import nav_task as nt
     from forklift_nav.run_cpu import PidKinematicPlant
@@ -155,7 +156,6 @@ def test_exchange_and_restock_through_the_ros_boundary():
 
     slot_xy = fc.storage_slots(zones, "A")[0]
     drv.add(dict(kind="exchange", grade="A", slot=0, slot_xy=list(slot_xy), dock_xy=list(docks["A"]), id="EXCHANGE_A-1"))
-    drv.add(dict(kind="restock", id="RESTOCK-2"))
     geom = nt.geometry(m.cfg)
     hx, hy, deg = fc.home_pose(spec, zones)
     plant = PidKinematicPlant(KinematicForklift(geom, VehicleState(hx, hy, math.radians(deg), 0.0, 0.0)), dt,
@@ -191,9 +191,9 @@ def test_exchange_and_restock_through_the_ros_boundary():
                 carried = None
             version += 1
         t += dt
-    assert drv.completed == ["EXCHANGE_A", "RESTOCK_ARM1_PALLET_STACK"], drv.failed
+    assert drv.completed == ["EXCHANGE_A"], drv.failed
     assert not any("ROS 2 주행 노드" in n for n in notes), notes              # 명령이 늘 왔으면 끊김 알림 없음
-    assert "DROP_AT_STORAGE" in events and "DROP_AT_ARM1_STACK" in events
+    assert "DROP_AT_STORAGE" in events
     assert not drv.busy and drv.summary()["remote"] is True and drv.cmds > 100
     service.close()
 

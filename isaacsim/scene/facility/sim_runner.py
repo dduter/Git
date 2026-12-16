@@ -2033,6 +2033,8 @@ def main() -> int:
                     forklift_xy=fk_xy_now,
                     ambient_dose_msvh=c_dose,
                     hold=bool(patrol_rt is not None and (patrol_rt.estop_active or patrol_rt.watchdog_hold)),
+                    # [한글] 지게차가 임무 중이면 순찰로봇이 가장 가까운 에어락 안으로 비켜 섬
+                    forklift_busy=bool(forklift_rig is not None and forklift_rig.auto_planner.is_busy),
                 )
                 if milestone_dir is not None and patrol_rig.planner.stage_idx >= 2:
                     _maybe_capture_milestone("patrol_active", top_cam, "09_patrol_and_radiation_top.png")

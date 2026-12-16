@@ -160,6 +160,13 @@ def attach_diverter(stage, spec: DiverterSpec) -> str:
     for box in spec.rails():
         _box_collider(stage, f"{root}/Rails/{box.name}", box, guide_material, guide=True)
 
+    # ---- 픽업 가이드: 깔때기 · 평행 레일 · 멈춤판 (보이는 노란 충돌체, pickup_guide.py) ------------------
+    from .pickup_guide import GUIDE_RGB
+
+    UsdGeom.Xform.Define(stage, f"{root}/PickupGuide")
+    for box in spec.pickup_guides():
+        _box_collider(stage, f"{root}/PickupGuide/{box.name}", box, guide_material, color=GUIDE_RGB)
+
     # ---- 스윙 암 -----------------------------------------------------------------------------
     arm = UsdGeom.Xform.Define(stage, f"{root}/Arm").GetPrim()
     _place(arm, spec.arm_pivot, spec.arm_yaw_deg(0.0))
