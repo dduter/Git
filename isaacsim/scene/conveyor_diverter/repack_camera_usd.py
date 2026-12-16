@@ -2,7 +2,9 @@
 
   attach_cameras   받침 위 · 적재 지점 위 천장에 카메라 두 대를 답니다 (build_intake_line.py --seal)
   RepackCamera     필요할 때만 찍습니다: 렌더 제품을 꺼 두었다가 요청이 오면 켜고, warmup_frames 프레임 뒤 컬러 · 깊이를 한 장
-                   읽고 다시 끕니다. 깊이로 드럼 · 오버팩을 추정해 (repack_camera.py) OverpackCell 에 돌려줍니다
+                   읽고 다시 끕니다. 깊이로 드럼 · 오버팩을 추정해 (repack_camera.py) OverpackCell 에 돌려줍니다.
+                   INTAKE_CAPTURE_VIEWS=shared 면 켜고 끄지 않고, 해상도가 같은 카메라끼리 함께 쓰는 켜 둔 렌더 제품의 카메라를 찍을
+                   때만 바꿉니다 (facility/capture_views.py: 켜고 끌 때마다 Kit 이 뷰포트를 다시 만들어 프레임이 튀고 화면이 깜빡임)
 
 ROS 로 보내지 않습니다. 설정은 config/repack_camera.yaml.
 """
@@ -107,15 +109,14 @@ class RepackCamera:
     """OverpackCell 이 씁니다: drum() · overpack() 은 찍는 중이면 None, 못 쓰면 False, 되면 추정 결과 dict."""
 
     def __init__(self, stage, cfg: rc.CameraConfig, tunnel, cell, oc, *, notify: Callable[[str], None]):
-        import omni.replicator.core as rep
-
         self.cfg, self.tunnel, self.cell, self.oc, self.notify = cfg, tunnel, cell, oc, notify
         self.specs = {name: spec for name, spec in camera_specs(cfg, tunnel, cell).items() if stage.GetPrimAtPath(spec.prim_path)}
         self.available = rc.STAND in self.specs and rc.LOAD in self.specs
         self.seal = _seal_spec()
         self.holes: Dict[int, Dict] = {}                # 오버팩 번호 -> 암나사 구멍 (phase_deg, angles_deg). overpack() 이 구함
         self._products, self._rgb, self._depth = {}, {}, {}
-        self._pending: Dict[str, Dict] = {}             # 카메라 -> {frame, time}
+        self._paths: Dict[str, str] = {}                # 카메라 -> prim (shared 일 때 렌더 제품을 이 카메라로 돌림)
+        self._pending: Dict[str, Dict] = {}             # 카메라 -> {frame, time, generation}
         self._tries: Dict[tuple, Dict] = {}             # (카메라, 번호) -> {n, next_at}
         self._jobs: Dict[tuple, Dict] = {}              # (카메라, 번호) -> 스레드에서 추정 중인 것 (lid)
         self._frame = 0
@@ -127,13 +128,35 @@ class RepackCamera:
         if not self.available:
             return
         for name, spec in self.specs.items():
-            product = rep.create.render_product(spec.prim_path, spec.resolution)
-            rgb = rep.AnnotatorRegistry.get_annotator("rgb")
-            depth = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane")
-            rgb.attach([product])
-            depth.attach([product])
-            product.hydra_texture.set_updates_enabled(False)    # 찍을 때만 렌더
-            self._products[name], self._rgb[name], self._depth[name] = product, rgb, depth
+            self._add(name, spec.prim_path, spec.resolution)
+
+    def _add(self, name: str, prim_path: str, resolution) -> None:
+        """카메라 하나를 찍을 수 있게 둡니다. toggle: 렌더 제품을 만들어 꺼 둠 (찍을 때만 켬). shared: 해상도가 같은 카메라와 함께
+        쓰는 켜 둔 렌더 제품 (capture_views.SharedView, 찍을 때만 카메라를 이 prim 으로)."""
+        from facility import capture_views
+
+        resolution = tuple(int(v) for v in resolution)
+        self._paths[name] = str(prim_path)
+        if capture_views.shared():
+            self._products[name] = capture_views.view(resolution, ("rgb", "distance_to_image_plane"))
+            return
+        import omni.replicator.core as rep
+
+        product = rep.create.render_product(prim_path, resolution)
+        rgb = rep.AnnotatorRegistry.get_annotator("rgb")
+        depth = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane")
+        rgb.attach([product])
+        depth.attach([product])
+        product.hydra_texture.set_updates_enabled(False)        # 찍을 때만 렌더
+        self._products[name], self._rgb[name], self._depth[name] = product, rgb, depth
+
+    def _owner(self, name: str):
+        return ("repack_camera", id(self), name)
+
+    def _shared(self, name: str):
+        """shared 면 그 카메라의 SharedView, toggle 이면 None."""
+        product = self._products.get(name)
+        return product if hasattr(product, "claim") else None
 
     def tick(self) -> None:
         self._frame += 1
@@ -155,14 +178,28 @@ class RepackCamera:
         if waiting is not None and time < waiting["next_at"]:
             return None
         state = self._pending.get(name)
-        if state is None:
+        view = self._shared(name)
+        if view is not None:
+            generation = view.claim(self._owner(name), self._paths[name])
+            if generation is None:                      # 같은 해상도의 다른 카메라가 찍는 중: 다음 프레임에 다시
+                return None
+            if state is None or state.get("generation") != generation:     # 카메라를 막 바꿈: warmup 을 처음부터
+                self._pending[name] = dict(frame=self._frame, time=time if state is None else state["time"],
+                                           generation=generation)
+                return None
+        elif state is None:
             self._products[name].hydra_texture.set_updates_enabled(True)
             self._pending[name] = dict(frame=self._frame, time=time)
             return None
         if self._frame - state["frame"] < self.cfg.warmup_frames:
             return None
-        rgb = np.asarray(self._rgb[name].get_data())
-        depth = np.asarray(self._depth[name].get_data())
+        if view is not None:
+            rgb, depth = (view.read(self._owner(name), key) for key in ("rgb", "distance_to_image_plane"))
+            rgb = np.zeros((0,), np.uint8) if rgb is None else np.asarray(rgb)
+            depth = np.zeros((0,), np.float32) if depth is None else np.asarray(depth)
+        else:
+            rgb = np.asarray(self._rgb[name].get_data())
+            depth = np.asarray(self._depth[name].get_data())
         if rgb.ndim == 3 and rgb.size and depth.ndim == 2 and depth.size:
             self._off(name)
             depth = depth.astype(np.float32)
@@ -180,6 +217,10 @@ class RepackCamera:
 
     def _off(self, name: str) -> None:
         self._pending.pop(name, None)
+        view = self._shared(name)
+        if view is not None:
+            view.release(self._owner(name))
+            return
         self._products[name].hydra_texture.set_updates_enabled(False)
 
     def _log(self, kind: str, index: int, time: float, record: Dict, truth, rgb) -> Dict:
@@ -292,15 +333,7 @@ class RepackCamera:
             return True
         if not self.available:
             return False
-        import omni.replicator.core as rep
-
-        product = rep.create.render_product(prim_path, tuple(int(v) for v in resolution))
-        rgb = rep.AnnotatorRegistry.get_annotator("rgb")
-        depth = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane")
-        rgb.attach([product])
-        depth.attach([product])
-        product.hydra_texture.set_updates_enabled(False)
-        self._products[name], self._rgb[name], self._depth[name] = product, rgb, depth
+        self._add(name, prim_path, resolution)
         return True
 
     def view_shot(self, name: str, time: float, index: int, noise: bool = True):
@@ -363,6 +396,10 @@ class RepackCamera:
     def close(self) -> None:
         self._jobs.clear()
         for name in list(self._products):
+            view = self._shared(name)
+            if view is not None:                        # 함께 쓰는 렌더 제품은 지우지 않고 놓기만
+                view.release(self._owner(name))
+                continue
             for annotator in (self._rgb[name], self._depth[name]):
                 try:
                     annotator.detach()

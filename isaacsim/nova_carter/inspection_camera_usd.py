@@ -28,7 +28,10 @@ from nova_carter.pallet_inspection import (
 
 HERE = Path(__file__).resolve().parent
 TEXTURES = HERE.parent / "scene" / "assets" / "drum_overpack_band" / "textures"
-RESOLUTION = (1920, 1200)  # 통로 중앙에서 멀어진 라벨도 Hawk 기본 해상도로 촬영합니다.
+# 순찰 돛대 카메라 해상도 (16:10, 화각은 그대로). 2026-12-16 에 Hawk 기본 1920 x 1200 에서 내림: 찍을 때 렌더 제품을 4 ~ 16 프레임
+# 켜는 부담을 줄이려는 것. 그날 찍은 순찰 사진 284 장을 줄여 순찰 검사 노드와 같은 판독기로 읽으면 PASS 가 1920 의 419 개에서
+# 1280 은 210 개 (라벨 폭 중앙 164 -> 111 px), 960 은 17 개, 800 은 0 개였습니다. 통로 중앙에서 먼 라벨은 다시 찍기가 늘 수 있습니다.
+RESOLUTION = (1280, 800)
 LABEL_W_M, LABEL_H_M = 0.18, 0.12
 
 

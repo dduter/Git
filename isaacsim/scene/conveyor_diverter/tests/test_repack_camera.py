@@ -277,3 +277,50 @@ def test_bolts_located_with_one_side_hidden():
     few = rc.locate_bolts(points[np.degrees(np.arctan2(points[:, 1] - centre[1], points[:, 0] - centre[0])) % 360.0 < 100.0],
                           (13.40, 5.20), seat, lid_r, bolt_r, count, first, pixel_m=0.0013, head_radius=0.012)
     assert not few.ok and few.reason                                     # 덮개가 조금만 보이면 쓰지 않음 (PhysX 자세로 넘어감)
+
+
+def test_shared_view_shot_waits_for_other_camera_and_reads_after_warmup(monkeypatch):
+    """INTAKE_CAPTURE_VIEWS=shared: 같은 해상도의 카메라끼리 켜 둔 렌더 제품 하나를 차례로 씁니다 (facility/capture_views.py)."""
+    from types import SimpleNamespace
+
+    from conveyor_diverter.repack_camera_usd import RepackCamera
+    from facility import capture_views as cv
+
+    class Annotator:
+        def __init__(self, name):
+            self.data = np.zeros((0,), np.uint8)
+
+        def get_data(self, device=None):
+            return self.data
+
+    view = cv.SharedView((1280, 720), product=object(), attach=Annotator, aim=lambda path: None, clock=lambda: 0)
+    monkeypatch.setenv(cv.MODE_ENV, "shared")
+    monkeypatch.setattr(cv, "view", lambda resolution, annotators: (view.want(annotators), view)[1])
+    eye = RepackCamera.__new__(RepackCamera)
+    eye.cfg = SimpleNamespace(warmup_frames=3, timeout=4.0, depth_noise=0.0, retry=1.0, max_attempts=2)
+    eye.available = True
+    eye._products, eye._rgb, eye._depth, eye._paths = {}, {}, {}, {}
+    eye._pending, eye._tries, eye._jobs, eye._frame = {}, {}, {}, 0
+    eye._rng = np.random.default_rng(0)
+    eye._add("stand", "/Cam/Stand", (1280, 720))
+    assert eye.add_view("load", "/Cam/Load", (1280, 720))
+    assert eye._products["stand"] is view and eye._products["load"] is view
+
+    assert eye._shot("stand", 0.0) is None and view.camera == "/Cam/Stand"
+    assert eye._shot("load", 0.0) is None and "load" not in eye._pending      # 받침 카메라가 쓰는 중: 기다림
+    view.annotators["rgb"].data = np.full((720, 1280, 4), 9, np.uint8)
+    view.annotators["distance_to_image_plane"].data = np.full((720, 1280), 1.5, np.float32)
+    eye._frame = 2
+    assert eye._shot("stand", 0.1) is None                                      # warmup 전
+    eye._frame = 3
+    shot = eye._shot("stand", 0.1)
+    assert shot["rgb"].shape == (720, 1280, 3) and float(shot["depth"][0, 0]) == 1.5
+    assert view.owner is None and view.camera == cv.PARK_CAMERA and "stand" not in eye._pending
+    assert eye._shot("load", 0.2) is None and view.camera == "/Cam/Load"       # 이제 적재 카메라 차례 (warmup 처음부터)
+    eye._frame = 5
+    assert eye._shot("load", 0.2) is None
+    eye._frame = 6
+    assert eye._shot("load", 0.2)["rgb"].shape == (720, 1280, 3)
+    eye._shot("stand", 0.3)
+    eye.close()
+    assert view.owner is None                                                   # 함께 쓰는 렌더 제품은 지우지 않고 놓기만

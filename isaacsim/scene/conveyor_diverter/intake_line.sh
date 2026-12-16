@@ -52,6 +52,9 @@
 #   --ui-log            라인의 알림([intake] ...)을 Isaac Sim 창 아래에도 띄웁니다 (기본은 터미널 · 기록 파일에만)
 #   INTAKE_PHYSX_FABRIC=off  PhysX 결과를 예전처럼 USD 에 되씁니다. 기본(on)은 Fabric 에만 써서 메인 스레드 시간을 줄입니다
 #                            (physx_output.py, README 의 "성능")
+#   INTAKE_CAPTURE_VIEWS=toggle  찍을 때만 쓰는 카메라의 렌더 제품을 예전처럼 찍을 때만 켜고 끕니다. 기본(shared)은 켜고 끄지 않습니다:
+#                       켜고 끌 때마다 Kit 이 뷰포트를 다시 만들어 렌더가 약 150 ms 멈추고 화면이 깜빡입니다 (facility/capture_views.py)
+#   INTAKE_POOL_STATIC=off  미리 만들어 바닥 아래에 숨긴 드럼의 강체를 꺼 두지 않습니다 (기본 on: 꺼낼 때까지 정적 물체, rigid_park.py)
 #   INTAKE_PATROL_LIDAR=physx  순찰 Carter 앞 2D 라이다를 PhysX 광선으로 (기본 rtx). 이 Carter 는 라이다 자리가 충돌체 안이라
 #                       광선이 모두 0.05 m 에서 맞아 순찰이 안 됩니다 (2026-12-16 확인, nova_carter/intake_patrol.py)
 #   INTAKE_REPACK · INTAKE_SEAL · INTAKE_FORKLIFT · INTAKE_DECON=off   그 기능을 뺀 라인 (확인용. 바꿨으면 --rebuild)
@@ -108,8 +111,18 @@ CAL_LOG_DIR="$LOG_DIR/calibration"
 # 바꿨으면 --rebuild --calibrate-only 로 기준을 다시 만듭니다.
 export INTAKE_CAMERA_RESOLUTION="${INTAKE_CAMERA_RESOLUTION:-cam1=800x500}"    # Cam1 800 x 500 (가로 화각은 설정 그대로, 입구는 gate_camera.yaml)
 export INTAKE_SENSOR_NOISE="${INTAKE_SENSOR_NOISE:-off}"        # 저장 · 판정하는 영상에 센서 잡음을 넣지 않음
-export INTAKE_CAMERA_GATING="${INTAKE_CAMERA_GATING:-on}"       # 드럼이 촬영 위치 0.10 m 앞에 오면 켜고 다 찍으면 끔
-export INTAKE_CAMERA_DEVICE="${INTAKE_CAMERA_DEVICE:-cpu}"      # 켜진 프레임마다 영상을 CPU 로 복사
+# 찍을 때만 쓰는 카메라 (facility/capture_views.py). shared: 렌더 제품을 재생 중에 켜고 끄지 않습니다 (켜고 끌 때마다 Kit 이 뷰포트를
+# 다시 만들어 모든 뷰 배치 · RTX 라이다를 다시 잡느라 렌더가 약 150 ms 멈추고 화면 밝기가 한꺼번에 바뀜). 검사 카메라 두 대는 계속
+# 렌더하고 (GATING off, 영상은 GPU 에 두고 찍을 때만 CPU 로), 재포장 · ARM #3 · Cam2 · 적재 모니터 · 순찰 돛대 카메라는 해상도가 같은 것끼리
+# 켜 둔 렌더 제품 하나의 카메라를 찍을 때만 바꿉니다. toggle: 예전 (카메라마다 렌더 제품, 찍을 때만 켬)
+export INTAKE_CAPTURE_VIEWS="${INTAKE_CAPTURE_VIEWS:-shared}"
+case "$INTAKE_CAPTURE_VIEWS" in
+    shared) _gating=off; _device=cuda ;;
+    toggle) _gating=on; _device=cpu ;;
+    *) echo "오류: INTAKE_CAPTURE_VIEWS 는 shared 또는 toggle 입니다: $INTAKE_CAPTURE_VIEWS" >&2; exit 2 ;;
+esac
+export INTAKE_CAMERA_GATING="${INTAKE_CAMERA_GATING:-$_gating}"  # on: 드럼이 촬영 위치 0.10 m 앞에 오면 켜고 다 찍으면 끔
+export INTAKE_CAMERA_DEVICE="${INTAKE_CAMERA_DEVICE:-$_device}"  # cpu: 렌더한 프레임마다 영상을 CPU 로 복사 (GATING on 은 cpu 만)
 export INTAKE_CAPTURE_TIMING="${INTAKE_CAPTURE_TIMING:-render}" # 렌더된 영상의 드럼 위치로 찍을 때를 정함
 
 # 라인 기능 (build_intake_line.py 의 --repack · --seal · --decon · --forklift). 모두 기본으로 켭니다.
@@ -254,6 +267,7 @@ fi
 unset PYTHONPATH AMENT_PREFIX_PATH COLCON_PREFIX_PATH
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 export INTAKE_PHYSX_FABRIC="${INTAKE_PHYSX_FABRIC:-on}"     # PhysX 결과를 Fabric 에만 (off: USD 에 되씀)
+export INTAKE_POOL_STATIC="${INTAKE_POOL_STATIC:-on}"       # 미리 만든 드럼은 꺼낼 때까지 강체를 끔 (정적 물체, rigid_park.pool_static)
 export INTAKE_PATROL_LIDAR="${INTAKE_PATROL_LIDAR:-rtx}"    # 순찰 Carter 앞 2D 라이다: rtx | physx (physx 는 몸체 안이라 안 됨)
 case "$INTAKE_PATROL_LIDAR" in physx|rtx) ;; *) die "INTAKE_PATROL_LIDAR 는 physx 또는 rtx 입니다: $INTAKE_PATROL_LIDAR" ;; esac
 [[ -n "$PORT" ]] && export INTAKE_INSPECTION_PORT="$PORT"

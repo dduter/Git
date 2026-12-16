@@ -230,6 +230,10 @@ class IntakePatrol:
         self.runtime = PatrolRuntime(self.cfg, stage=self.stage, carter_prim_path=CARTER_PATH, carter_cam_path=cam,
                                      door_ctrl=self.door_ctrl, door_ops=self._door_ops, owns_doors=True,
                                      snap_dir=ARTIFACTS / "intake_snapshots")
+        try:
+            self.runtime.prepare_capture()                  # 돛대 카메라 렌더 제품을 재생 중 첫 촬영이 아니라 지금 만듦
+        except Exception as exc:
+            self.notify(f"[intake] 순찰 돛대 카메라를 미리 준비하지 못함, 첫 촬영 때 만듭니다 ({exc!r})")
         self.link = PatrolSimControlLink(control="ros" if self.mode == "ros" else "local", zones_file=self.zones_file,
                                          start_ros=self.ros, on_error=self.notify)
         if self.mode == "local":

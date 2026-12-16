@@ -7,6 +7,8 @@ PhysX 가 장면을 다시 읽어 한 프레임이 깁니다. 그래서 다 쓴 
 
   stow(stage, path)                     path 아래 강체를 모두 kinematic · 충돌 끔으로 하고 바닥 아래 (PARK_Z) 로 옮기고 숨김
   set_visible(stage, path, visible)     prim 을 보이거나 숨김 (렌더에서만 뺌, 물리는 그대로). 미리 만든 드럼도 투입 전까지 숨김
+  set_body_enabled(stage, path, on)     path 아래 강체를 켜거나 끔 (physics:rigidBodyEnabled). 끈 강체는 PhysX 에서 정적 물체라
+                                        물리 스텝마다 자세를 Fabric 에 쓰지 않음. 미리 만든 드럼을 투입 전까지 끔 (pool_static)
   freeze(stage, path, pose)             강체 하나를 PhysX 자세 그대로 kinematic 으로 (pose = ((x, y, z), (qx, qy, qz, qw)))
   thaw(stage, path)                     다시 동적으로 (자세는 PhysX 가 가진 그대로)
   write_pose(stage, prim, xyz, quat)    세계 자세를 그 prim 의 xformOp 에 적음 (부모 변환을 뺌), 속도 0
@@ -16,11 +18,27 @@ USD 되쓰기를 끈 실행 (INTAKE_PHYSX_FABRIC=on) 에서는 USD 의 강체 �
 """
 from __future__ import annotations
 
+import os
 from typing import Optional, Sequence
 
 from .physx_output import set_changed
 
 PARK_Z = -4.0                       # 치운 강체 · 미리 만든 드럼을 두는 높이 (m, 시설 바닥 아래: 카메라 · 광선에 걸리지 않음)
+POOL_STATIC_ENV = "INTAKE_POOL_STATIC"
+
+
+def pool_static() -> bool:
+    """미리 만든 드럼의 강체를 투입 전까지 끌지 (INTAKE_POOL_STATIC, intake_line.sh 기본 on). 환경 변수가 없으면 끄지 않음 (예전).
+
+    omni.physx.fabric 은 kinematic 강체의 자세도 물리 스텝마다 Fabric 에 씁니다 (enable_kinematic_body_transformation_update,
+    Isaac Sim 기본 켬). 바닥 아래에 숨겨 세워 둔 드럼 (feed_buffer.yaml 의 prebuild, 70 개) 도 kinematic 이라 움직이지 않아도
+    스텝마다 (프레임마다 2 번) 자세가 Fabric 과 렌더 동기화로 넘어갑니다. 강체를 끄면 PhysX 에서 정적 물체가 되어 빠집니다."""
+    text = os.environ.get(POOL_STATIC_ENV, "").strip().lower()
+    if text in ("", "0", "off", "false", "no"):
+        return False
+    if text in ("1", "on", "true", "yes"):
+        return True
+    raise ValueError(f"{POOL_STATIC_ENV} 는 on 또는 off 입니다: {text!r}")
 
 
 def write_pose(stage, prim, xyz, quat_wxyz: Optional[Sequence[float]] = None, cache=None) -> None:
@@ -101,6 +119,26 @@ def stow(stage, path: str, z: float = PARK_Z) -> int:
         write_pose(stage, prim, (here[0], here[1], z))
     set_visible(stage, path, False)
     return len(bodies)
+
+
+def set_body_enabled(stage, path: str, enabled: bool) -> int:
+    """path 아래 (path 포함) 강체를 모두 켜거나 끕니다 (physics:rigidBodyEnabled). 바꾼 강체 수 (prim 이 없으면 0).
+
+    끈 강체는 PhysX 에서 정적 물체 (충돌체는 그대로) 가 되어 물리 스텝마다 자세를 Fabric 에 쓰지 않습니다. 다시 켜면 PhysX 가
+    그 강체를 USD 의 지금 자세에서 새로 만듭니다 (kinematicEnabled 등 다른 값은 그대로). 재생 중 켜고 끄기는 prim 을 지우지
+    않으므로 로봇 관절 뷰 (Articulation) 를 다시 잡게 하지 않습니다 (모듈 설명의 RemovePrim 과 다름)."""
+    from pxr import Usd, UsdPhysics
+
+    root = stage.GetPrimAtPath(path)
+    if not root:
+        return 0
+    count = 0
+    with Usd.EditContext(stage, stage.GetRootLayer()):
+        for prim in Usd.PrimRange(root):
+            if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                UsdPhysics.RigidBodyAPI(prim).CreateRigidBodyEnabledAttr().Set(bool(enabled))
+                count += 1
+    return count
 
 
 def set_visible(stage, path: str, visible: bool) -> bool:

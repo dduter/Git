@@ -333,6 +333,14 @@ class PatrolRuntime:
         self._capture = TriggeredFrame(self.carter_cam_path, "rgb", RESOLUTION)
         return self._capture
 
+    def prepare_capture(self) -> None:
+        """돛대 카메라 촬영을 재생 전에 준비합니다: 첫 촬영 때 렌더 제품을 만들며 한 번 크게 멈추지 않게 (toggle 은 만들어 꺼 둠,
+        INTAKE_CAPTURE_VIEWS=shared 는 함께 쓰는 렌더 제품을 이때 만듦)."""
+        capture = self._ensure_capture_backend()
+        prepare = getattr(capture, "prepare", None)
+        if prepare is not None:
+            prepare()
+
     def pop_completed_captures(self) -> List[Dict[str, Any]]:
         out = list(self._completed_captures)
         self._completed_captures.clear()
@@ -367,7 +375,11 @@ class PatrolRuntime:
             if self.stage is not None and self.door_ops:
                 from facility.facility_builder import apply_door_open_fractions
 
-                apply_door_open_fractions(self.door_ops, self.door_ctrl.get_open_fractions())
+                fractions = self.door_ctrl.get_open_fractions()
+                # 열린 정도가 그대로면 USD 에 다시 쓰지 않음 (문짝은 충돌체라 쓸 때마다 PhysX · Fabric 이 바뀐 것으로 받음)
+                if fractions != getattr(self, "_door_applied", None):
+                    apply_door_open_fractions(self.door_ops, fractions)
+                    self._door_applied = dict(fractions)
 
         # 2. 진행 중인 카메라 캡처 진행 (메인 물리 루프 블로킹 없음)
         if self._active_capture_req is not None:

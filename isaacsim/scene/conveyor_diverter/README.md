@@ -60,7 +60,8 @@ conveyor_diverter/
 ├── lid_seal_runtime.py         재생 중 동작: 덮개를 받침에 올림 → ARM #2 가 덮음 → 체결 정지 지점에서 ARM #3 이 볼트 8 개를 조임 (LidSealer)
 ├── repack_camera.py            상단 RGB-D 카메라의 추정: 깊이 → 점, 드럼 윗 테두리 · 상한 구간 · 발자국, 오버팩 입구, 공구 회전각 · 넣는 자리
 │                               (numpy 만 씀, Isaac Sim 없이 import)
-├── repack_camera_usd.py        상단 카메라 prim 을 재생용 USD 에 얹기, 재생 중에 필요할 때만 찍어 추정하기 (RepackCamera)
+├── repack_camera_usd.py        상단 카메라 prim 을 재생용 USD 에 얹기, 재생 중에 필요할 때만 찍어 추정하기 (RepackCamera,
+│                               INTAKE_CAPTURE_VIEWS=shared 면 켜 둔 렌더 제품을 함께 씀: facility/capture_views.py)
 ├── perf_probe.py               화면 프레임 속도와 프레임 안의 물리 · 렌더 시간을 하는 일별로 재기 (요약의 seal.fps)
 ├── physx_output.py             PhysX 결과를 Fabric 에만 쓰기 (INTAKE_PHYSX_FABRIC), 되쓰지 않는 강체 값을 USD 로 바꿀 때 set_changed
 ├── plan_worker.py              ARM #1 · ARM #2 궤적 계획을 메인 스레드 밖에서: ROS 2 경로 계획 노드에 맡기고 (ROS 2 제어),
@@ -171,18 +172,20 @@ bash isaacsim/scene/conveyor_diverter/intake_line.sh --no-monitor            # �
 
 | 환경 변수 | `intake_line.sh` 값 | 읽는 곳 | 없을 때 |
 | --- | --- | --- | --- |
-| `INTAKE_CAMERA_GATING` | `on` | `intake_inspection/live_inspection.py` (`LiveInspection.wanted_cameras`, `LiveCameras.tick`) | 검사 카메라를 매 프레임 렌더 |
+| `INTAKE_CAPTURE_VIEWS` | `shared` | `facility/capture_views.py` (`intake_line.sh` 가 아래 두 값의 기본도 이것으로 정함) | `toggle`: 찍을 때만 렌더 제품을 켜고 끔 (아래 "찍을 때만 쓰는 카메라") |
+| `INTAKE_CAMERA_GATING` | `off` (`INTAKE_CAPTURE_VIEWS=toggle` 이면 `on`) | `intake_inspection/live_inspection.py` (`LiveInspection.wanted_cameras`, `LiveCameras.tick`) | 검사 카메라를 매 프레임 렌더 |
 | `INTAKE_CAMERA_LEAD_M` | (기본 0.10) | 같은 곳 | 찍을 때만 렌더할 때 촬영 위치보다 이만큼 앞에서 켬 |
 | `INTAKE_CAMERA_WARMUP_FRAMES` | (기본 6) | 같은 곳 | 찍을 때만 렌더할 때 다시 켠 뒤 이 프레임 수만큼은 영상을 읽지 않음 |
 | `INTAKE_CAMERA_HZ` | (끔) | `intake_inspection/live_inspection.py` (`LiveCameras.tick`) | 검사 카메라를 매 프레임 렌더 |
 | `INTAKE_CAMERA_RESOLUTION` | `cam1=800x500` | `intake_inspection/gate_camera.py` | `gate_camera.yaml` · 시설 설정의 해상도 (Cam1 1920 × 1080) |
 | `INTAKE_SENSOR_NOISE` | `off` | `intake_inspection/sensor_noise.py` | `gate_camera.yaml` 의 `sensor.noise` |
-| `INTAKE_CAMERA_DEVICE` | `cpu` | `intake_inspection/live_inspection.py` (`LiveCameras`) | `cpu`: 렌더한 프레임마다 카메라 영상(컬러 + 깊이)을 CPU 메모리로 복사 |
+| `INTAKE_CAMERA_DEVICE` | `cuda` (`INTAKE_CAPTURE_VIEWS=toggle` 이면 `cpu`) | `intake_inspection/live_inspection.py` (`LiveCameras`) | `cpu`: 렌더한 프레임마다 카메라 영상(컬러 + 깊이)을 CPU 메모리로 복사 |
 | `INTAKE_HEADLESS_UNCAPPED` | `on` | `intake_line.sh` | 창 없이 돌릴 때도 메인 루프 60 Hz 상한 |
 | `INTAKE_CAPTURE_TIMING` | `render` | `intake_inspection/live_inspection.py` (`LiveInspection.observe`, `LiveCameras.render_lag`) | `frame`: 지금 프레임의 드럼 위치로 찍을 때를 정함 |
 
 - 프레임 수 (2026-12-14, 검사 구간만의 라인을 창 없이 재생하며 검사 · 모니터는 끄고 잼): 카메라 없음 58 ~ 60 프레임/초 (상한 60), Cam1 1920 × 1080 + 입구 1280 × 800 을 매 프레임 렌더 39 ~ 40, Cam1 1280 × 800 50 ~ 51.
 - `INTAKE_CAMERA_HZ=15` 는 시뮬레이션 시간 기준으로 카메라마다 4 프레임에 한 번만 렌더 제품을 켭니다 (`hydra_texture.set_updates_enabled`). 재 보니 1280 × 800 에서 42 ~ 43 프레임/초로 매 프레임 렌더보다 느려서 `intake_line.sh` 는 주지 않습니다 (렌더 제품을 켜고 끄는 데 드는 값이 렌더링보다 큼).
+- 2026-12-16 부터 `intake_line.sh` 는 검사 카메라를 계속 렌더합니다 (`INTAKE_CAMERA_GATING=off`, `INTAKE_CAMERA_DEVICE=cuda`). 찍을 때만 켜고 끄면 켤 때마다 Kit 이 뷰포트를 새로 만들어 렌더가 멈추고 화면이 깜빡이기 때문입니다 (아래 "찍을 때만 쓰는 카메라"). 켠 직후 영상은 렌더러의 시간 누적이 아직 덜 된 것이라, 계속 렌더한 영상과 밝기가 조금 다를 수 있습니다: 기준 (`models/weights/inspection/`) 은 이 설정으로 다시 모읍니다 (`--calibrate-only`, 800 × 500 기준도 어차피 다시 모아야 함).
 - `INTAKE_CAMERA_GATING=on` (찍을 때만 렌더): 카메라마다, 그 카메라로 아직 찍을 장면이 남은 드럼이 "장면의 위치 + `INTAKE_CAMERA_LEAD_M`" 안에 들어온 동안만 렌더 제품을 켭니다. 드럼 위치는 촬영에 쓰는 것과 같은 게이트 앞 거리이고, 지난 프레임 값을 씁니다. Cam1 은 0.95 → 0.65 m (라벨 0.85 · 0.75 · 0.65, 외관 0.75), 입구 D455 는 0.55 → 0.45 m 에서 켜져 있고, 벨트 0.32 m/s · 드럼 간격 12 초면 드럼마다 약 0.9 초 · 0.3 초입니다. 첫 드럼을 올리기 전 빈 벨트 영상을 찍는 동안(collect)도 켜 둡니다. 찍는 위치 · 장면은 매 프레임 렌더와 같아서 기준을 다시 만들 필요가 없습니다.
   - 다시 켠 직후에는 끄기 전 영상이 나옵니다. 2026-12-14 이 설정의 라인에서 카메라 앞에 프레임마다 옮기는 상자를 두고 잰 값: 다시 켠 뒤 0 ~ 2 프레임은 끄기 전 영상, 3 프레임째부터 (12 번 중 1 번은 4 프레임째부터) 계속 켜 둔 때와 같은 지연. 그래서 켠 뒤 `INTAKE_CAMERA_WARMUP_FRAMES`(기본 6) 프레임은 `grab()` 이 `None` 을 돌려주고, 그 사이 촬영 위치를 지나면 그 장면은 찍지 않고 `missed_frames` 로 셉니다 (늦게 찍으면 드럼 위치가 달라져 형상 채널이 흔들림). 선행 0.10 m 는 약 18 프레임이라 보통은 생기지 않습니다.
   - 드럼 사이에는 모니터의 실시간 카메라 영상이 마지막 장면에서 멈춰 있습니다.
@@ -394,7 +397,20 @@ Lightbeam Sensor 는 투광기 한쪽만 있는 센서입니다. 수광기를 �
 - 미리 만든 드럼(`_prebuild`)은 꺼낼 때까지 숨기고, 다 쓴 강체를 바닥 아래로 치울 때(`rigid_park.stow`)도 숨깁니다 (`rigid_park.set_visible`). 바닥 아래에 있어도 렌더 장면(RTX 가속 구조 · 재질 · 라벨 · 얼룩 텍스처)에는 들어가기 때문입니다. 물리는 그대로입니다. 효과는 아직 재지 않았습니다.
 - 순찰 Carter 의 앞 2D 라이다를 PhysX 광선 라이다로 바꾸는 선택(`INTAKE_PATROL_LIDAR=physx`, 기본 `rtx`)은 쓸 수 없습니다: 라이다 자리가 Carter 충돌체 안이라 광선이 모두 0.05 m 에서 맞습니다 (2026-12-16 확인, `nova_carter/README.md`).
 - ROS 2 제어 받기(`ros_control.SimControlLink`)는 단일 스레드 executor 두 개(토픽 · 투입 서비스)가 메시지가 올 때만 깹니다. 예전의 `MultiThreadedExecutor` + `spin_once(0.05)` 순환은 실행 중인 콜백 그룹의 메시지를 계속 준비됨으로 보고 헛돌아 한 코어의 35 % (초당 1256 번 깸)를 쓰며 메인 스레드와 GIL 을 다퉜습니다.
-- Cam2 픽업 확인 · 팔레트 위 모니터 카메라의 렌더 제품은 첫 촬영 때가 아니라 재생을 시작할 때 만들어 꺼 둡니다 (`pickup_camera.prepare_triggered`). 재생 중에 만들면 그 프레임이 한 번 크게 멈춥니다.
+- Cam2 픽업 확인 · 팔레트 위 모니터 카메라의 렌더 제품은 첫 촬영 때가 아니라 재생을 시작할 때 만들어 꺼 둡니다 (`pickup_camera.prepare_triggered`). 재생 중에 만들면 그 프레임이 한 번 크게 멈춥니다. 순찰 돛대 카메라도 순찰을 준비할 때 만듭니다 (`PatrolRuntime.prepare_capture`).
+- 찍을 때만 쓰는 카메라의 렌더 제품을 재생 중에 켜고 끄지 않습니다 (`INTAKE_CAPTURE_VIEWS=shared`, 아래 "찍을 때만 쓰는 카메라").
+- 미리 만들어 바닥 아래에 숨긴 드럼은 꺼낼 때까지 강체도 끕니다 (`INTAKE_POOL_STATIC=on`, `rigid_park.pool_static` · `set_body_enabled`). `omni.physx.fabric` 은 kinematic 강체의 자세도 물리 스텝마다 Fabric 에 쓰므로 (Isaac Sim 기본), 움직이지 않는 70 개도 프레임마다 두 번씩 Fabric · 렌더 동기화로 넘어갔습니다. 강체를 끄면 PhysX 에서 정적 물체 (충돌체는 그대로) 가 됩니다. 꺼낼 때 (`line_runtime._unpool`) 다시 켜면 PhysX 가 옮긴 자리에서 kinematic 으로 새로 만들고, 투입할 때 예전처럼 동적으로 바꿉니다. 효과는 아직 재지 않았습니다.
+
+#### 찍을 때만 쓰는 카메라 (`INTAKE_CAPTURE_VIEWS`)
+
+예전에는 검사 카메라 · 재포장 상단 카메라 · ARM #3 손목 카메라 · Cam2 · 적재 모니터 카메라 · 순찰 돛대 카메라가 카메라마다 렌더 제품을 두고 찍을 때만 켰습니다 (`hydra_texture.set_updates_enabled`). 그런데 Kit 은 켤 때 뷰포트를 새로 만들고 끌 때 지웁니다 (Kit 로그 `UsdContext::createViewportImpl` · `destroyViewport`). 그때마다 렌더러가 모든 뷰 (화면 뷰포트 · 순찰 Carter RTX 라이다 · 카메라) 의 배치를 다시 잡고 (`rtx.multigpumanager` 의 `switching to 1x1 layout`) RTX 라이다 센서를 다시 초기화해 (약 100 ms) 렌더가 한 번에 약 150 ms 멈추고, 화면 뷰포트의 시간 누적이 끊겨 화면 밝기가 한꺼번에 바뀌었습니다. 2026-12-16 21 분 실행에서 켜고 끄기 394 번 (켬: 순찰 돛대 71 · 검사 47 · 재포장 18 · Cam2 12 · 적재 모니터 11 · ARM #3 5), 파이썬 몫이 10 ms 안인 프레임 튐 301 번 중 190 번이 켜고 끈 프레임이었고 (아무 때나는 5 %), 뷰포트 화면 기록 (8 × 8 칸 밝기, 60 Hz) 에서는 켜고 끈 18 번 모두 0.3 초 안에 화면 칸 절반 넘게 밝기가 바뀌었습니다 (아무 때나는 8 %).
+
+`INTAKE_CAPTURE_VIEWS=shared` (`intake_line.sh` 기본) 는 재생 중에 렌더 제품 수를 바꾸지 않습니다.
+
+- 검사 카메라 (Cam1 · 입구 D455): 계속 렌더합니다 (`INTAKE_CAMERA_GATING=off`). 영상은 GPU 에 두고 찍을 때만 CPU 로 가져옵니다 (`INTAKE_CAMERA_DEVICE=cuda`).
+- 나머지: 해상도가 같은 카메라끼리 켜 둔 렌더 제품 하나 (`facility/capture_views.SharedView`) 를 함께 쓰고, 찍을 때 그 렌더 제품의 카메라만 바꿉니다 (`UsdRender.Product` 의 camera 관계). 찍지 않을 때는 아무것도 보이지 않는 주차 카메라 (`/World/CaptureViews/Park`, 시설 아래 1 km, 클리핑 2 cm, 세션 레이어) 를 가리켜 렌더 몫을 줄입니다. 지금 묶음은 1280 × 720 (재포장 받침 · 적재 · 덮개 받침), 1280 × 800 (ARM #3 손목 · 순찰 돛대), 512 × 512 (Cam2), 800 × 600 (적재 모니터 A · B) 네 개입니다. 한 렌더 제품은 한 번에 한 카메라만 찍고, 다른 카메라가 쓰는 중이면 기다립니다 (보통 몇 프레임). 카메라를 바꾼 뒤 기다리는 프레임 수 (`repack_camera.yaml` 의 `warmup_frames`, `TriggeredFrame.WARMUP`) 는 예전과 같습니다. annotator 는 GPU 에 둡니다 (`INTAKE_CAPTURE_DEVICE`, 기본 `cuda`).
+- 늘어난 몫: 계속 렌더하는 뷰가 6 개 (검사 2 + 묶음 4) 늘어납니다. 주차 중인 묶음은 그릴 것이 없어 GPU 몫은 작지만 뷰마다 렌더 스레드 (CPU) 몫은 남습니다. 예전 측정 (2026-12-14, 창 없이, annotator CPU 복사): 카메라 없음 58 ~ 60 프레임/초 (상한 60), Cam1 1280 × 800 하나를 매 프레임 렌더 50 ~ 51. 켜고 끄기를 없애 얻는 것 (튐 · 깜빡임) 과 이 몫은 아직 함께 재지 않았습니다. 예전대로는 `INTAKE_CAPTURE_VIEWS=toggle`.
+- 확인할 것: Kit 로그 (`~/.nvidia-omniverse/logs/Kit/Isaac-Sim Full/5.1/kit_*.log`) 에서 재생 중 `createViewportImpl` · `destroyViewport` 줄이 더 나오지 않아야 합니다. 성능 줄의 프레임/초와 프레임 튐 수를 `toggle` 과 견줍니다. 실행 요약 (`intake_line_run.json`) 의 `capture_views` 에 렌더 제품마다 찍기 시작한 횟수 (`claims`) · 다른 카메라를 기다린 프레임 (`waits`) · 찍다 만 요청을 내보낸 횟수 (`evictions`) 가 남습니다.
 
 위 측정값(커튼 · 잠들기 적용)은 line 48 ~ 56, pack 43 ~ 48, lid 37 ~ 51, bolts 29 ~ 34 프레임/초입니다. 캡티브 볼트(`Keepers`), 덮개 고정(`weld_lid_on`), 속도 쓰기 끄기, 덮개 적층 · 카메라 볼트 맞추기, 투입 버퍼는 그 뒤에 넣었고 **아직 실행으로 확인하지 않았습니다.**
 
@@ -712,6 +728,7 @@ set_belt_speed(stage, specs[0], dv.MAIN_BELT, main)
 
 ```bash
 python3 -m pytest -q isaacsim/scene/conveyor_diverter/tests
+python3 -m pytest -q isaacsim/scene/facility/tests/test_capture_views.py
 ```
 
 벨트가 투입 위치부터 픽업 지점까지 깔리는지, 레일이 시설의 레일과 같은 자리인지, 닫힌 암이 직진 드럼과 닿지 않는지, 열린 암 틈으로 드럼이 지나가는지, 통과 판정과 깜빡임 무시, 암 제어 순서를 검사합니다. 재포장 라인은 굽이 원호 · 받침 정지(드럼 위치 · 받침 정지 빔) · 기다림 · 셔터(`test_bypass_tunnel.py`), 오버팩 레인의 대기 · 적재 지점 정지 · 출구 도크 정지 · 문 열림(`test_overpack_cell.py`), 위치 측정 커튼의 배치 · 잡음 속 중심 추정 · 반지름 / 광선 수 / 명목 자리 검증 · 벗어난 점 빼기(`test_drum_locator.py`)를 검사합니다. 제염 루프는 시설 자리로 푼 형상 · 본선과 터널의 합류 자리 비우기 · 다시 재기 · 드럼을 표면 속도로만 옮기는 모형에서의 합격 / 불합격 경로와 합류 기다리기(`test_decon_loop.py`)를 검사합니다. ROS 2 제어 연결은 모드 고르기 · 설정 · 라인 배치 · 명령 / 경로 읽기 검사 · 지연 재기(`test_ros_control.py`)를, 지게차 주행을 ROS 2 노드로 나눈 것은 명령이 없을 때 서기 · 다른 재생의 명령 버리기 · layout 전에 온 임무 · 노드 재시작 뒤 임무 다시 보내기 · JSON 만으로 교체 A + 보충 끝까지 · 순찰 로봇 양보(`test_forklift_drive.py`)를, ROS 2 발행은 설정 · 로봇 이름 네임스페이스 · 로봇 / 카메라 고르기 · OmniGraph 구성 · camera_info · 영상 메시지 변환 · 드럼마다 찍은 장면당 한 장씩 보내는지 · 실행 스크립트 옵션(`test_ros_bridge.py`)과 검사 연동이 찍은 영상을 넘기는지(`intake_inspection/tests/test_capture_listener.py`)을 검사합니다 (실제 발행은 Isaac Sim 에서 확인). 실제 물리 동작은 `build_intake_line.py --play-sec` 과 `intake_line.sh --headless --drums N` 으로 확인합니다.

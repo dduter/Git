@@ -34,6 +34,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import yaml
 
 from . import rigid_park as park
+from .perf_probe import SECTIONS
 
 FEATURE_DIR = Path(__file__).resolve().parent
 SCENE_DIR = FEATURE_DIR.parent
@@ -467,10 +468,15 @@ class ForkliftCell:
                     f"({', '.join(f'{k} {v}' for k, v in r.added.items())})")
 
     def _apply_doors(self, fractions: Dict[str, float]) -> None:
+        """문짝 자리를 USD 에 씁니다. 열린 정도가 그대로면 쓰지 않습니다: 문짝은 충돌체라 쓸 때마다 PhysX · Fabric 이 바뀐 것으로
+        받는데, 전에는 지게차가 멀리 서 있어도 프레임마다 같은 값을 다시 썼습니다 (2026-12-16)."""
         from pxr import Gf
 
         for gate_id, info in self.door_ops.items():
             f = max(0.0, min(1.0, float(fractions.get(gate_id, 0.0))))
+            if info.get("applied") is not None and abs(info["applied"] - f) < 1e-6:
+                continue
+            info["applied"] = f
             gx, gy, gz = info["center"]
             hw = info["half_w"]
             shift = f * (hw - 0.08)                             # facility_builder.apply_door_open_fractions 와 같음
@@ -625,16 +631,21 @@ class ForkliftCell:
         if dt <= 0.0:
             return
         rig = self.rig
-        st = rig.plant.state()
-        hold = self._doors_step(dt) or self.estop
+        S = SECTIONS                                            # 단계별 시간 (성능 줄의 arm1>forklift>…): 가끔 30 ~ 100 ms 튀는 곳 찾기
+        with S.timed("arm1>forklift>state"):
+            st = rig.plant.state()
+        with S.timed("arm1>forklift>doors"):
+            hold = self._doors_step(dt) or self.estop
         events: List[Dict] = []
         self._control_acc += dt
         if self._control_acc + 1e-6 >= self._control_dt:          # 제어는 control_dt 마다 (관절 목표는 그 사이 그대로)
             step_dt, self._control_acc = self._control_acc, 0.0
-            self._refresh_obstacles()
-            extra = dict(obstacles=self._obstacles, others=self.others) if rig.remote else {}
-            out = rig.driver.step(st, rig.plant.origin, rig.plant.lift_q, self.carried is not None, time, step_dt, hold, **extra)
-            rig.plant.apply(out.v, out.steer, out.lift, step_dt)
+            with S.timed("arm1>forklift>drive"):
+                self._refresh_obstacles()
+                extra = dict(obstacles=self._obstacles, others=self.others) if rig.remote else {}
+                out = rig.driver.step(st, rig.plant.origin, rig.plant.lift_q, self.carried is not None, time, step_dt, hold, **extra)
+            with S.timed("arm1>forklift>apply"):
+                rig.plant.apply(out.v, out.steer, out.lift, step_dt)
             self._phase, self._drive_status, events = out.phase, dict(out.status), out.events
             for note in out.notes:
                 self.notify(f"[intake] {note}")
@@ -644,7 +655,8 @@ class ForkliftCell:
                 except Exception as exc:
                     self.errors.append(f"manager 임무 {mission.get('id')}: {exc!r}")
         if self.carried is not None:
-            self._follow_forks()
+            with S.timed("arm1>forklift>carry"):
+                self._follow_forks()
         for event in events:
             try:
                 self._on_event(event, time)

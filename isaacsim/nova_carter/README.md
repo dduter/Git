@@ -22,7 +22,8 @@
 
 ### Isaac Sim 물리 실행 계층 (`isaacsim/nova_carter`)
 - `config/ros_control.yaml` & `ros_control.py` (`PatrolSimControlLink`): `PATROL_CONTROL`(`local` | `ros` | `drive,cam,dose,gates`)로 제어 부분을 고르고, 격리된 `rclpy.Context` + 백그라운드 executor 스레드로 반입 라인 `SimControlLink`와 충돌 없이 공존합니다.
-- `patrol_runtime.py` (`PatrolRuntime`): 노바카터 스폰, 미사용 센서 18개 비활성화, 마스트 2축 Pan-Tilt D455 및 상·하 선량 프로브 구동, `TriggeredFrame` 캡처, 에어록 문 물리 구동을 담당합니다(판단 로직 없음).
+- `patrol_runtime.py` (`PatrolRuntime`): 노바카터 스폰, 미사용 센서 18개 비활성화, 마스트 2축 Pan-Tilt D455 및 상·하 선량 프로브 구동, `TriggeredFrame` 캡처 (1280 × 800, 2026-12-16 에 1920 × 1200 에서 내림: 줄인 사진 시험에서 라벨 PASS 가 절반으로 줄어 먼 라벨은 다시 찍기가 늘 수 있음, `inspection_camera_usd.RESOLUTION`), 에어록 문 물리 구동을 담당합니다(판단 로직 없음).
+  - 돛대 카메라 촬영 (`TriggeredFrame`) 은 반입 라인에서 순찰을 준비할 때 렌더 제품을 만듭니다 (`PatrolRuntime.prepare_capture`, 예전에는 재생 중 첫 촬영 때 만들며 한 번 멈춤). `INTAKE_CAPTURE_VIEWS=shared` (반입 라인 `intake_line.sh` 기본) 면 렌더 제품을 찍을 때만 켜고 끄지 않고, 같은 1280 × 800 인 ARM #3 손목 카메라와 켜 둔 렌더 제품 하나를 함께 씁니다 (`scene/facility/capture_views.py`: 켜고 끌 때마다 Kit 이 뷰포트를 다시 만들어 렌더가 약 150 ms 멈추고 화면이 깜빡임. 2026-12-16 반입 라인 21 분에 돛대 카메라만 71 번 켬).
 - `patrol_sim.sh` & `run_patrol_sim.py`: 컨베이어·로봇팔·지게차 없이 시설 건물·창고 드럼·에어록·노바카터만 띄우는 순찰 전용 단독 실행기입니다.
 - `carter_usd_setup.py`, `inspection_camera_usd.py`, `pallet_inspection.py`, `standalone_patrol_driver.py`: USD/카메라/라벨/내장 단독 주행 보조 모듈.
 - `intake_patrol.py`: 반입 라인 (`scene/conveyor_diverter/intake_line.sh --patrol on|ros|off`) 에 Carter 를 함께 띄우는 연결. USD 를 만들 때 `attach_patrol`, 재생 중 `IntakePatrol` 이 `PatrolRuntime` · `PatrolSimControlLink` · (on 일 때) `StandalonePatrolRig` 를 돌립니다. World 없이 반입 라인 물리 단계에서 돌고, 순찰 에어록 문만 움직이며, 지게차 (Forklift C) 와 서로 비킵니다. `--patrol` 을 주지 않으면 라인 제어를 따라갑니다: `--control ros` 면 ros (Nav2 · 순찰 노드가 몲, `ros2 launch nuclear_intake intake.launch.py` 가 `nuclear_fleet_nav patrol.launch.py` 를 함께 띄움), 아니면 on (Isaac Sim 안). 테스트 `tests/test_intake_patrol.py`.

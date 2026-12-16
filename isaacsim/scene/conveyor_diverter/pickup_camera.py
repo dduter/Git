@@ -21,28 +21,15 @@ import numpy as np
 
 
 def prepare_triggered(frame) -> None:
-    """facility.workcell_vision.TriggeredFrame 의 렌더 제품을 미리 만들어 꺼 둡니다.
+    """facility.workcell_vision.TriggeredFrame 의 렌더 제품을 미리 만들어 꺼 둡니다 (TriggeredFrame.prepare).
 
     TriggeredFrame 은 첫 촬영 때 렌더 제품을 만드는데, 재생 중에 만들면 그 프레임이 한 번 크게 멈춥니다 (렌더 텍스처 ·
     annotator 그래프를 새로 만듦). 재생을 시작할 때 만들어 두면 찍을 때는 켜고 끄기만 합니다. 실패하면 처음처럼 찍을 때 만듭니다.
+    INTAKE_CAPTURE_VIEWS=shared 면 TriggeredFrame 을 만들 때 함께 쓰는 렌더 제품이 이미 있어 할 일이 없습니다.
     """
-    if frame.product is not None:
-        return
-    try:
-        import omni.replicator.core as rep
-
-        frame.product = rep.create.render_product(frame.camera_path, frame.resolution)
-        frame.annotator = rep.AnnotatorRegistry.get_annotator(frame.annotator_name)
-        frame.annotator.attach([frame.product.path])
-        frame.product.hydra_texture.set_updates_enabled(False)
-    except Exception as exc:
-        print(f"[intake] {frame.camera_path}: 렌더 제품을 미리 만들지 못함, 찍을 때 만듭니다 ({exc!r})", flush=True)
-        product, frame.product, frame.annotator = frame.product, None, None
-        if product is not None:
-            try:
-                product.destroy()
-            except Exception:
-                pass
+    prepare = getattr(frame, "prepare", None)
+    if prepare is not None:
+        prepare()
 
 
 class PickupCamera:
