@@ -43,6 +43,7 @@ from nuclear_fleet_nav.patrol_safety import (
     PatrolAuditLogger,
     PatrolSafetyMonitor,
     SafetyEvent,
+    SimClockWatch,
     SimReadinessState,
     evaluate_sim_readiness,
 )
@@ -127,6 +128,10 @@ class PatrolNavigatorNode(Node):
         self.declare_parameter("nav2_action_name", "/nova_carter/navigate_to_pose")
         use_sim_time_on = bool(self.get_parameter("use_sim_time").value)
         self.declare_parameter("wait_for_sim_ready", use_sim_time_on)
+        # /clock 이 이만큼 (벽시계 초) 안 흐르면 시뮬레이터가 멈춘 것으로 보고 센서 워치독을 쉽니다 (비상정지 아님).
+        # 그 상태가 sim_offline_cancel_sec 넘게 이어지면 진행 중인 순찰을 취소합니다.
+        self.declare_parameter("sim_stall_sec", 2.0)
+        self.declare_parameter("sim_offline_cancel_sec", 10.0)
 
         sim_ns = str(self.get_parameter("sim_namespace").value)
         manager_mode_topic = str(self.get_parameter("manager_mode_topic").value)
@@ -152,6 +157,11 @@ class PatrolNavigatorNode(Node):
         self.safety = PatrolSafetyMonitor(
             self.facility_zones, self.drum_specs, lidar_timeout_sec=10.0, amcl_timeout_sec=10.0
         )
+        # 멈춤 판정은 LiDAR 타임아웃보다 먼저 와야 시뮬레이터 종료가 센서 고장으로 잡히지 않습니다
+        sim_stall_sec = min(float(self.get_parameter("sim_stall_sec").value), self.safety.lidar_timeout_sec / 2.0)
+        self.sim_offline_cancel_sec = max(sim_stall_sec, float(self.get_parameter("sim_offline_cancel_sec").value))
+        self._sim_clock = SimClockWatch(stall_sec=sim_stall_sec)
+        self._sim_offline_cancelled: bool = False
         self.audit_logger = PatrolAuditLogger(log_dir)
 
         carter_cfg = self.facility_zones["robots"]["patrol_carter"]
@@ -696,7 +706,50 @@ class PatrolNavigatorNode(Node):
             nav_server_ready=bool(self.nav_client.server_is_ready()),
             scan_fresh=scan_fresh,
             mission_active=mission_active,
+            clock_advancing=self._sim_clock.running if use_sim_time_on else None,
         )
+
+    def _watch_sim_clock(self, now_wall: float, mission_active: bool) -> bool:
+        """/clock 이 흐르는지 보고, 바뀐 때 할 일을 합니다. 센서 워치독이 "받은 적 없음" 을 고장으로 봐도 되는지 돌려줍니다.
+
+        시뮬레이터가 안 떴거나 멈췄거나 꺼지면 센서가 함께 멈춥니다: 그것은 센서 고장이 아니므로 비상정지를 걸지 않고
+        (래치 파일도 남지 않음) 순찰만 멈춥니다. 다시 띄우면 (시각이 뒤로 감) 로봇이 출발점에 있으므로 초기 위치부터 다시 맞춥니다.
+        """
+        if not bool(self.get_parameter("use_sim_time").value):
+            return True
+        event = self._sim_clock.update(int(self.get_clock().now().nanoseconds), now_wall)
+        if event == "STOPPED":
+            self._audit("SIM_CLOCK_STOPPED", self.current_zone_hint,
+                        f"/clock 이 {self._sim_clock.stall_sec:.1f}s 넘게 멈춤 -> 센서 워치독 쉼 (비상정지 아님)")
+            self.get_logger().warn(
+                f"[NAVIGATOR] /clock 이 {self._sim_clock.stall_sec:.1f}s 넘게 멈춤: 시뮬레이터가 멈췄거나 꺼진 것으로 보고 "
+                "센서 워치독을 쉽니다 (센서 고장 비상정지 아님)"
+            )
+        elif event == "RESTARTED":
+            self._audit("SIM_RESTARTED", self.current_zone_hint, "/clock 이 뒤로 감 -> 순찰 취소, 센서 · 초기 위치 다시 맞춤")
+            self.get_logger().warn("[NAVIGATOR] /clock 이 뒤로 감: 시뮬레이터를 다시 띄운 것으로 보고 순찰을 취소하고 초기 위치부터 다시 맞춥니다")
+            if mission_active:
+                self._cancel_current_mission()
+            self._first_scan_received = False         # 다음 첫 스캔에 출발점 초기 위치를 다시 냄
+            self._amcl_synced = False
+            self._has_map_pose = False
+            self._sim_readiness.scan_stream_ready = False
+            self.safety.rearm_watchdogs(now_wall, forget=True)
+        elif event in ("STARTED", "RESUMED"):
+            self._sim_offline_cancelled = False
+            self.safety.rearm_watchdogs(now_wall)      # 멈춘 동안의 공백을 센서 고장으로 세지 않음
+            if event == "RESUMED":
+                self._audit("SIM_CLOCK_RESUMED", self.current_zone_hint, "/clock 이 다시 흐름 -> 센서 워치독 다시 켬")
+                self.get_logger().info("[NAVIGATOR] /clock 이 다시 흐름: 센서 워치독을 다시 켭니다")
+        stopped_for = (now_wall - self._sim_clock.stopped_since) if self._sim_clock.stopped_since is not None else 0.0
+        if (not self._sim_clock.running and mission_active and not self._sim_offline_cancelled
+                and stopped_for > self.sim_offline_cancel_sec):
+            self._sim_offline_cancelled = True
+            self._audit("SIM_OFFLINE_CANCEL", self.current_zone_hint, f"/clock 이 {stopped_for:.0f}s 멈춤 -> 순찰 취소 (비상정지 아님)")
+            self.get_logger().warn(f"[NAVIGATOR] /clock 이 {stopped_for:.0f}s 멈춰 진행 중인 순찰을 취소합니다 (비상정지 아님)")
+            self._cancel_current_mission()
+        # 흐르기 시작한 직후에는 LiDAR 첫 스캔이 아직 없을 수 있습니다: LiDAR 타임아웃만큼 흐른 뒤부터 "받은 적 없음" 을 고장으로 봄
+        return self._sim_clock.running_for(now_wall) > self.safety.lidar_timeout_sec
 
     def _is_sim_and_nav2_ready(self, now_wall: Optional[float] = None) -> bool:
         sim_ready, _ = self._evaluate_readiness(now_wall)
@@ -1116,6 +1169,7 @@ class PatrolNavigatorNode(Node):
         while rclpy.ok() and not self._stop_event.is_set():
             now_wall = time.monotonic()
             mission_active = self._active_mission is not None or self._mission_lock.locked()
+            scan_grace_over = self._watch_sim_clock(now_wall, mission_active)
             sim_ready, require_sensors = self._evaluate_readiness(now_wall, mission_active=mission_active)
             if sim_ready and self.wait_for_sim_ready and not self._sim_ready_logged:
                 self._sim_ready_logged = True
@@ -1130,7 +1184,7 @@ class PatrolNavigatorNode(Node):
                 now_wall,
                 require_sensors=require_sensors,
                 check_amcl_timeout=amcl_should_update,
-                require_scan_received=mission_active,
+                require_scan_received=mission_active and scan_grace_over,
             ):
                 self._handle_safety_event(ev)
 

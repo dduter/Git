@@ -14,6 +14,7 @@ from nuclear_fleet_nav.patrol_planner import PatrolPlanner  # noqa: E402
 from nuclear_fleet_nav.patrol_safety import (  # noqa: E402
     PatrolAuditLogger,
     PatrolSafetyMonitor,
+    SimClockWatch,
     SimReadinessState,
     evaluate_sim_readiness,
 )
@@ -289,3 +290,53 @@ def test_scan_freshness_readiness_latch_and_nav2_bounds(configs):
     assert 1.0 <= float(sim_ovr["amcl"]["ros__parameters"]["transform_tolerance"]) <= 1.5
     assert 1000 <= int(sim_ovr["bt_navigator"]["ros__parameters"]["default_server_timeout"]) <= 3000
     assert 8.0 <= float(sim_ovr["controller_server"]["ros__parameters"]["controller_frequency"]) <= 15.0
+
+
+def test_sim_clock_watch_start_stop_resume_restart():
+    """/clock 이 흐르기 시작 · 멈춤 · 다시 흐름 · 뒤로 감 (Isaac Sim 을 다시 띄움) 을 벽시계로 가립니다."""
+    w = SimClockWatch(stall_sec=2.0)
+    assert w.update(0, 0.0) is None and not w.running                  # ROS 가 먼저 뜸: /clock 없음
+    assert w.update(1_000_000, 1.0) is None and not w.running          # 첫 값만으로는 흐르는지 모름
+    assert w.update(2_000_000, 1.5) == "STARTED" and w.running
+    assert w.update(2_000_000, 3.0) is None and w.running              # 1.5 s 멈춤은 멈춤 아님 (프레임 튐)
+    assert w.update(2_000_000, 3.6) == "STOPPED" and not w.running     # 2 s 넘게 안 흐름: 시뮬레이터가 멈춤 · 꺼짐
+    assert w.stopped_since == 3.6
+    assert w.update(3_000_000, 10.0) == "RESUMED" and w.running
+    assert w.running_for(14.0) == pytest.approx(4.0)
+    assert w.update(500_000, 15.0) == "RESTARTED" and not w.running    # 시각이 뒤로 감: 다시 띄움
+    assert w.update(600_000, 16.0) == "RESUMED" and w.running
+
+
+def test_stopped_sim_is_not_sensor_fault():
+    """시뮬레이터가 멈추면 READY 도 아니고 센서 워치독도 쉽니다 (LiDAR 공백을 SENSOR_FAULT 로 래치하지 않음)."""
+    st = SimReadinessState()
+    ready, req = evaluate_sim_readiness(
+        st, wait_for_sim_ready=True, use_sim_time=True, sim_clock_ns=1_000_000, nav_server_ready=True,
+        scan_fresh=True, clock_advancing=True,
+    )
+    assert (ready, req, st.scan_stream_ready) == (True, True, True)
+    ready, req = evaluate_sim_readiness(
+        st, wait_for_sim_ready=True, use_sim_time=True, sim_clock_ns=1_000_000, nav_server_ready=True,
+        scan_fresh=False, mission_active=True, clock_advancing=False,
+    )
+    assert (ready, req) == (False, False)
+    # 실물 (use_sim_time=False) 은 /clock 과 상관없이 예전대로
+    ready, req = evaluate_sim_readiness(
+        SimReadinessState(), wait_for_sim_ready=False, use_sim_time=False, sim_clock_ns=1,
+        nav_server_ready=True, scan_fresh=False, clock_advancing=False,
+    )
+    assert (ready, req) == (True, True)
+
+
+def test_rearm_watchdogs_forgives_sim_pause(configs):
+    zones, specs = configs
+    mon = PatrolSafetyMonitor(zones, specs, lidar_timeout_sec=10.0)
+    mon.heartbeat_scan(100.0)
+    mon.update_dose(0.001, 100.0)
+    mon.rearm_watchdogs(160.0)                                          # 60 s 멈췄다가 다시 흐름
+    assert mon.check_watchdogs(165.0, require_sensors=True, check_amcl_timeout=False) == []
+    assert mon.lidar_ok and mon.dosimeter_ok
+    events = mon.check_watchdogs(171.0, require_sensors=True, check_amcl_timeout=False)
+    assert [e.event_type for e in events] == ["SENSOR_FAULT"]           # 다시 흐른 뒤에도 안 오면 고장
+    mon.rearm_watchdogs(200.0, forget=True)                             # 다시 띄움: 받은 적 없는 상태로
+    assert mon._last_scan_t is None and mon._last_dose_t is None

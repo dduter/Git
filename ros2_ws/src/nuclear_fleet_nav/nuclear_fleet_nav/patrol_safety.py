@@ -133,24 +133,83 @@ def evaluate_sim_readiness(
     nav_server_ready: bool,
     scan_fresh: bool,
     mission_active: bool = False,
+    clock_advancing: Optional[bool] = None,
 ) -> Tuple[bool, bool]:
     """실시간 준비 상태(`sim_ready_now`)와 워치독 활성화 여부(`require_sensors`)를 판정합니다.
 
     - `clock_ok` 와 `nav_server_ready` 는 래치하지 않고 매 주기 실시간으로 확인합니다.
     - 초기 스캔 워밍업(`state.scan_stream_ready`)만 첫 READY 달성 시 래치하며,
       이후에는 스캔이 끊겨도 `require_sensors=True` 가 유지되어 `SENSOR_FAULT` 를 놓치지 않습니다.
+    - `clock_advancing` (SimClockWatch.running) 이 False 면 시뮬레이터가 멈췄거나 아직 / 이미 꺼진 것입니다.
+      센서도 함께 멈추므로 READY 가 아니고, 센서 워치독도 쉽니다 (센서 고장 비상정지로 래치하지 않음).
+      None 이면 예전처럼 `sim_clock_ns > 0` 만 봅니다.
     """
+    sim_stopped = bool(use_sim_time) and clock_advancing is False
     if not wait_for_sim_ready:
         state.scan_stream_ready = True
-        return (True, True)
+        return (not sim_stopped, not sim_stopped)
 
-    clock_ok = (not bool(use_sim_time)) or (int(sim_clock_ns) > 0)
+    clock_ok = ((not bool(use_sim_time)) or (int(sim_clock_ns) > 0)) and not sim_stopped
     scan_ready = bool(state.scan_stream_ready or scan_fresh)
     sim_ready_now = bool(clock_ok and bool(nav_server_ready) and scan_ready)
     if sim_ready_now and not state.scan_stream_ready:
         state.scan_stream_ready = True
-    require_sensors = bool(state.scan_stream_ready or mission_active)
+    require_sensors = bool((state.scan_stream_ready or mission_active) and not sim_stopped)
     return (sim_ready_now, require_sensors)
+
+
+class SimClockWatch:
+    """시뮬레이션 시각 (/clock) 이 앞으로 흐르는지 벽시계로 봅니다 (순수 파이썬, rclpy 없음).
+
+    Isaac Sim 이 아직 안 떴거나, 멈췄거나, 꺼지면 /clock 과 LiDAR · AMCL · 선량이 함께 멈춥니다. 그것을 센서 고장으로
+    보면 비상정지가 래치되고 patrol_estop_latch.json 으로 다음 실행까지 남습니다. 이 감시로 "시뮬레이터가 안 돎" 을 가려
+    센서 워치독을 쉬게 합니다. 시각이 뒤로 가면 시뮬레이터를 다시 띄운 것입니다 (로봇이 출발점으로 돌아옴).
+
+    update() 는 바뀐 때만 사건을 돌려줍니다: "STARTED" (처음 흐름), "STOPPED" (stall_sec 넘게 안 흐름),
+    "RESUMED" (멈췄다가 다시 흐름), "RESTARTED" (시각이 뒤로 감). 그 밖에는 None. 지금 흐르는지는 running.
+    """
+
+    def __init__(self, stall_sec: float = 2.0):
+        self.stall_sec = max(0.1, float(stall_sec))
+        self.running: bool = False
+        self.ever_ran: bool = False
+        self.running_since: Optional[float] = None   # 흐르기 시작한 벽시계 시각
+        self.stopped_since: Optional[float] = None   # 흐르다가 멈춘 것을 안 벽시계 시각
+        self._last_ns: Optional[int] = None
+        self._last_advance: Optional[float] = None
+
+    def update(self, sim_ns: int, now_wall: float) -> Optional[str]:
+        ns, now = int(sim_ns), float(now_wall)
+        if self._last_ns is not None and ns < self._last_ns:
+            self._last_ns = ns if ns > 0 else None
+            self._last_advance = None
+            self.running = False
+            self.running_since = None
+            self.stopped_since = now
+            return "RESTARTED"
+        if ns > 0:
+            if self._last_ns is not None and ns > self._last_ns:
+                self._last_advance = now
+            self._last_ns = ns
+        running = self._last_advance is not None and (now - self._last_advance) <= self.stall_sec
+        event: Optional[str] = None
+        if running and not self.running:
+            event = "RESUMED" if self.ever_ran else "STARTED"
+            self.ever_ran = True
+            self.running_since = now
+            self.stopped_since = None
+        elif self.running and not running:
+            event = "STOPPED"
+            self.running_since = None
+            self.stopped_since = now
+        self.running = running
+        return event
+
+    def running_for(self, now_wall: float) -> float:
+        """지금까지 쉬지 않고 흐른 벽시계 초 (안 흐르면 0)."""
+        if not self.running or self.running_since is None:
+            return 0.0
+        return max(0.0, float(now_wall) - self.running_since)
 
 
 class PatrolSafetyMonitor:
@@ -317,6 +376,15 @@ class PatrolSafetyMonitor:
 
     def heartbeat_forklift(self, now_sec: float) -> None:
         self._last_forklift_t = now_sec
+
+    def rearm_watchdogs(self, now_sec: float, *, forget: bool = False) -> None:
+        """시뮬레이터가 멈췄다가 다시 흐를 때 부릅니다: 멈춘 동안의 공백을 센서 고장으로 세지 않게 감시 시각을 now_sec 로
+        당깁니다 (받은 적이 있는 것만). forget=True (시뮬레이터를 다시 띄움) 면 아직 받은 적 없는 상태로 되돌립니다."""
+        for name in ("_last_scan_t", "_last_amcl_t", "_last_dose_t", "_last_forklift_t"):
+            if forget:
+                setattr(self, name, None)
+            elif getattr(self, name) is not None:
+                setattr(self, name, float(now_sec))
 
     def is_forklift_odom_stale(self, now_sec: float, stale_sec: float = 4.0) -> bool:
         if self._last_forklift_t is None:
