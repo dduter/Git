@@ -54,9 +54,16 @@
 #                            (physx_output.py, README 의 "성능")
 #   INTAKE_CAPTURE_VIEWS=toggle  찍을 때만 쓰는 카메라의 렌더 제품을 예전처럼 찍을 때만 켜고 끕니다. 기본(shared)은 켜고 끄지 않습니다:
 #                       켜고 끌 때마다 Kit 이 뷰포트를 다시 만들어 렌더가 약 150 ms 멈추고 화면이 깜빡입니다 (facility/capture_views.py)
-#   INTAKE_POOL_STATIC=off  미리 만들어 바닥 아래에 숨긴 드럼의 강체를 꺼 두지 않습니다 (기본 on: 꺼낼 때까지 정적 물체, rigid_park.py)
+#   INTAKE_CAPTURE_CANVAS=off  shared 일 때 해상도마다 렌더 제품을 따로 켜 둡니다. 기본(1280x800)은 그 크기 안에 드는 카메라를
+#                       렌더 제품 하나로 모아 켜 둔 뷰 수를 줄입니다 (찍는 동안 조리개를 키우고 가운데를 잘라 냄, capture_views.py)
+#   INTAKE_POOL_STATIC=on  미리 만들어 바닥 아래에 숨긴 드럼의 강체를 꺼낼 때까지 꺼 둡니다 (기본 off: 켜 두면 꺼낸 드럼 수만큼
+#                       약 70 ms 물리 튐이 늘었음, 2026-12-16 19:24 실행)
+#   INTAKE_PERF_TRACE=<시작 초>:<길이 초>  그 구간 Kit 프로파일러 기록을 남깁니다 (창을 닫을 때 기록 폴더의 kit_trace.json,
+#                       INTAKE_PERF_PHASE=line 이면 그 일이 시작된 때부터 셈. 렌더 스레드 · 메인 스레드가 시간을 쓰는 곳을 볼 때)
 #   INTAKE_PATROL_LIDAR=physx  순찰 Carter 앞 2D 라이다를 PhysX 광선으로 (기본 rtx). 이 Carter 는 라이다 자리가 충돌체 안이라
 #                       광선이 모두 0.05 m 에서 맞아 순찰이 안 됩니다 (2026-12-16 확인, nova_carter/intake_patrol.py)
+#   INTAKE_PATROL_TRIM=off  순찰 Carter 를 덜어내지 않음 (기본 on: base_link 아래 센서 · 관절 TF 를 /nova_carter/tf_static 로
+#                       60 틱마다, QoS 파이썬 노드 뗌, 쓰지 않는 IMU prim 비활성. 세션 레이어, nova_carter/ros_graph_trim.py)
 #   INTAKE_REPACK · INTAKE_SEAL · INTAKE_FORKLIFT · INTAKE_DECON=off   그 기능을 뺀 라인 (확인용. 바꿨으면 --rebuild)
 #   --patrol 값 (INTAKE_PATROL)  순찰 Nova Carter: on (Isaac Sim 안의 내장 순찰) | ros (Nav2 + 순찰 노드가 몰음: intake.launch.py 가
 #                       함께 띄움, 순찰만이면 ROS_DOMAIN_ID=129 ros2 launch nuclear_fleet_nav patrol.launch.py auto_start:=true)
@@ -121,6 +128,9 @@ case "$INTAKE_CAPTURE_VIEWS" in
     toggle) _gating=on; _device=cpu ;;
     *) echo "오류: INTAKE_CAPTURE_VIEWS 는 shared 또는 toggle 입니다: $INTAKE_CAPTURE_VIEWS" >&2; exit 2 ;;
 esac
+# shared 일 때 1280 x 800 안에 드는 카메라 (재포장 1280x720 · ARM #3 · 순찰 돛대 1280x800 · Cam2 512x512 · 적재 모니터 800x600) 는
+# 렌더 제품 하나를 함께 씀 (off: 해상도마다)
+export INTAKE_CAPTURE_CANVAS="${INTAKE_CAPTURE_CANVAS:-1280x800}"
 export INTAKE_CAMERA_GATING="${INTAKE_CAMERA_GATING:-$_gating}"  # on: 드럼이 촬영 위치 0.10 m 앞에 오면 켜고 다 찍으면 끔
 export INTAKE_CAMERA_DEVICE="${INTAKE_CAMERA_DEVICE:-$_device}"  # cpu: 렌더한 프레임마다 영상을 CPU 로 복사 (GATING on 은 cpu 만)
 export INTAKE_CAPTURE_TIMING="${INTAKE_CAPTURE_TIMING:-render}" # 렌더된 영상의 드럼 위치로 찍을 때를 정함
@@ -267,9 +277,11 @@ fi
 unset PYTHONPATH AMENT_PREFIX_PATH COLCON_PREFIX_PATH
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 export INTAKE_PHYSX_FABRIC="${INTAKE_PHYSX_FABRIC:-on}"     # PhysX 결과를 Fabric 에만 (off: USD 에 되씀)
-export INTAKE_POOL_STATIC="${INTAKE_POOL_STATIC:-on}"       # 미리 만든 드럼은 꺼낼 때까지 강체를 끔 (정적 물체, rigid_park.pool_static)
+export INTAKE_POOL_STATIC="${INTAKE_POOL_STATIC:-off}"      # on: 미리 만든 드럼은 꺼낼 때까지 강체를 끔 (물리 튐이 늘어 기본 off)
 export INTAKE_PATROL_LIDAR="${INTAKE_PATROL_LIDAR:-rtx}"    # 순찰 Carter 앞 2D 라이다: rtx | physx (physx 는 몸체 안이라 안 됨)
 case "$INTAKE_PATROL_LIDAR" in physx|rtx) ;; *) die "INTAKE_PATROL_LIDAR 는 physx 또는 rtx 입니다: $INTAKE_PATROL_LIDAR" ;; esac
+export INTAKE_PATROL_TRIM="${INTAKE_PATROL_TRIM:-on}"     # 순찰 Carter TF · IMU 덜어내기: on | off
+case "$INTAKE_PATROL_TRIM" in on|off) ;; *) die "INTAKE_PATROL_TRIM 은 on 또는 off 입니다: $INTAKE_PATROL_TRIM" ;; esac
 [[ -n "$PORT" ]] && export INTAKE_INSPECTION_PORT="$PORT"
 [[ -n "$MONITOR_PORT" ]] && export INTAKE_MONITOR_HTTP_PORT="$MONITOR_PORT"
 mkdir -p "$LOG_DIR"
@@ -504,6 +516,12 @@ elif [[ $PLAY -eq 1 ]]; then
     EXEC="$EXEC --play"
 fi
 [[ $HEADLESS -eq 1 ]] && KIT_ARGS+=("${NO_WINDOW_ARGS[@]}")
+if [[ -n "${INTAKE_PERF_TRACE:-}" ]]; then     # perf_probe 가 그 구간에만 carb.profiler 를 켬, 창을 닫을 때 파일로
+    rm -f "$LOG_DIR/kit_trace.json"
+    KIT_ARGS+=(--/app/profilerBackend=cpu --/plugins/carb.profiler-cpu.plugin/saveProfile=1
+               "--/plugins/carb.profiler-cpu.plugin/filePath=$LOG_DIR/kit_trace.json")
+    say "Kit 프로파일러: INTAKE_PERF_TRACE=$INTAKE_PERF_TRACE 구간을 $LOG_DIR/kit_trace.json 에 남깁니다 (창을 닫을 때 씀)"
+fi
 if [[ $DRUMS -gt 0 ]]; then
     say "Isaac Sim 을 띄워 드럼 $DRUMS 개를 돌립니다 (기록 $LOG_DIR/isaac_sim.log)"
 else

@@ -65,6 +65,10 @@ async def run(args):
         from nova_carter import intake_patrol
 
         intake_patrol.prepare_lidar(omni.usd.get_context().get_stage(), lambda text: print(text, flush=True))
+        # INTAKE_PATROL_TRIM=on (기본): Carter TF 를 정적 TF 로 드물게, 쓰지 않는 IMU 를 끔 (세션 레이어, nova_carter/ros_graph_trim.py)
+        from nova_carter import ros_graph_trim
+
+        ros_graph_trim.prepare(omni.usd.get_context().get_stage(), lambda text: print(text, flush=True))
         if not (args.play or args.drums or args.sec or args.collect):
             return
         timeline = omni.timeline.get_timeline_interface()

@@ -107,7 +107,8 @@ ROS_DOMAIN_ID=59 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
 - `--capture-milestones`를 지정하면 두 깊이 카메라의 최초 프레임도 저장합니다.
 - 찍을 때만 쓰는 카메라 (`workcell_vision.TriggeredFrame`) 는 기본으로 렌더 제품을 찍을 때만 켭니다. 환경 변수
   `INTAKE_CAPTURE_VIEWS=shared` (반입 라인 `conveyor_diverter/intake_line.sh` 기본) 면 `capture_views.py` 가 해상도가 같은
-  카메라끼리 켜 둔 렌더 제품 하나를 함께 쓰게 하고 찍을 때 그 카메라만 바꿉니다. Kit 은 렌더 제품을 켤 때마다 뷰포트를 새로
+  카메라끼리 켜 둔 렌더 제품 하나를 함께 쓰게 하고 찍을 때 그 카메라만 바꿉니다 (`INTAKE_CAPTURE_CANVAS=WxH` 면 그 크기 안에 드는
+  해상도를 렌더 제품 하나로 모으고, 찍는 동안 조리개를 키운 뒤 가운데를 잘라 냄: `CanvasCrop`). Kit 은 렌더 제품을 켤 때마다 뷰포트를 새로
   만들고 끌 때 지우는데, 그때 모든 뷰 배치와 RTX 라이다를 다시 잡느라 렌더가 약 150 ms 멈추고 화면이 깜빡입니다
   (`conveyor_diverter/README.md` 의 "찍을 때만 쓰는 카메라"). 테스트: `python3 -m pytest -q isaacsim/scene/facility/tests/test_capture_views.py`.
 
