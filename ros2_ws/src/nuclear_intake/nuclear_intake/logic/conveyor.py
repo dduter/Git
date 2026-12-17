@@ -31,7 +31,7 @@ from .routing import available, decide
 from .tunnel import TunnelLogic
 from .verdicts import combine
 
-STAGES = ("fed", "gating", "gated", "at_pickup", "exited", "lost", "palletized", "at_stand", "packed")
+STAGES = ("fed", "gating", "gated", "at_pickup", "exited", "lost", "palletized", "at_stand", "packed", "decon", "rejoined")
 
 
 def _drum(index: int) -> Dict:
@@ -296,6 +296,16 @@ class ConveyorLogic:
         return out
 
     # ---- 픽업 지점 (ARM #1)
+    def decon_event(self, event: Dict) -> Dict:
+        """설비 내부에서 세척하는 동안 드럼 장부를 유지하고 합류 뒤 픽업까지 이어갑니다."""
+        drum = self._get(event["index"])
+        rejoined = event["event"] == "decon_rejoined"
+        drum.update(stage="rejoined" if rejoined else "decon", t=float(event.get("t", 0.0)),
+                    detail="제염 후 본선 합류" if rejoined else "제염 세척·재측정 중")
+        if event.get("decon"):
+            drum["decon"] = dict(event["decon"])
+        return drum
+
     def at_pickup(self, event: Dict) -> Dict:
         drum = self._get(event["index"])
         t = float(event.get("t", 0.0))

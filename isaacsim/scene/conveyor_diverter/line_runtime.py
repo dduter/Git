@@ -229,7 +229,7 @@ class IntakeLineRuntime:
         self.pickup_camera = None                               # Cam2 픽업 확인 (cams)
         self._open_link()
         # 제염 루프: USD 에 루프가 있고 Isaac Sim 안에서 제어할 때 제염 분기 벨트 끝의 드럼을 지우지 않고 세척대로
-        # 보내 씻고 선량을 다시 재서 본선(합격) · 우회 터널(불합격)로 돌려보냅니다 (decon_runtime.py). ROS 2 제어에서는 아직 쓰지 않습니다.
+        # 보내 씻고 선량을 다시 재서 본선(합격) · 우회 터널(불합격)로 돌려보냅니다 (decon_runtime.py). ROS 2 제어에서도 제염 설비 내부는 이 제어기로 구동합니다.
         self.decon = None
         self._open_decon()
         self._set_arms({spec.name: 0.0 for spec in self.specs})
@@ -289,9 +289,6 @@ class IntakeLineRuntime:
 
         decon_spec = next((spec for spec in self.specs if spec.route == dv.DECON), None)
         if decon_spec is None or not self.stage.GetPrimAtPath(dl.decon_prim_path(self.spec.line_prim_path)):
-            return
-        if self.link is not None:
-            self.notify("[intake] 제염 루프는 아직 Isaac Sim 안의 제어(--control local)에서만 씁니다: 제염 분기 벨트 끝에서 넘긴 것으로 칩니다")
             return
         if self.repack is None:
             self.errors.append("제염 루프 생략: 불합격 드럼을 보낼 재포장 라인(우회 터널)이 없습니다")
@@ -870,13 +867,14 @@ class IntakeLineRuntime:
 
         decon_spec = self.decon.branch
         on_line = [d["xy"] for d in self.active if d["xy"] is not None]
-        approaching = [d["xy"] for d in self.active if d["xy"] is not None and d["route"] == dv.DECON]
-        mouth = any(d["route"] == dv.DECON and d["xy"] is not None and decon_spec.past_junction(d["xy"]) != dv.DIVERT
+        approaching = [d["xy"] for d in self.active if d["xy"] is not None and d["route"] == dv.DECON and not d.get("decon")]
+        mouth = any(d["route"] == dv.DECON and not d.get("decon") and d["xy"] is not None and decon_spec.past_junction(d["xy"]) != dv.DIVERT
                     for d in self.active)
         tunnel = [d["xy"] for d in self.repack.drums if d.get("xy") is not None]
         host = dict(main=self._belt[dv.OUTFEED_BELT] if self.end_stop is not None else self._belt[dv.MAIN_BELT],
-                    tunnel=self.repack.controller.factor[EAST_BELT])
-        self.decon.physics_step(self.time, dt, approaching=approaching, main=on_line, tunnel=tunnel, host=host, mouth_busy=mouth)
+                    tunnel=self.repack._applied[EAST_BELT] if self._remote_repack else self.repack.controller.factor[EAST_BELT])
+        self.decon.physics_step(self.time, dt, approaching=approaching, main=on_line, tunnel=tunnel, host=host, mouth_busy=mouth,
+                                hold=self._estop or (self.link is not None and self._stale))
 
     def _measure(self, drum: Dict) -> None:
         """스캐너 게이트: 선량 계측값과 외형 · 오염 판정으로 경로를 정해 제어기에 줄 세웁니다."""
@@ -976,6 +974,8 @@ class IntakeLineRuntime:
         for drum in back:                                       # 본선 합류 모듈 가운데에 섬: 끝 구간 벨트가 실어 감
             drum.update(stopped_at=None, settled=True)
             self.active.append(drum)
+            if self.link is not None:
+                self.link.publish_drum("decon_rejoined", drum["index"], self.time, decon=dict(drum["decon"]))
         for drum in tunnel:                                     # 터널 합류 모듈 가운데에 섬: 굽이 뒤 벨트가 핫셀 받침으로
             self.repack.receive(drum, self.time)
             self._finish(drum, dv.DECON, None, taken_by="tunnel")
@@ -1305,6 +1305,8 @@ class IntakeLineRuntime:
                 drum["line_exit"] = dv.DECON                    # 제염 루프로 (드럼 prim 은 그대로, 끝나면 본선 · 터널로 돌아옴)
                 self.active.remove(drum)
                 self.decon.receive(drum, self.time)
+                if self.link is not None:
+                    self.link.publish_drum("decon_entered", drum["index"], self.time)
                 continue
             self._finish(drum, exit_route, lost)
 
@@ -1347,7 +1349,7 @@ class IntakeLineRuntime:
                                                     route=drum["route"], exit=exit_route))
         self.finished.append(record)
         if self.link is not None:
-            self.link.publish_drum("exit", info.index, self.time, exit=exit_route, lost=lost, taken_by=taken_by,
+            self.link.publish_drum("exit", info.index, self.time, exit=entered, final_exit=exit_route, lost=lost, taken_by=taken_by,
                                    route=drum["route"], ok=record["ok"])
         decon = drum.get("decon") or {}
         extra = dict(decon=decon.get("outcome"), decon_dose_msvh=decon.get("dose_measured_msvh")) if decon else {}

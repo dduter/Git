@@ -216,3 +216,17 @@ def test_conveyor_feeds_on_interval():
             logic.feed_started()
             logic.feed_finished(True, t)
     assert asked == 1 and logic.feeder.done
+
+
+def test_decon_drum_stays_tracked_until_mainline_pickup_and_exit():
+    logic = ConveyorLogic(parse_layout(_layout_dict()))
+    drum = logic._get(3)
+    drum.update(route='decon', sensor_exit='decon')
+    logic.decon_event(dict(event='decon_entered', index=3, t=10.))
+    assert 3 in logic.drums and drum['stage'] == 'decon' and not logic.finished
+    logic.decon_event(dict(event='decon_rejoined', index=3, t=30., decon={'outcome': 'pass'}))
+    assert drum['stage'] == 'rejoined' and 3 in logic.drums
+    logic.at_pickup(dict(index=3, t=40.))
+    assert drum['stage'] == 'at_pickup'
+    result = logic.exited(dict(index=3, t=45., exit='decon', final_exit='straight', taken_by='external'))
+    assert result['ok'] and 3 not in logic.drums

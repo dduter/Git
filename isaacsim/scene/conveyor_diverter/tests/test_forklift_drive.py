@@ -356,3 +356,18 @@ def test_storage_manifest_goes_out_latched_with_the_run():
     (sent,) = link.sent["forklift/storage"]
     assert sent["run"] == drv.run and sent["t"] == 12.5 and sent["pallets"] == pallets
     assert "forklift/storage" in rc.LATCHED_OUT and fd.STORAGE_RESEND_S > 0
+
+
+def test_loaded_and_empty_travel_limits_preserve_docking_speed():
+    spec, zones = fc.load_spec(), fc.load_facility()
+    driver = fd.ForkliftDriver(spec, zones, [], dt=.05, log=lambda *a: None, threaded=False)
+    try:
+        empty, loaded = driver.runner.navs[False].cfg, driver.runner.navs[True].cfg
+        assert empty['speed']['forward_max_mps'] == pytest.approx(2.4)
+        assert loaded['speed']['forward_max_mps'] == pytest.approx(2.0)
+        assert empty['speed']['reverse_max_mps'] == pytest.approx(.9)
+        assert loaded['speed']['reverse_max_mps'] == pytest.approx(.75)
+        assert empty['dock']['run_in_speed_mps'] == loaded['dock']['run_in_speed_mps'] == .3
+        assert spec.handling['creep_speed_mps'] == .2
+    finally:
+        driver.close()

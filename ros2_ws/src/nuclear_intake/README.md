@@ -283,3 +283,7 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_intake intake.launch.py monitor_web_host:=
 ```
 
 `intake_all.launch.py`도 같은 주소 옵션을 받습니다. 매니저 단독 실행(`manager.launch.py`)의 주소 옵션은 `dashboard_host`입니다. 기존 웹 서버가 실행 중이면 새 바인딩이 적용되도록 해당 ROS launch를 종료하고 다시 실행합니다. `--control ros` 실행만으로 다른 PC의 ROS launch가 시작되지는 않습니다.
+
+### ROS 모드 제염 복귀
+
+제염 부스 입구에서 드럼을 완료 처리하지 않고 설비 내부 세척·선량 재측정 후 본선 또는 우회 터널로 합류시킵니다. 내부 제염 설비는 Isaac Sim이 구동하며 본선 명령 단절·비상 정지 때 함께 멈춥니다. `decon_entered`·`decon_rejoined` 이벤트 동안 conveyor 노드는 드럼 장부를 유지하고 본선 복귀 후 ARM #1 픽업을 이어갑니다. 최종 exit에는 최초 분기(`exit`)와 합류 뒤 마지막 출구(`final_exit`)를 구분해 보냅니다.

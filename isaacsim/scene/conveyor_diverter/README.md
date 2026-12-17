@@ -545,7 +545,7 @@ ARM #1 이 드럼을 집기 시작할 때의 궤적 계획 (170 ~ 250 ms, `plan_
 - **셔터**: 드럼 앞면이 셔터 `open_before_m` 앞에 오면 열고 뒷면이 `close_after_m` 을 지나면 닫습니다 (우회 터널 셔터와 같음). 시설의 셔터는 충돌체가 없는 그림입니다.
 - **그림**: 충돌체는 보이지 않는 벨트 · 모듈이고, 그림은 따로 그립니다 (`draw_belts`): 부스 안 (시설 벨트 그림이 부스 북쪽 벽에서 끝남) 의 Intake · Return 끝, East, 세척대 (돌림판 · 분사 링) · 통과 모듈, 부스 남쪽 벽과 우회 터널 사이의 불합격 벨트를 시설 컨베이어 모양 (판 · 벨트 · 레일 · 다리) 으로 그립니다. 불합격 벨트가 지나는 부스 남쪽 벽 · 터널 북쪽 차폐벽 · 레일에는 개구부를 내고 (`fail_passage.cuts`), 벽 개구부에는 입구 셔터와 같은 셔터를 달아 불합격 드럼이 지날 때만 엽니다. 핫셀로 곧장 가는 시설의 불합격 컨베이어 그림 (`Decon_FailDirect_*`, 이름 끝 `*` 는 그 이름으로 시작하는 prim 모두) 은 이 USD 에서 끕니다. 뷰포트 카메라 `Views/DeconMerge` 가 본선 합류 자리를 봅니다.
 - **기록**: 드럼 기록의 `line_exit` (분기 벨트 끝: 제염 드럼은 `decon`), `decon` (게이트 선량, 씻은 시각, 얼룩을 지웠는지, 다시 잰 선량, 합격 여부), 요약의 `decon_loop` (합격 · 불합격 · 잃은 드럼, 합류 횟수, 합류를 기다린 시간). 모니터의 `exit` 에 `decon`, `decon_dose_msvh` 를 실어 보냅니다.
-- **ROS 2 제어 (`--control ros`)에서는 아직 쓰지 않습니다**: 지금처럼 제염 분기 벨트 끝에서 다음 공정으로 넘긴 것으로 칩니다. 노드 쪽 이식은 따로 합니다.
+- **ROS 2 제어 (`--control ros`)에서도 제염 루프를 사용합니다**. 제염 설비 내부의 세척·재측정·합류는 Isaac Sim의 `DeconCell`이 구동하고 본선·로봇팔 명령은 ROS 노드가 담당합니다. 본선 명령 단절·비상 정지 때 제염 벨트·모듈도 멈추고 세척 타이머를 동결합니다. 합격 드럼은 본선으로 돌아와 ARM #1에 전달되며 `decon_entered`·`decon_rejoined` 이벤트로 ROS 장부를 유지합니다.
 - **아직 Isaac Sim 에서 실행으로 확인하지 않았습니다.** 특히 모듈에서 드럼이 가운데에 서는지 (마찰로 미끄러지는 양), 합류 모듈 위로 본선 드럼이 지날 때의 이음매, 부스 남쪽 벽 · 터널 덮개를 지나는 드럼의 모습.
 
 ## 검사 기준
@@ -627,7 +627,7 @@ ROS 2 쪽 전부 (nuclear_manager + 컨베이어 · 웹 · AMR · 지게차 노�
 | 지게차 (`forklift`) | Forklift C 임무 단계 (팔레트 앞에 서기 · 포크 넣기 · 들기 · 내려놓기 · 빼기), 계획 격자 (AMR 지도 + 장면 충돌체 + 놓인 팔레트 + 순찰 Carter), Hybrid A* 계획, MPC 추종, 순찰 로봇 양보 · 다시 계획 (`forklift_node.py`) | 장면 충돌체 상자 읽기 (USD, 한 번), 관절 구동 (속도 PID · 애커먼 · 리프트), 팔레트 묶음 붙이기 · 내려놓기, 청정 자동문 · 문 앞 대기, ARM #1 인터록, 교체 · 보충 임무 내기, 명령이 끊기면 정지 |
 | 볼트 체결 (`bolts`) | ARM #3 볼트 순서 · 다시 조이기 · 그만두기 · 체결 판정 (arm3 노드, `ros2_ws/src/doosan_p3020/nuclear_bolt_fastening`) | 오버팩을 체결 정지 지점에 세워 잡기 · 나사 관절, P3020 궤적, 볼트 러너 토크 감지 정지, 다 조인 오버팩 가볍게 만들어 내보내기 |
 
-- 덮개 · 볼트 체결도 `repack` 과 `bolts` 로 넘깁니다: `intake_line.sh --control ros` (기본은 local), 한 번에 `ros2 launch nuclear_intake intake_all.launch.py`. arm1 의 `exchange` 는 지게차 교체로 합니다. 제염 루프는 Isaac Sim 안의 제어에서만 돕니다.
+- 덮개 · 볼트 체결도 `repack` 과 `bolts` 로 넘깁니다: `intake_line.sh --control ros` (기본은 local), 한 번에 `ros2 launch nuclear_intake intake_all.launch.py`. arm1 의 `exchange` 는 지게차 교체로 합니다. 제염 설비 내부 제어는 두 모드 모두 Isaac Sim에서 돌며 본선 합류를 ROS에 알립니다.
   - 위치 측정 (`locate_drum` · `locate_overpack`)은 상단 RGB-D 카메라로 먼저 잽니다. 찍는 동안 몇 프레임 늦게 답하고, 못 쓰면 측정 커튼으로 잽니다. 카메라가 본 기울기 · 상한 테두리 · 발자국 틈은 `measured` 의 `camera` 에 실리고, arm2 노드가 이 값으로 위에서 놓을지 정해 `pack` 에 그대로 돌려줍니다.
   - 덮개: 드럼이 가라앉으면 `units` 의 `lid_ready` (드럼 번호 `drum`, 넣은 드럼의 PhysX 자세 `drum_view`) → arm2 노드가 `lid` (ARM #2 가 덮음) 또는 `lid_stand_in` (대역) → 덮은 뒤 `arm2/events` 의 `lid_checked` (`ok`, `attempts`, `tilt_deg`, `errors_mm`). 어긋났으면 `lid.settle_s` 뒤 다시 `lid_ready`. 다 덮으면 `units` 의 `lid_on`.
   - 넣은 드럼이 덮개에 걸리는지(`lid_seal.SealSpec.drum_blocks_lid`)도 arm2 노드가 같은 수치(layout 의 `repack.lid.drum_block`)로 판단해 `straighten` (대역이 바로 세움, 한 번)을 보냅니다.
@@ -742,7 +742,7 @@ set_belt_speed(stage, specs[0], dv.MAIN_BELT, main)
 
 - **시설 쪽 컨베이어 설정과의 관계.** 벨트 속도 · 본선 좌표 · 분기점 위치는 `facility/config/facility_zones.yaml` 의 값을 그대로 읽습니다. 반입 컨베이어의 동작(정지 · 분기 · 센서)은 시설 실행기(`facility/conveyor_router.py` 의 신호 대기 방식, ZPA 가상 광전 센서)가 아니라 이 라인의 것을 씁니다. 그래서 이 라인의 USD 에서는 시설의 제염 분기 잠금 바(`Decon_LockoutBar_*`)와 가상 센서 기둥(`ConveyorSensors`)을 끕니다 (`config/diverter.yaml` 의 `facility_overrides.deactivate`. 시설 USD 는 그대로). 시설 설정은 제염 분기를 꺼 두었지만(`decon_enabled: false`) **이 라인은 오염 드럼을 제염 분기로 보냅니다.** 시설의 제염 분기 벨트 그림은 꺼진 색(회색)으로 남습니다.
 
-- 물리 벨트는 본선, 우회 터널의 첫 직선 구간, 제염 분기의 부스 입구 셔터 앞까지만 있습니다. 우회 터널의 굽이 이후, 제염 부스 안, 복귀 벨트는 아직 보이는 형상뿐이라 드럼이 그 앞에서 치워집니다.
+- 재생용 USD는 본선·우회 터널·제염 부스·복귀 벨트의 물리 표면을 포함합니다. 제염 루프가 없는 USD라면 `--rebuild`로 다시 만듭니다.
 - 본선의 복귀 합류부는 보이지 않는 레일 충돌체로 막혀 있습니다 (그림의 레일은 그 자리가 비어 있음). 둘째 분기 입구는 닫힌 암이 막습니다.
 - 물리 장면을 120 Hz 로 덮어씁니다 (시설 USD 는 60 Hz). 드럼이 암에 밀려 꺾이는 접촉을 120 Hz 로 확인했기 때문입니다.
 - 분기하는 드럼은 암과 레일을 따라 미끄러지느라 분기점에서 3 초쯤 더 걸립니다.
@@ -769,3 +769,9 @@ python3 -m pytest -q isaacsim/scene/facility/tests/test_capture_views.py
 ### 지게차 자동문 통과 목표점
 
 Load A/B 운반은 청정 자동문, 오버팩 운반은 격리 자동문을 지날 때 문 중심에서 양쪽 3.2 m의 목표점을 차례로 거칩니다 (`forklift.yaml`의 `nav.door.align_distance_m`, 계획 기준점 P). 진입 전 문 폭 방향에 수직으로 차체를 정렬하고 반대편 목표점까지 직선으로 통과한 뒤 저장 칸으로 계획합니다. 빈 차 복귀도 반대 방향으로 같은 순서를 따릅니다. 문 열림 대기와 차체·적재물 충돌 검사는 기존대로 적용됩니다. 로컬·ROS 제어는 같은 `Missions`를 사용하며 변경 후 해당 실행기를 재시작합니다.
+
+### 지게차 속도와 FPS 확인
+
+일반 주행 상한은 빈 차 전진 2.4 / 후진 0.9 m/s (기존의 3배), 적재 전진 2.0 / 후진 0.75 m/s (기존의 2.5배)입니다. `config/forklift.yaml`의 `nav.speed`·`nav.loaded_speed`로 나누며 로컬·ROS 양쪽에 적용합니다. 곡선의 횡가속·조향 한계, 가감속 한계, 문·도킹 직선 진입 0.30 m/s와 포크 조작 0.20 m/s는 유지하므로 전체 임무 시간이 같은 비율로 줄지는 않습니다.
+
+2026-12-17 실행 로그에서 19~23 FPS 구간의 `arm1>forklift>carry`는 프레임당 약 9~11 ms였습니다. 운반 묶음의 USD 자세 갱신이 확인된 병목입니다. 경로 계산은 ROS PC에서 수행됩니다. 자세 쓰기 핸들 캐시·USD 변경 알림 묶기·정지 중 중복 쓰기 생략을 우선 비교할 수 있으며, 이 성능 최적화 자체는 아직 적용하지 않았습니다.

@@ -9,7 +9,7 @@
 
 오염은 코드에서 지웁니다: 씻기가 끝나면 드럼 몸체 재질에 입힌 얼룩 그림을 되돌립니다 (contamination.remove_contamination).
 다시 잰 선량은 decon_loop.remeasure (실제 선량 x residual_ratio + 게이트와 같은 계측 잡음), 한도 이상이면 불합격입니다.
-ROS 2 제어(INTAKE_CONTROL)로 돌릴 때는 아직 쓰지 않습니다 (line_runtime 이 만들지 않음: 제염 분기 벨트 끝에서 다음 공정으로 넘긴 것으로 침).
+ROS 2 제어에서도 설비 내부 세척·재측정·합류를 담당합니다. 본선 지령 단절·비상 정지 때는 함께 정지합니다.
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ class DeconCell:
                    if not stage.GetPrimAtPath(p)]
         if missing:
             raise RuntimeError(f"스테이지에 {missing} 이 없습니다: USD 를 다시 만드세요 (intake_line.sh --rebuild)")
+        self._paused_s = 0.0
         self.seed, self.limit, self.noise = int(seed), float(dose_limit_msvh), float(noise_sigma_ratio)
         self.notify, self.pose, self.contamination = notify, pose, contamination
         self.controller = dl.DeconController(spec)
@@ -53,12 +54,12 @@ class DeconCell:
         index = drum["index"]
         drum["decon"] = dict(entered_at=round(time, 3), dose_gate_msvh=drum["info"].dose_measured_msvh)
         self.drums[index] = drum
-        self.controller.receive(index, time)
+        self.controller.receive(index, time - self._paused_s)
         self.notify(f"[intake] t={time:6.1f}s 드럼 #{index} 제염 부스로 (입구 셔터 -> 세척대)")
 
     # ------------------------------------------------------------------ 물리 스텝
     def physics_step(self, time: float, dt: float, *, approaching: Sequence = (), main: Sequence = (), tunnel: Sequence = (),
-                     host: Optional[Dict[str, float]] = None, mouth_busy: bool = False) -> None:
+                     host: Optional[Dict[str, float]] = None, mouth_busy: bool = False, hold: bool = False) -> None:
         positions = {}
         for index, drum in self.drums.items():
             pose = self.pose(drum["path"])
@@ -70,20 +71,26 @@ class DeconCell:
             self.max_tilt_deg = max(self.max_tilt_deg, drum["tilt_deg"])
             positions[index] = (x, y)
         c = self.controller
-        c.update(time, dt, positions, approaching=approaching, main=main, tunnel=tunnel, host=host, mouth_busy=mouth_busy)
+        if hold:
+            self._paused_s += dt
+        else:
+            c.update(time - self._paused_s, dt, positions, approaching=approaching, main=main, tunnel=tunnel, host=host, mouth_busy=mouth_busy)
         for name, factor in c.lane_factor.items():
+            factor = 0.0 if hold else factor
             last = self._lanes.get(name)
             if name in self._lanes and (last is None or abs(factor - last) > 1e-6):
                 set_lane(self.stage, self.spec, name, factor)
                 self._lanes[name] = factor
         for name, velocity in c.velocities().items():
+            velocity = (0.0, 0.0) if hold else velocity
             last = self._modules.get(name)
             if last is None or abs(velocity[0] - last[0]) > 1e-6 or abs(velocity[1] - last[1]) > 1e-6:
                 set_module(self.stage, self.spec, name, velocity)
                 self._modules[name] = velocity
-        if self._branch is None or abs(c.branch_factor - self._branch) > 1e-6:
-            set_belt_speed(self.stage, self.branch, "Branch", c.branch_factor)
-            self._branch = c.branch_factor
+        branch_factor = 0.0 if hold else c.branch_factor
+        if self._branch is None or abs(branch_factor - self._branch) > 1e-6:
+            set_belt_speed(self.stage, self.branch, "Branch", branch_factor)
+            self._branch = branch_factor
         for shutter in self.spec.shutters:
             if shutter.name not in self._shutters:
                 continue

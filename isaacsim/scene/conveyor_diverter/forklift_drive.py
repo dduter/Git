@@ -123,9 +123,11 @@ class ForkliftDriver:
         added["stage_colliders"] = self.grid.merge(rasterize_boxes(self.grid, [tuple(b) for b in boxes]))
         self.base_occ = self.grid.occ.copy()
         ctrl = str(controller or (cfg.get("tracking") or {}).get("controller", "mpc"))
-        navs = {loaded: GoalNavigator(cfg, grid=self.grid, amr=self.amr, footprint=fp, geom=geom, destinations={},
-                                      controller=ctrl, dt=dt, threaded=threaded, log=log)
-                for loaded, fp in ((False, self.missions.fp), (True, self.missions.fp_loaded))}
+        navs = {}
+        for loaded, fp in ((False, self.missions.fp), (True, self.missions.fp_loaded)):
+            drive_cfg = dict(cfg, speed=dict(cfg.get("speed") or {}, **(spec.nav.get("loaded_speed") or {}))) if loaded else cfg
+            navs[loaded] = GoalNavigator(drive_cfg, grid=self.grid, amr=self.amr, footprint=fp, geom=geom, destinations={},
+                                        controller=ctrl, dt=dt, threaded=threaded, log=log)
         self.runner = MissionRunner(navs, self.missions.handling, self.missions.ref_ahead, geom.steer_limit_rad, log=log)
         self.added, self.n_boxes = added, len(boxes)
         self._rects: List[Rect] = []

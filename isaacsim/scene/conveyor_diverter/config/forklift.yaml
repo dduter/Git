@@ -49,6 +49,12 @@ forklift:
   # 목적지 주행 (forklift_c/goal_nav/config/goal_nav.yaml 을 덮어씀)
   nav:
     # home: [19.20, 10.20, 90.0]     # 대기 자리 (P x, y, 포크 방향 도). 없으면 facility_zones 의 robots.forklift_b
+    speed:                          # 일반 주행 상한: 빈 차는 기존의 3배 (0.8 / 0.3 m/s)
+      forward_max_mps: 2.4
+      reverse_max_mps: 0.9
+    loaded_speed:                   # 적재 주행 상한: 기존의 2.5배. 문·도킹 진입과 포크 조작 저속은 유지
+      forward_max_mps: 2.0
+      reverse_max_mps: 0.75
     control_dt_s: 0.0333             # 조향 제어기 (MPC) · 속도 PID 주기 (화면 갱신마다 쌓아서 이 주기로 돌림)
     open_doors: ["clean_auto_door", "quarantine_auto_door"]  # 지게차가 지나는 자동문: 격자에 넣지 않고, 가까이 오면 엶 (문짝 충돌체는 USD 에서 끔)
     # 오버팩 셀 출구 도크 (롤러 윗면 0.25 m, 팔레트 1.14 x 1.14 x 0.15 m) 의 봉인된 오버팩 -> 격리 저장 Q1 (forklift_cell.Missions.overpack)

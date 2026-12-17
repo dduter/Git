@@ -196,6 +196,8 @@ class ConveyorNode(Node):
                 drum = self.logic.records[int(event["index"])]
                 for route, reasons, other in self.logic.take_decided():
                     self._publish_route(route, reasons, other)
+            elif kind in ("decon_entered", "decon_rejoined"):
+                drum = self.logic.decon_event(event)
             elif kind == "at_pickup":
                 drum = self.logic.at_pickup(event)
             elif kind == "at_stand":
