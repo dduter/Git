@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import math
@@ -42,6 +43,40 @@ def compute_pan_deg_for_view(view: Viewpoint, robot_pose_map: Optional[Sequence[
         target_yaw = math.atan2(view.look_at[1] - ry, view.look_at[0] - rx)
         return round(math.degrees(math.atan2(math.sin(target_yaw - ryaw), math.cos(target_yaw - ryaw))), 2)
     return -90.0 if view.look_at[1] < view.stand_xy[1] else 90.0
+
+
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+CAPTURE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def localize_capture(data: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
+    """Isaac Sim 촬영 응답 (`/patrol/sim/cam/captures`) 의 사진을 이 PC 에서 열 수 있는 파일로 바꿉니다.
+
+    Isaac Sim 은 사진을 자기 PC 에 저장하고 그 경로 (`path`) 와 함께 PNG 자체 (`png_base64`) 를 실어 보냅니다.
+    ROS 2 노드가 다른 PC 에서 돌면 그 경로가 없으므로, `path` 가 이 PC 에 없고 `png_base64` 가 있으면 `out_dir` 에
+    같은 이름으로 저장하고 `path` 를 그 파일로 바꿉니다 (원래 경로는 `sim_path`). 같은 PC 면 그대로 둡니다.
+    돌려주는 dict 에는 `png_base64` 를 남기지 않습니다 (점검 기록이 커지지 않게)."""
+    out = {k: v for k, v in data.items() if k != "png_base64"}
+    encoded = data.get("png_base64")
+    path = str(data.get("path") or "")
+    if not path or Path(path).is_file() or not isinstance(encoded, str):
+        return out
+    try:
+        image = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        out["image_error"] = "png_base64 를 풀 수 없음"
+        return out
+    if not image.startswith(PNG_MAGIC) or len(image) > CAPTURE_MAX_BYTES:
+        out["image_error"] = "PNG 가 아니거나 너무 큼"
+        return out
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    local = out_dir / Path(path).name
+    local.write_bytes(image)
+    out["sim_path"] = path
+    out["path"] = str(local)
+    return out
 
 
 class PatrolInspectorEngine:

@@ -24,7 +24,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 
-from nuclear_fleet_nav.inspector_engine import PatrolInspectorEngine
+from nuclear_fleet_nav.inspector_engine import PatrolInspectorEngine, localize_capture
 from nuclear_fleet_nav import patrol_topics as pt
 
 
@@ -110,6 +110,8 @@ class PatrolInspectorNode(Node):
         self.verdict_pub = self.create_publisher(String, "~/verdict", _qos(50))
         self.status_pub = self.create_publisher(String, "~/status", _qos(5))
 
+        # Isaac Sim 이 다른 PC 면 촬영 사진을 메시지 (png_base64) 에서 꺼내 여기에 저장해 판독 · 기록에 씀
+        self.capture_dir = log_dir / "snapshots" / "patrol_captures"
         self.engine = PatrolInspectorEngine(
             facility_zones,
             drum_specs,
@@ -192,10 +194,16 @@ class PatrolInspectorNode(Node):
         req_id = str(data.get("request_id") or "")
         with self._cap_lock:
             entry = self._pending_captures.get(req_id)
-            if entry is not None:
-                ev, holder = entry
-                holder.update(data)
-                ev.set()
+        if entry is None:
+            return
+        try:
+            data = localize_capture(data, self.capture_dir)
+        except OSError as exc:
+            self.get_logger().warn(f"[INSPECTOR] 촬영 사진 저장 실패 ({req_id}): {exc}")
+            data = {k: v for k, v in data.items() if k != "png_base64"}
+        ev, holder = entry
+        holder.update(data)
+        ev.set()
 
     def _on_sim_dose(self, msg: String) -> None:
         try:
