@@ -226,6 +226,7 @@ class FacilitySafetyEngine:
             "kuka_sorter": {"state": "IDLE", "drum_id": "", "detail": "인수검사 대기"},
             "decon_arm": {"state": "IDLE", "drum_id": "", "detail": "제염 대기"},
             "kuka_overpack": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
+            "bolt_sealer": {"state": "IDLE", "drum_id": "", "detail": "볼트 체결 대기"},
             "forklift_b": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
             "nova_carter": {"state": "IDLE", "drum_id": "", "detail": "운전 대기"},
         }

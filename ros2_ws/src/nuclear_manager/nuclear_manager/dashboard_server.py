@@ -1528,15 +1528,17 @@ function _distToSeg(px, py, x0, y0, x1, y1) {
 function _hitTestMap(mx, my) {
   for (let i = _mapHitTargets.length - 1; i >= 0; i--) {
     const t = _mapHitTargets[i];
+    let matched = false;
     if (t.type === 'circle') {
-      if (Math.hypot(mx - t.x, my - t.y) <= t.r) return t;
+      matched = Math.hypot(mx - t.x, my - t.y) <= t.r;
     } else if (t.type === 'rect') {
-      if (mx >= t.x && mx <= t.x + t.w && my >= t.y && my <= t.y + t.h) return t;
+      matched = mx >= t.x && mx <= t.x + t.w && my >= t.y && my <= t.y + t.h;
     } else if (t.type === 'polyline' && Array.isArray(t.pts)) {
       for (let j = 1; j < t.pts.length; j++) {
-        if (_distToSeg(mx, my, t.pts[j - 1][0], t.pts[j - 1][1], t.pts[j][0], t.pts[j][1]) <= t.r) return t;
+        if (_distToSeg(mx, my, t.pts[j - 1][0], t.pts[j - 1][1], t.pts[j][0], t.pts[j][1]) <= t.r) { matched = true; break; }
       }
     }
+    if (matched) return t.ignore ? null : t;
   }
   return null;
 }
@@ -2416,7 +2418,7 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
 
   const pipeJobs = (st.robots && st.robots.pipeline_jobs) || {};
   const liveYaws = (st.robots && st.robots.yaws_rad) || {};
-  const armJobKeys = { kuka_1_sorter: 'kuka_sorter', kuka_2_overpack: 'kuka_overpack', kawasaki_3_lid_sealer: 'decon_arm' };
+  const armJobKeys = { kuka_1_sorter: 'kuka_sorter', kuka_2_overpack: 'kuka_overpack', kawasaki_3_lid_sealer: 'bolt_sealer' };
   const armDefaultReach = { kuka_1_sorter: 2.55, kuka_2_overpack: 2.45, kawasaki_3_lid_sealer: 2.03 };
   for (const [ck, lbl] of [['kuka_1_sorter', 'ARM #1'], ['kuka_2_overpack', 'ARM #2'], ['kawasaki_3_lid_sealer', 'ARM #3']]) {
     const cObj = cells[ck];
@@ -2492,6 +2494,7 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     const sState = _doorIsOpen(liveDoors, 'patrol_airlock_south', 'CLOSED');
     const deconOn = (nState === 'DECON' || sState === 'DECON');
     const rAl = rectW(alRect[0], alRect[1], alRect[2], alRect[3]);
+    _mapHitTargets.push({ type: 'rect', x: rAl[0], y: rAl[1], w: rAl[2], h: rAl[3], ignore: true });
     ctx.fillStyle = deconOn ? 'rgba(148,163,184,0.30)' : 'rgba(148,163,184,0.14)';
     ctx.fillRect(...rAl);
     ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.6; ctx.strokeRect(...rAl);
