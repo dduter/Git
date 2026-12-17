@@ -16,9 +16,10 @@ CATALOG = {"views": {}, "snapshot_only": True}
 
 
 class LiveJudge:
-    def __init__(self, path, db, tag, idle_timeout=30.0, clock=time.monotonic):
+    def __init__(self, path, db, tag, idle_timeout=30.0, clock=time.monotonic, catalog=None):
         self.path, self.db, self.tag = Path(path), db, tag
         self.idle_timeout, self.clock = idle_timeout, clock
+        self.catalog = catalog if catalog is not None else CATALOG
         # 노드가 뜨기 전의 기록은 이전 순찰 것이므로 읽지 않습니다.
         self.offset = self.path.stat().st_size if self.path.exists() else 0
         self.mission = None      # 지금 지켜보는 순찰 ID
@@ -44,7 +45,22 @@ class LiveJudge:
                 if raw.strip():
                     try:
                         event = json.loads(raw)
-                        out += record(self.db, self.run, event_id, event, CATALOG, (), 3600)
+                        if (
+                            event.get("type", "inspection") == "inspection"
+                            and event.get("manifest_snapshot") is None
+                            and not self.catalog.get("snapshot_only")
+                            and self.catalog.get("views")
+                        ):
+                            event = {
+                                **event,
+                                "manifest_snapshot": {
+                                    "version": 1,
+                                    "source": "yaml_fallback",
+                                    "revision": None,
+                                    "views": self.catalog["views"],
+                                },
+                            }
+                        out += record(self.db, self.run, event_id, event, self.catalog, (), 3600)
                         self._track_alarm(event)
                     except (ValueError, KeyError, TypeError, AttributeError) as exc:
                         out.append({"status": "ERROR", "reason": f"{event_id}: {exc}"})
@@ -86,7 +102,7 @@ class LiveJudge:
             self.rechecking = self.requested is not None
             if not self.rechecking:
                 self.run = f"{self.tag}/{mission}"
-                start_run(self.db, self.run, CATALOG, (), 3600)
+                start_run(self.db, self.run, self.catalog, (), 3600)
             self.requested = None
         elif mission == self.mission and state in ("SUCCEEDED", "FAILED", "CANCELED"):
             out = self.poll()

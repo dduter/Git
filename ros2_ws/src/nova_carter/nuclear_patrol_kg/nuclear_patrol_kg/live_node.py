@@ -10,21 +10,60 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 from . import graph
+from .catalog import load_catalog
 from .engine import connect
 from .history import compare, describe
-from .live import LiveJudge
+from .live import CATALOG, LiveJudge
+
+
+def _default_fleet_config_dir() -> Path | None:
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        share_cfg = Path(get_package_share_directory("nuclear_fleet_nav")) / "config"
+        if (share_cfg / "facility_zones.yaml").is_file():
+            return share_cfg
+    except Exception:
+        pass
+    for parent in Path(__file__).resolve().parents:
+        cand = parent / "nuclear_fleet_nav" / "config"
+        if (cand / "facility_zones.yaml").is_file():
+            return cand
+        cand2 = parent / "ros2_ws" / "src" / "nuclear_fleet_nav" / "config"
+        if (cand2 / "facility_zones.yaml").is_file():
+            return cand2
+    return None
+
+
+def _resolve_catalog(zones_param: str, specs_param: str):
+    cfg_dir = _default_fleet_config_dir()
+    zones_path = Path(zones_param).expanduser() if zones_param else (cfg_dir / "facility_zones.yaml" if cfg_dir else None)
+    specs_path = Path(specs_param).expanduser() if specs_param else (cfg_dir / "drum_specs.yaml" if cfg_dir else None)
+    if zones_path and specs_path and zones_path.is_file() and specs_path.is_file():
+        return load_catalog(zones_path, specs_path), zones_path, specs_path
+    return CATALOG, zones_path, specs_path
 
 
 class ReasonerNode(Node):
     def __init__(self):
         super().__init__("reasoner", namespace="/patrol")
         self.declare_parameter("log_dir", "logs")
+        self.declare_parameter("zones_file", "")
+        self.declare_parameter("specs_file", "")
         log_dir = Path(str(self.get_parameter("log_dir").value))
         log_dir.mkdir(parents=True, exist_ok=True)
         self.decisions = log_dir / "patrol_kg_decisions.jsonl"
+        catalog, zones_path, specs_path = _resolve_catalog(
+            str(self.get_parameter("zones_file").value).strip(),
+            str(self.get_parameter("specs_file").value).strip(),
+        )
         tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%f")
-        self.judge = LiveJudge(log_dir / "snapshots" / "pallet_inspection" / "inspections.jsonl",
-                               connect(log_dir / "patrol_kg.sqlite"), tag)
+        self.judge = LiveJudge(
+            log_dir / "snapshots" / "pallet_inspection" / "inspections.jsonl",
+            connect(log_dir / "patrol_kg.sqlite"),
+            tag,
+            catalog=catalog,
+        )
         self.cmd_pub = self.create_publisher(String, "/patrol/manager/command", 10)
         self.alarms_pub = self.create_publisher(
             String, "~/alarms", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -32,7 +71,8 @@ class ReasonerNode(Node):
         self.create_subscription(String, "/patrol/navigator/status", self._on_navigator, 5)
         self.create_subscription(String, "/patrol/manager/status", self._on_manager, 5)
         self.create_timer(0.5, lambda: self._report(self.judge.poll()))
-        self.get_logger().info(f"[KG] 실시간 판단기 준비: {self.judge.path}")
+        cat_desc = f"{zones_path.name} ({len(catalog.get('views', {}))} views)" if zones_path and not catalog.get("snapshot_only") else "snapshot_only"
+        self.get_logger().info(f"[KG] 실시간 판단기 준비: {self.judge.path} | catalog={cat_desc}")
 
     def _log(self, **entry):
         entry = {"timestamp_utc": datetime.now(timezone.utc).isoformat(), "run": self.judge.run, **entry}

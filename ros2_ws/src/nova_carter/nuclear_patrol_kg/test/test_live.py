@@ -114,3 +114,39 @@ def test_ok_without_a_previous_alarm_records_nothing(tmp_path):
     judge = LiveJudge(tmp_path / "x.jsonl", connect(":memory:"), "t")
     judge._track_alarm(inspection("OK"))
     assert judge.alarms == {}
+
+
+def test_catalog_fallback_synthesizes_manifest_snapshot_for_graph(tmp_path):
+    from nuclear_patrol_kg import graph
+
+    catalog = {
+        "views": {
+            "A2_FRONT": {"zone": "A", "side": "FRONT", "pallet": "A2", "drums": {"001": 1, "002": 1}},
+        }
+    }
+    path = tmp_path / "inspections.jsonl"
+    db = connect(":memory:")
+    judge = LiveJudge(path, db, "t", catalog=catalog)
+    judge.on_navigator("P1", "RUNNING")
+    raw = json.dumps(
+        {
+            "viewpoint": "A2_FRONT",
+            "status": "OK",
+            "expected": 2,
+            "confirmed": 2,
+            "missing": [],
+            "problems": [],
+            "photos": ["p.png"],
+            "docking": {"ok": True},
+            "results": [{"status": "PASS", "serial": "001"}, {"status": "PASS", "serial": "002"}],
+        }
+    ) + "\n"
+    path.write_text(raw, encoding="utf-8")
+    verdicts = judge.poll()
+    assert {v["serial"]: v["status"] for v in verdicts} == {"001": "NORMAL", "002": "NORMAL"}
+    judge.on_navigator("P1", "SUCCEEDED")
+    graph.sync(db)
+    assert graph.check(db, judge.run) == []
+    report = graph.drum_report(db, "001")
+    assert len(report) == 1 and report[0]["state"] == "CONFIRMED"
+    assert report[0]["evidence"][0]["manifest_source"] == "yaml_fallback"
