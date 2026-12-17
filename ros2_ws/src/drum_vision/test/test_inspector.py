@@ -85,3 +85,40 @@ def test_manifest_rows_become_the_reader_database():
 
     db = db_from_rows([("2026001001", "MLW"), (" 42 ", "LLW ")])
     assert db["2026001001"] == "MLW" and db["42".zfill(SERIAL_DIGITS)] == "LLW"
+
+
+@pytest.mark.parametrize('scale', [0.9, float('nan'), float('inf')])
+def test_appearance_margin_rejects_invalid_values(scale):
+    with pytest.raises(ValueError):
+        Spec.from_dict(dict(SPEC, appearance_threshold_scale=scale))
+
+
+def test_appearance_margin_changes_rgb_flags_without_changing_shape(tmp_path, monkeypatch):
+    import json
+    import threading
+    from types import SimpleNamespace
+    from drum_vision.inspector import Inspector
+
+    spec = Spec.from_dict(dict(SPEC, appearance_threshold_scale=2.5))
+    assert Spec.from_dict(spec.to_dict()) == spec
+    calibration = _calibration(spec)
+    calibration['models']['anomalydino']['views'] = {v.name: {'threshold': 10.} for v in spec.views}
+    calibration['shape']['anomalydino']['views'] = {v.name: {'threshold': 5., 'depth_range': [0., 1.]} for v in spec.views}
+    (tmp_path/'calibration.json').write_text(json.dumps(calibration))
+
+    class Bank:
+        def __init__(self, *args, **kwargs): self.depth_ranges = {}
+        def load(self, *args): pass
+        def score(self, *args): return SimpleNamespace(score=20., map=None)
+        def score_shape(self, *args): return SimpleNamespace(score=6., map=None)
+    monkeypatch.setitem(sys.modules, 'drum_vision.anomaly.bank', SimpleNamespace(ModelBank=Bank, load_masks=lambda p: {}))
+    inspector = Inspector(spec, tmp_path, warm_up=False)
+    reply, _ = inspector.damage('cam1_075', np.zeros((40,30,3), np.uint8), np.ones((40,30)), draw=False)
+    assert reply['thresholds']['anomalydino'] == 25.
+    assert not reply['flags']['anomalydino']
+    assert reply['shape']['threshold'] == 5. and reply['shape']['flag']
+    no_depth, _ = inspector.damage('cam1_075', np.zeros((40,30,3), np.uint8), None, draw=False)
+    assert no_depth['thresholds']['anomalydino'] == 10. and no_depth['flags']['anomalydino']
+    # 형상 채널 없이 RGB만으로 파손을 검사하는 모드는 예전 기준을 유지합니다.
+    no_shape = Spec.from_dict(dict(spec.to_dict(), shape={'enabled': False}))
+    assert Inspector(no_shape, tmp_path, warm_up=False).thresholds[('anomalydino','cam1_075')] == 10.

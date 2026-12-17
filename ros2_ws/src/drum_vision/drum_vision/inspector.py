@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import threading
 import time
@@ -55,6 +56,11 @@ class Spec:
     shape_options: Dict
     intrinsics: Dict[str, Tuple[float, float, float, float]]    # 카메라 이름 -> (fx, fy, cx, cy)
     sensor_noise: Dict
+    appearance_threshold_scale: float = 1.0     # 형상 채널 사용 시 RGB 오염 판정 여유 (학습 기준은 변경하지 않음)
+
+    def __post_init__(self):
+        if not math.isfinite(self.appearance_threshold_scale) or self.appearance_threshold_scale < 1.0:
+            raise ValueError("appearance_threshold_scale 은 1 이상의 유한값이어야 합니다")
 
     @property
     def shape_name(self) -> str:
@@ -71,7 +77,7 @@ class Spec:
         return dict(views=[dict(name=v.name, camera=v.camera, box=list(v.box), upstream=v.upstream) for v in self.views],
                     models=list(self.models), model_options=self.model_options, vote=self.vote,
                     shape=dict(enabled=self.shape_enabled, options=self.shape_options),
-                    intrinsics={k: list(v) for k, v in self.intrinsics.items()}, sensor_noise=self.sensor_noise)
+                    intrinsics={k: list(v) for k, v in self.intrinsics.items()}, sensor_noise=self.sensor_noise, appearance_threshold_scale=self.appearance_threshold_scale)
 
     @classmethod
     def from_dict(cls, data: Dict) -> "Spec":
@@ -90,7 +96,8 @@ class Spec:
         return cls(views=views, models=tuple(str(m) for m in data["models"]), model_options=dict(data.get("model_options") or {}),
                    vote=str(data.get("vote", "any")), shape_enabled=bool(shape.get("enabled")),
                    shape_options=dict(shape.get("options") or {}), intrinsics=intrinsics,
-                   sensor_noise=dict(data.get("sensor_noise") or dict(enabled=False)))
+                   sensor_noise=dict(data.get("sensor_noise") or dict(enabled=False)),
+                   appearance_threshold_scale=float(data.get("appearance_threshold_scale", 1.0)))
 
 
 def crop(view: View, image: np.ndarray) -> np.ndarray:
@@ -159,7 +166,8 @@ class Inspector:
         for model in spec.models:
             for view in spec.views:
                 self.bank.load(model, view)
-                self.thresholds[(model, view.name)] = float(self.calibration["models"][model]["views"][view.name]["threshold"])
+                base_limit = float(self.calibration["models"][model]["views"][view.name]["threshold"])
+                self.thresholds[(model, view.name)] = base_limit * (spec.appearance_threshold_scale if spec.shape_enabled else 1.0)
         self.gpu_lock = threading.Lock()
         self.label_lock = threading.Lock()
         self.reader = None
@@ -207,6 +215,8 @@ class Inspector:
             for model in self.spec.models:
                 result = self.bank.score(model, view, rgb, depth)
                 limit = self.thresholds[(model, view.name)]
+                if self.spec.shape_enabled and depth is None:
+                    limit /= self.spec.appearance_threshold_scale  # 깊이가 없으면 RGB 파손 대체 판정은 예전 기준
                 scores[model], limits[model], flags[model] = float(result.score), limit, bool(result.score > limit)
                 if first_map is None:
                     first_map = (model, result.map)

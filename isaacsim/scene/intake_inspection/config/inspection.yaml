@@ -44,6 +44,9 @@ damage:
 #   형상은 정상인데 색 영상 모델이 이상   -> 겉면 오염       (게이트: 둘째 분기)
 # enabled 를 false 로 하면 형상 채널 없이 색 영상 모델의 이상을 모두 파손으로 봅니다 (오염 판정 없음).
 contamination:
+  # 2026-12-17: 현재 정상 드럼 RGB 최대 2.224x. 오염 기준 28개는 2.5x에서도 모두 RGB 이상으로 검출.
+  # 학습 기준 대신 실행 판정에 적용하는 여유입니다. 1.0이면 예전 판정. 형상 파손 임계값은 변경하지 않음.
+  appearance_threshold_scale: 2.5
   enabled: true
   shape_model:
     # 형상 채널에 쓰는 모델: auto = 고른 외형 모델(damage.models, --model) 중 학습 없이 도는 첫 모델 (anomalydino | subspacead).

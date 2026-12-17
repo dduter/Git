@@ -94,6 +94,7 @@ class Plan:
     calibration: Dict
     keep_drums: int
     cameras: Dict[str, gc.GateCameraSpec]
+    appearance_threshold_scale: float = 1.0      # RGB 오염 판정의 실행 여유 (형상 임계값은 유지)
     shape_enabled: bool = False                 # 형상 채널(깊이 그림)로 파손과 겉면 오염을 가를지
     shape_options: Dict = None                  # model, backbone, resolution, depth_margin_m, blur_px, shift_px, edge_px, input, ... (load_plan)
 
@@ -187,6 +188,9 @@ def load_plan(config_path: Optional[Path] = None, camera_config_path: Optional[P
     if cfg["on_no_result"] not in ("divert", "straight"):
         raise ValueError("on_no_result 는 divert 또는 straight 입니다")
     contamination = cfg.get("contamination") or {}
+    scale = float(contamination.get("appearance_threshold_scale", 1.0))
+    if not np.isfinite(scale) or scale < 1.0:
+        raise ValueError("contamination.appearance_threshold_scale 은 1 이상의 유한값이어야 합니다")
     shape = dict(model="auto", depth_margin_m=0.06, blur_px=3.0, shift_px=0, edge_px=0, input="depth", input_by_view={},
                  normal_step_px=3,
                  residual_sigma_px=12.0, residual_scale_m=0.01, noise_copies=0, threshold="holdout", gap_position=0.5,
@@ -241,6 +245,7 @@ def load_plan(config_path: Optional[Path] = None, camera_config_path: Optional[P
         label_divert_on=tuple(label["divert_on"]),
         on_no_result=str(cfg["on_no_result"]), calibration=dict(cfg["calibration"]), keep_drums=int(cfg["keep_drums"]),
         cameras=cameras,
+        appearance_threshold_scale=float(contamination.get("appearance_threshold_scale", 1.0)),
         shape_enabled=bool(contamination.get("enabled", False)), shape_options=shape,
     )
 
@@ -301,7 +306,7 @@ def model_spec(plan: Plan) -> Dict:
     return dict(views=views, models=list(plan.models), model_options={m: dict(plan.model_options.get(m, {})) for m in plan.models},
                 vote=str(plan.vote), shape=dict(enabled=bool(plan.shape_enabled), options=dict(plan.shape_options or {})),
                 intrinsics={name: [float(x) for x in gc.intrinsics(plan.cameras[name])] for name in used},
-                sensor_noise=sensor_noise.load().describe())
+                sensor_noise=sensor_noise.load().describe(), appearance_threshold_scale=plan.appearance_threshold_scale)
 
 
 def crop(view: View, image: np.ndarray) -> np.ndarray:

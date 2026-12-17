@@ -450,3 +450,9 @@ python3 -m pytest -q isaacsim/scene/intake_inspection/tests
 | SubspaceAD | [CLendering/SubspaceAD](https://github.com/CLendering/SubspaceAD) 의 핵심을 옮김 | Apache-2.0 (`models/licenses/SubspaceAD-LICENSE`) |
 | CFM | [CVLAB-Unibo/crossmodal-feature-mapping](https://github.com/CVLAB-Unibo/crossmodal-feature-mapping) 을 옮김 | 연구 · 교육 목적 전용, 상업적 이용 금지 (`models/cfm/LICENSE.txt`). 재배포 허용 조항이 없어 공개 저장소에 올리기 전에 확인 필요 |
 | 가중치 | DINO · DINOv2 (Apache-2.0), DINOv3 (Meta DINOv3 License), Point-MAE (원 저장소 조건) | Git 제외 |
+
+### RGB 오염 판정 여유
+
+`intake_inspection/config/inspection.yaml`의 `contamination.appearance_threshold_scale`은 형상 채널을 사용할 때 학습된 RGB 임계값에 곱하는 실행 정책입니다. 기본 설정은 2.5, 예전 기준은 1.0입니다. 형상 파손 임계값·가중치는 바꾸지 않으며 기준을 다시 만들 필요가 없습니다. `Plan → model_spec → drum_vision.inspector.Spec`으로 전달하므로 로컬 검사 서버와 ROS 카메라 노드가 같은 기준을 사용합니다. 적용 시 시뮬레이터와 검사 서버 또는 ROS 카메라 노드를 재시작합니다.
+
+2026-12-17 현장 기록의 비파손·비오염 표본 12개는 기존 RGB 기준에서 9개가 오염으로 분류되었고 2.5배에서는 0개입니다. 기존 기준 데이터의 오염 영상 28개는 RGB 이상 검출이 28/28로 유지됐습니다. 같은 기준 데이터의 재검사이므로 새 오염 조건에 대한 일반화 검증은 아닙니다. 진단 결과는 `scene/artifacts/intake_inspection/diagnostics/`에만 저장합니다.
