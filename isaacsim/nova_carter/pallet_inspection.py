@@ -474,7 +474,7 @@ def parse_patrol_targets(
         tok = str(raw or "").strip().upper()
         if not tok:
             continue
-        if tok in ("A", "B", "C", "Q1", "Q2"):
+        if tok in ("A", "B", "Q1", "Q2"):
             _add_zone(tok)
             full_zones.add(tok)
             continue

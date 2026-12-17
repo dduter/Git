@@ -1,7 +1,7 @@
 # Goal: Forklift B autonomous pallet pickup, shielded gate transit, and bay drop-off
 string[] drum_ids           # 4 drums (2x2 Clean batch) or 1 drum (immediate Quarantine overpack)
 string lane                 # "CLEAN" or "QUARANTINE"
-string target_zone          # "A", "B", "C", "Q1", "Q2"
+string target_zone          # "A", "B", "Q1", "Q2"
 int32 target_slot_index
 geometry_msgs/Pose pickup_dock_pose
 geometry_msgs/Pose dropoff_slot_pose

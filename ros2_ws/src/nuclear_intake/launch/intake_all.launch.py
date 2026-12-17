@@ -61,7 +61,7 @@ def _sim(context):
 def generate_launch_description():
     nodes = Path(get_package_share_directory("nuclear_intake")) / "launch" / "intake.launch.py"
     passed = {name: LaunchConfiguration(name)
-              for name in ("auto_start", "interval_s", "count", "manager", "manager_dashboard", "manager_dashboard_host", "manager_startup_latch", "cameras", "gate_cameras", "weights_dir", "label_textures",
+              for name in ("auto_start", "interval_s", "count", "manager", "manager_dashboard", "manager_dashboard_host", "cameras", "gate_cameras", "weights_dir", "label_textures",
                            "arms", "bolts", "monitor_bridge", "monitor_web", "monitor_web_host", "planner", "planner_ik", "forklift", "forklift_controller", "patrol",
                            "patrol_auto_start", "drum_db", "repo")}
     return LaunchDescription([
@@ -77,8 +77,6 @@ def generate_launch_description():
         DeclareLaunchArgument("count", default_value="-1", description="투입 개수 (-1 = Isaac Sim 설정, 0 = 계속)"),
         DeclareLaunchArgument("manager", default_value="true",
                               description="중앙 nuclear_manager (컨베이어 · 웹 브리지 · AMR · 지게차 관리) 를 띄움"),
-        DeclareLaunchArgument("manager_startup_latch", default_value="false",
-                              description="nuclear_manager 를 시설 비상정지로 시작 (운전원 리셋 전까지 라인 · 순찰이 서 있음)"),
         DeclareLaunchArgument("manager_dashboard_host", default_value="0.0.0.0",
                               description="관제 HTTP 주소 (기본 LAN 접속, 로컬 전용은 127.0.0.1)"),
         DeclareLaunchArgument("manager_dashboard", default_value="true",

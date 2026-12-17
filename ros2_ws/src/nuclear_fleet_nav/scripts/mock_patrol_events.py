@@ -71,7 +71,7 @@ class MockPatrolEventInjector(Node):
         normal.sensor_id = "patrol_carter"
         normal.target_id = zone_id
         normal.dose_rate_msvh = 0.0002
-        normal.estimated_grade = "C"
+        normal.estimated_grade = "A"
         self.dose_pub.publish(normal)
         self.get_logger().info("[MOCK 팀원1] Restored background dose (0.0002 mSv/h).")
 

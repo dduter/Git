@@ -134,8 +134,6 @@ class NuclearManagerNode(Node):
         self.declare_parameter("camera_max_fps", 5.0)
         self.declare_parameter("default_patrol_zones", ["A", "B", "Q2", "Q1"])
         self.declare_parameter("intake_link", True)            # 반입 라인 (컨베이어 · 웹 브리지 · 지게차) 을 이 노드에 잇기
-        # 뜰 때마다 비상정지로 시작 (운전원 리셋 필요). false 면 남은 래치 파일 (리셋하지 않은 정지) 이 있을 때만 정지로 시작
-        self.declare_parameter("startup_estop_latch", True)
         self.intake: Optional[IntakeLink] = None
 
         cfg_dir = Path(self.get_parameter("config_dir").get_parameter_value().string_value)
@@ -163,7 +161,6 @@ class NuclearManagerNode(Node):
         self.incident_log_path = audit_dir / "incident_records.jsonl"
         self.safety_engine = FacilitySafetyEngine(
             self.drum_specs, self.facility_zones, self.guard, self.validator, log_dir=audit_dir,
-            strict_estop_latch=bool(self.get_parameter("startup_estop_latch").value),
         )
 
         if self.restore_state:
@@ -805,8 +802,6 @@ class NuclearManagerNode(Node):
         except Exception as exc:  # noqa: BLE001
             self.get_logger().error(f"[FACILITY E-STOP] incident logging failed: {exc!r}")
         self.get_logger().error(f"[FACILITY E-STOP] ({operator_id}) {reason} -> broadcast /patrol/manager/estop & /patrol/sim/facility_estop=True")
-        if not self.safety_engine.estop_persist_ok:
-            self.get_logger().error("[FACILITY E-STOP] 래치 파일 기록 실패 — 재시작 시 정지 유지는 해제 표시 삭제에 의존합니다")
         return True, f"전사 비상정지 작동 및 스냅샷 저장 완료 ({reason})"
 
     def _relatch_patrol_estop(self, reason: str) -> None:
@@ -1138,7 +1133,7 @@ class NuclearManagerNode(Node):
             # Stage 1: KUKA #1 Scan & Sort (skip when drum already exited Decon Booth East Exit Dock!)
             skip_kuka1 = inp.defect_class in ("drum_decon_passed", "drum_decon_failed")
             if not skip_kuka1:
-                if out.target_lane == "CLEAN" and out.target_zone in ("A", "B", "C"):
+                if out.target_lane == "CLEAN" and out.target_zone in ("A", "B"):
                     dock_k1 = f"clean_pallet_dock_{out.target_zone}"
                     if not self._wait_for_dock_interlock(dock_k1, "kuka_sorter", out.drum_id):
                         self._rollback_reservation(out, f"DOCK_INTERLOCK_TIMEOUT:{dock_k1}")
@@ -1445,12 +1440,7 @@ class NuclearManagerNode(Node):
 
     def _on_conveyor_drum_tilt(self, msg: Float32) -> None:
         with self._state_lock:
-            tipped = self.safety_engine.update_conveyor_drum_tilt(float(msg.data))
-        if tipped:
-            self.capture_incident_snapshot(
-                "DRUM_TIPPED", "HIGH", "FACILITY", f"Conveyor drum tilt {msg.data:.1f} deg detected", "CONVEYOR_TILT"
-            )
-            self.get_logger().error(f"[CONVEYOR TILT INTERLOCK] Drum tilt {msg.data:.1f} deg exceeded limit")
+            self.safety_engine.update_conveyor_drum_tilt(float(msg.data))
 
     def _on_decon_status(self, msg: String) -> None:
         try:

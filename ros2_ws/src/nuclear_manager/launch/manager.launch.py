@@ -22,7 +22,7 @@ def generate_launch_description():
     dashboard_port = LaunchConfiguration("dashboard_port")
     camera_topic = LaunchConfiguration("camera_topic")
     intake = {name: LaunchConfiguration(name)
-              for name in ("intake_link", "intake_auto_start", "intake_interval_s", "intake_count", "startup_estop_latch")}
+              for name in ("intake_link", "intake_auto_start", "intake_interval_s", "intake_count")}
 
     return LaunchDescription(
         [
@@ -33,8 +33,6 @@ def generate_launch_description():
             DeclareLaunchArgument("dashboard_host", default_value="0.0.0.0"),
             DeclareLaunchArgument("dashboard_port", default_value="8090"),
             DeclareLaunchArgument("camera_topic", default_value="/nova_carter/front_stereo_camera/left/image_raw"),
-            DeclareLaunchArgument("startup_estop_latch", default_value="true",
-                                  description="뜰 때마다 시설 비상정지로 시작 (운전원 리셋 필요). false 면 리셋하지 않은 정지가 남았을 때만"),
             DeclareLaunchArgument("intake_link", default_value="true",
                                   description="반입 라인 (컨베이어 /intake/manager/* · 웹 브리지 /manager/monitor/* · Forklift C 임무) 을 잇기"),
             DeclareLaunchArgument("intake_auto_start", default_value="true", description="반입 라인: 뜨자마자 투입 시작"),

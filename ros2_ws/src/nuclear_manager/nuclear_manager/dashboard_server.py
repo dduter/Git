@@ -1072,34 +1072,26 @@ const PIPE_STATE_KO = {
   FAILED: '실패 · 슬롯 복구',
   COMM_LOST: '통신 두절',
 };
+const HIDDEN_ALERT_TYPES = new Set([
+  'LANE_BLOCKED', 'LANES_CLEARED', 'SENSOR_FAULT', 'LOCALIZATION_LOST',
+  'SUMP_HIGH_LEVEL', 'DECON_COMPLETED_PASS', 'DECON_FAILED_OVERPACK',
+  'HANDOFF_INTERLOCK', 'PATROL_COMM_LOST', 'SLOT_ROLLBACK',
+  'SAFETY_STOP', 'KEEPOUT_VIOLATION', 'DRUM_TIPPED', 'FALLEN_DRUM',
+]);
 const ALERT_TYPE_KO = {
-  FACILITY_ESTOP: '전사 비상정지 작동',
-  FACILITY_RESET: '비상정지 및 인터록 해제',
-  PATROL_DISPATCHED: '무인순찰 출동',
-  DOSE_SPIKE: '공간선량률 주의경보',
-  HIGH_DOSE_RETREAT: '이상선원 · 차폐손상 의심 감지',
-  LANE_BLOCKED: '이송로 통행 차단',
-  LANES_CLEARED: '이송로 차단 해제',
-  PATROL_COMM_LOST: '순찰로봇 통신 두절',
-  HANDOFF_INTERLOCK: '도크 협동 인터록 대기',
-  SLOT_ROLLBACK: '저장슬롯 예약 복구',
-  SAFETY_STOP: '과적 · 안전 정지',
-  COLLISION: '설비 충돌 감지',
-  KEEPOUT_VIOLATION: '방호경계 이탈 감지',
-  SENSOR_FAULT: '라이다 센서 이상',
-  LOCALIZATION_LOST: '위치추정 신호 상실',
-  LOW_BATTERY: '배터리 저전압 복귀',
-  FALLEN_DRUM: '적재 드럼 전도 감지',
-  DRUM_TIPPED: '컨베이어 드럼 기울기 이상 감지',
-  SUMP_HIGH_LEVEL: '제염 배수조 수위 상한 인터록',
-  DECON_COMPLETED_PASS: '제염 합격 · 청정 저장고 배차',
-  DECON_FAILED_OVERPACK: '제염 불합격 · 320L 오버팩 인계',
-  ESTOP_TRIGGERED: '순찰로봇 비상정지 작동',
-  GRADE_MISMATCH: '방사능 준위 · DB 불일치 경보',
-  LABEL_MISMATCH: '라벨 · DB 위치 불일치 경보',
-  LABEL_CHECK: '라벨 판독 재확인 경보',
-  UNREGISTERED_PALLET: 'DB 미등록 적재물 검출 경보',
-  INSPECTION_ALARM: '순찰 점검 이상 경보',
+  FACILITY_ESTOP: '전체 비상정지',
+  ESTOP_TRIGGERED: '순찰로봇 비상정지',
+  FACILITY_RESET: '전체 비상정지 해제',
+  GRADE_MISMATCH: '방사능 등급 불일치',
+  LABEL_MISMATCH: '드럼 라벨 불일치',
+  LABEL_CHECK: '라벨 판독불가',
+  UNREGISTERED_PALLET: '미등록 적재물 발견',
+  INSPECTION_ALARM: '순찰 점검 이상',
+  DOSE_SPIKE: '공간선량률 주의',
+  HIGH_DOSE_RETREAT: '긴급 철수',
+  COLLISION: '충돌 감지',
+  LOW_BATTERY: '배터리 부족',
+  PATROL_DISPATCHED: '순찰출동',
 };
 const SOURCE_KO = {
   OPERATOR: '운전원',
@@ -1115,12 +1107,35 @@ const SOURCE_KO = {
   DECON_BOOTH: '밀폐제염실',
 };
 const ZONE_KO = {
-  A: 'A 저장고(저준위)', B: 'B 저장고(중준위)', C: 'C 저장고(극저준위)',
-  Q1: 'Q1 격리저장고', Q2: 'Q2 예비격리',
+  A: '저준위 저장고', B: '중준위 저장고', CLEAN: '저·중준위 저장고',
+  Q1: '격리 저장고', Q2: '격리 저장고',
   CLEAN_LANE: '청정 이송로', QUARANTINE_LANE: '격리 이송로',
   FACILITY: '시설 전체', nova_carter: '순찰로봇',
 };
 function koZone(z) { return ZONE_KO[z] || z; }
+function koRobotName(raw) {
+  const s = String(raw || '');
+  if (/forklift_b/i.test(s)) return '지게차';
+  if (/fanuc_1|kuka_sorter|arm1|arm#1/i.test(s)) return 'ARM #1';
+  if (/fanuc_2|kuka_overpack|arm2|arm#2/i.test(s)) return 'ARM #2';
+  if (/kawasaki_3|p3020|arm3|arm#3/i.test(s)) return 'ARM #3';
+  if (/nova_carter|patrol/i.test(s)) return '순찰로봇';
+  return s || '설비';
+}
+function koPatrolZonesLabel(raw) {
+  const norm = String(raw || '').replace(/\s+/g, '').toUpperCase();
+  if (!norm || norm === 'A,B,Q1,Q2' || norm === 'FACILITY') return '전체 저장고';
+  if (norm === 'A,B') return '저·중준위 저장고';
+  if (norm === 'Q1,Q2') return '격리 저장고';
+  return [...new Set(norm.split(',').map(koZone))].join(', ');
+}
+function koAlertTime(ts) {
+  const raw = String(ts || '').trim();
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleTimeString('ko-KR', { hour12: false, timeZone: 'Asia/Seoul' });
+}
 function koGateHolder(h) {
   if (!h) return '개방 상태';
   return h
@@ -1136,15 +1151,80 @@ function koPipeDetail(detail) {
   return s;
 }
 function koSummary(a) {
-  const s = String(a.summary || '');
-  if (a.alert_type === 'PATROL_DISPATCHED') return `지정 구역(${a.zone_id}) 무인순찰 개시`;
-  if (a.alert_type === 'FACILITY_RESET') return s.includes('교차승인') ? s : '현장 안전 확인 및 교차 승인 후 비상정지 해제 완료';
-  if (a.alert_type === 'LANES_CLEARED') return '이송로 통행 차단 상태 해제 완료';
-  if (a.alert_type === 'DOSE_SPIKE') return `${koZone(a.zone_id)} 공간선량률 ${Number(a.dose_msvh||0).toFixed(2)} mSv/h 감지, 감속 운전 전환`;
-  if (a.alert_type === 'HIGH_DOSE_RETREAT') return `${koZone(a.zone_id)} 이상선원·차폐손상 의심(${Number(a.dose_msvh||0).toFixed(2)} mSv/h) 감지, 오염 확산 방지 철수 및 반입 인터록 작동`;
-  if (a.alert_type === 'PATROL_COMM_LOST') return '순찰로봇 상태신호 5초 이상 미수신, 통신 점검 필요';
-  if (a.alert_type === 'LANE_BLOCKED') return `${koZone(a.zone_id)} 통로 장애물 감지, 동측 횡단통로 우회 경로 적용`;
-  if (a.alert_type === 'FACILITY_ESTOP') return `전 설비 자동 반입 및 주행 즉시 차단 (${s.replace('Facility E-Stop latched: ', '')})`;
+  const s = String(a.summary || '').trim();
+  const actor = SOURCE_KO[a.source] || koRobotName(a.source || '설비');
+  const zone = koZone(a.zone_id || 'FACILITY');
+  const doseStr = Number(a.dose_msvh || 0).toFixed(2);
+
+  if (a.alert_type === 'PATROL_DISPATCHED') {
+    const m = s.match(/\(([^)]+)\)/);
+    const target = koPatrolZonesLabel(m ? m[1] : a.zone_id);
+    return `${target} 구역 순찰`;
+  }
+  if (a.alert_type === 'FACILITY_RESET') {
+    return s.includes('교차승인')
+      ? s
+      : '전체 비상정지 및 인터록 해제';
+  }
+  if (a.alert_type === 'DOSE_SPIKE') {
+    return `${zone} 공간선량률 상승(${doseStr} mSv/h) · 감속 운전 전환`;
+  }
+  if (a.alert_type === 'HIGH_DOSE_RETREAT') {
+    return `${zone} 고선량 이상(${doseStr} mSv/h) 감지 · 안전 구역 철수 및 반입 정지`;
+  }
+  if (a.alert_type === 'FACILITY_ESTOP') {
+    const reason = s.replace(/^Facility E-Stop latched:\s*/i, '').trim();
+    const ov = reason.match(/CONVEYOR_OVERLOAD:([0-9.]+)kg>([0-9.]+)kg/i);
+    if (ov) {
+      return `반입 컨베이어 허용 무게 초과(${ov[1]} kg > ${ov[2]} kg) · 전 설비 긴급 정지`;
+    }
+    if (/SEVERE_COLLISION|COLLISION/i.test(reason)) {
+      const target = koRobotName(reason);
+      return `${target} 충돌 감지 · 전 설비 긴급 정지`;
+    }
+    if (/OPERATOR/i.test(reason)) {
+      return '운전원 비상정지 버튼 작동 · 전 설비 긴급 정지';
+    }
+    if (/HIGH_DOSE|DOSE/i.test(reason)) {
+      return '고선량 이상 감지 · 전 설비 긴급 정지';
+    }
+    return `${actor} 이상 감지(${reason || '긴급 상황'}) · 전 설비 긴급 정지`;
+  }
+  if (a.alert_type === 'ESTOP_TRIGGERED') {
+    const reason = s.replace(/^순찰 비상정지 작동:\s*/i, '').trim();
+    if (/FACILITY_INTERLOCK_ACTIVE|FACILITY/i.test(reason)) {
+      return '시설 인터록 연동 · 순찰로봇 비상정지';
+    }
+    return `순찰로봇 비상정지${reason ? ` (${reason})` : ''}`;
+  }
+  if (a.alert_type === 'COLLISION') {
+    const robotMatch = s.match(/\[([^\]]+)\]/);
+    const target = robotMatch ? koRobotName(robotMatch[1]) : actor;
+    const forceMatch = s.match(/force\s*=\s*([0-9.]+)\s*N/i);
+    return `${target} 충돌 감지${forceMatch ? ` (충격력 ${forceMatch[1]} N)` : ''}`;
+  }
+  if (a.alert_type === 'LOW_BATTERY') {
+    const pctMatch = s.match(/([0-9.]+)\s*%/);
+    const batPct = pctMatch
+      ? Number(pctMatch[1]).toFixed(1)
+      : Number((_latestStatus && _latestStatus.robots && _latestStatus.robots.patrol_status && _latestStatus.robots.patrol_status.battery_pct) || 0).toFixed(1);
+    return `배터리 부족 ${batPct}% 충전 스테이션 복귀`;
+  }
+  if (a.alert_type === 'GRADE_MISMATCH') {
+    return `${zone} 방사능 허용 기준 초과 드럼 발견`;
+  }
+  if (a.alert_type === 'LABEL_MISMATCH') {
+    return `${zone} DB 불일치 라벨 드럼 발견`;
+  }
+  if (a.alert_type === 'LABEL_CHECK') {
+    return `${zone} 드럼 라벨 판독 불가 · 재확인 필요`;
+  }
+  if (a.alert_type === 'UNREGISTERED_PALLET') {
+    return `${zone} 미등록 적재물 발견`;
+  }
+  if (a.alert_type === 'INSPECTION_ALARM') {
+    return `${zone} 순찰 점검 중 이상 감지${s ? ` (${s})` : ''}`;
+  }
   return s;
 }
 
@@ -1166,7 +1246,11 @@ function dismissAlertPopup() {
 function updateLiveAlertPopup(alerts) {
   const el = document.getElementById('liveAlertPopup');
   if (!_currentOperator) { el.classList.remove('show'); return; }
-  const active = (alerts || []).find(a => !a.acknowledged && (a.severity === 'HIGH' || a.severity === 'MEDIUM'));
+  const active = (alerts || []).find(a =>
+    !HIDDEN_ALERT_TYPES.has(a.alert_type) &&
+    !a.acknowledged &&
+    (a.severity === 'HIGH' || a.severity === 'MEDIUM')
+  );
   if (!active) { el.classList.remove('show', 'sev-HIGH', 'sev-MEDIUM'); return; }
   const key = makeAlertKey(active);
   if (key === _dismissedPopupKey) return;
@@ -1177,11 +1261,11 @@ function updateLiveAlertPopup(alerts) {
 
   document.getElementById('popupTag').textContent = active.severity === 'HIGH' ? '위험 경보' : '주의 경보';
   document.getElementById('popupTitleText').textContent =
-    `${ALERT_TYPE_KO[active.alert_type] || active.alert_type} · ${koZone(active.zone_id)}` +
+    (ALERT_TYPE_KO[active.alert_type] || active.alert_type) +
     (active.count > 1 ? ` (${active.count}회 반복)` : '');
   document.getElementById('popupDesc').textContent = koSummary(active);
   document.getElementById('popupMeta').textContent =
-    `발신 ${SOURCE_KO[active.source] || active.source} · 시각 ${active.last_seen_utc || active.timestamp_utc}`;
+    `발신 ${SOURCE_KO[active.source] || active.source} · 시각 ${koAlertTime(active.last_seen_utc || active.timestamp_utc)}`;
 
   _activePopupSnapshot = active.snapshot_file || '';
   _activePopupMeta = active;
@@ -2173,7 +2257,7 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   ctx.fillRect(...rQuar);
   _mapHitTargets.push({
     type: 'rect', x: rClean[0], y: rClean[1], w: rClean[2], h: rClean[3],
-    selection: { kind: 'room', key: 'room:clean', label: '저·중준위 저장고', statusText: '대기중', gradeLabel: '저·중준위 (A·B·C)' }
+    selection: { kind: 'room', key: 'room:clean', label: '저·중준위 저장고', statusText: '대기중', gradeLabel: '저·중준위 (A·B)' }
   });
   _mapHitTargets.push({
     type: 'rect', x: rQuar[0], y: rQuar[1], w: rQuar[2], h: rQuar[3],
@@ -2522,13 +2606,13 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     const isQ = zid.startsWith('Q'), isA = zid === 'A';
     const xs = slots.map(s => s.xy[0]), ys = slots.map(s => s.xy[1]);
     if (!isQ) {
-      const bayTag = zid === 'A' ? '저' : (zid === 'B' ? '중' : (zid === 'C' ? '극저' : zid));
+      const bayTag = zid === 'A' ? '저' : (zid === 'B' ? '중' : zid);
       ctx.fillStyle = '#cbd5e1';
       ctx.font = 'bold 10.5px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(bayTag, tx(0.5 * (Math.min(...xs) + Math.max(...xs))), ty(Math.max(...ys) + 1.25));
       ctx.textAlign = 'left';
     }
-    const zGrade = isQ ? `격리 (${zid})` : (zid === 'A' ? '저준위 (A)' : (zid === 'B' ? '중준위 (B)' : '극저준위 (C)'));
+    const zGrade = isQ ? `격리 (${zid})` : (zid === 'A' ? '저준위 (A)' : (zid === 'B' ? '중준위 (B)' : zid));
 
     for (const sl of slots) {
       const [sx, sy] = pt(sl.xy[0], sl.xy[1]);
@@ -2847,7 +2931,6 @@ function drawMap(st) {
   const bays = [
     {id:'A', label:'A 저준위', x:2.2, y:4.8, q:false},
     {id:'B', label:'B 중준위', x:5.0, y:4.8, q:false},
-    {id:'C', label:'C 극저준위', x:7.8, y:4.8, q:false},
     {id:'Q1', label:'Q1 격리', x:3.0, y:-5.0, q:true},
     {id:'Q2', label:'Q2 예비격리', x:6.4, y:-5.0, q:true},
   ];
@@ -2990,14 +3073,15 @@ async function pollStatus() {
     document.getElementById('gateHolder').textContent = '차폐문 인터록 ' + koGateHolder(st.active_gate_holder) + bpSuffix;
 
     const feedEl = document.getElementById('alertFeed');
-    feedEl.innerHTML = st.alerts.length ? st.alerts.map((a, idx) => {
+    const visibleAlerts = (st.alerts || []).map((a, idx) => ({ a, idx })).filter(({ a }) => !HIDDEN_ALERT_TYPES.has(a.alert_type));
+    feedEl.innerHTML = visibleAlerts.length ? visibleAlerts.map(({ a, idx }) => {
       const sevLabel = a.severity === 'HIGH' ? '위험' : (a.severity === 'MEDIUM' ? '주의' : '기록');
       const snapBtn = a.snapshot_file
         ? `<button class="btn-size" onclick="openFeedSnapshot(${idx})">스냅샷 보기</button>`
         : '';
-      return `<div class="feed-row ${escHtml(a.severity)}"><div><span class="sev-pill">${sevLabel}</span><strong>${escHtml(ALERT_TYPE_KO[a.alert_type] || a.alert_type)}</strong> · ${escHtml(SOURCE_KO[a.source] || a.source)} · ${escHtml(koZone(a.zone_id))}<br/>${escHtml(koSummary(a))}` +
+      return `<div class="feed-row ${escHtml(a.severity)}"><div><span class="sev-pill">${sevLabel}</span><strong>${escHtml(ALERT_TYPE_KO[a.alert_type] || a.alert_type)}</strong><br/>${escHtml(koSummary(a))}` +
         (a.count > 1 ? `<span class="cnt-tag">${Number(a.count)}회</span>` : '') +
-        `<div class="ts">${escHtml(a.last_seen_utc || a.timestamp_utc)}</div></div><div>${snapBtn}</div></div>`;
+        `<div class="ts">발신 ${escHtml(SOURCE_KO[a.source] || a.source)} · 시각 ${escHtml(koAlertTime(a.last_seen_utc || a.timestamp_utc))}</div></div><div>${snapBtn}</div></div>`;
     }).join('') : '<div style="color:var(--muted);">기록된 운전·안전 이력 없음</div>';
 
     updateLiveAlertPopup(st.alerts);

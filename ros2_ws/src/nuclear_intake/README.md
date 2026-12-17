@@ -191,9 +191,7 @@ ros2 action send_goal /intake/arm1/task nuclear_interfaces/action/IntakeArmTask 
 
 서비스는 `/intake/manager/{start,stop,estop,reset}` (`std_srvs/Trigger`, nuclear_manager 가 엶) 입니다.
 
-`intake.launch.py` 의 manager 인자: `manager` (기본 true), `manager_dashboard` (SCADA 대시보드, 기본 true),
-`manager_startup_latch` (기본 false). `nuclear_manager` 는 원래 뜰 때마다 시설 비상정지로 시작해 운전원 리셋을 기다립니다.
-반입 라인과 띄울 때는 이것을 끄고, 리셋하지 않은 정지 기록 (`logs/facility_estop_latch.json`) 이 남았을 때만 정지로 시작합니다.
+`intake.launch.py` 의 manager 인자: `manager` (기본 true), `manager_dashboard` (SCADA 대시보드, 기본 true), `manager_dashboard_host` (기본 `0.0.0.0`).
 
 ### 판단
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-CLEAN_ZONES = {"A", "B", "C"}
+CLEAN_ZONES = {"A", "B"}
 QUARANTINE_ZONES = {"Q1", "Q2"}
 
 

@@ -1,5 +1,5 @@
 std_msgs/Header header
-string[] zone_ids                # ["A", "B", "C", "Q1", "Q2"]
+string[] zone_ids                # ["A", "B", "Q1", "Q2"]
 int32[] slots_occupied           # Occupied slot count per zone
 int32[] slots_capacity           # Capacity per zone (default 4)
 float32[] zone_cumulative_msv    # Accumulated dose proxy per zone

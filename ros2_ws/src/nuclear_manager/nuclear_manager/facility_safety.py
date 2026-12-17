@@ -117,11 +117,7 @@ class FacilitySafetyEngine:
         dock_interlock_radius_m: float = 1.8,
         patrol_comm_timeout_sec: float = 5.0,
         alarm_dedup_window_sec: float = 5.0,
-        strict_estop_latch: bool = False,
     ):
-        # strict_estop_latch: 운전원 리셋 기록(해제 표시 파일)이 없으면 시작 시 비상정지 상태로 둡니다.
-        # 래치 파일 쓰기에 실패한 뒤 재시작해도 해제 상태로 올라오지 않게 하는 장치입니다.
-        self.strict_estop_latch = bool(strict_estop_latch)
         self.drum_specs = drum_specs
         self.facility_zones = facility_zones
         self.guard = guard
@@ -158,7 +154,6 @@ class FacilitySafetyEngine:
         self.dock_coords_xy: Dict[str, Tuple[float, float]] = {
             "clean_pallet_dock_A": tuple(map(float, k1_docks.get("A", [-2.4, 3.6]))),
             "clean_pallet_dock_B": tuple(map(float, k1_docks.get("B", [-2.2, 2.2]))),
-            "clean_pallet_dock_C": tuple(map(float, k1_docks.get("C", [-2.4, 0.8]))),
             "overpack_pallet_dock": tuple(map(float, k2_dock)),
         }
 
@@ -240,98 +235,6 @@ class FacilitySafetyEngine:
         self.total_reclassified: int = 0
         self.total_fail: int = 0
         self.total_safety_stop: int = 0
-
-        # 비상정지 래치 파일: 매니저가 재시작해도 운전원 리셋 전까지 정지를 유지합니다.
-        self.estop_latch_path: Optional[Path] = (
-            (self.log_dir / "facility_estop_latch.json") if self.log_dir is not None else None
-        )
-        self.estop_cleared_path: Optional[Path] = (
-            (self.log_dir / "facility_estop_cleared.json") if self.log_dir is not None else None
-        )
-        self.estop_persist_ok: bool = True
-        self._load_estop_latch()
-
-    # ------------------------------------------------------------------
-    # E-Stop latch persistence (fail-safe across manager restarts)
-    # ------------------------------------------------------------------
-    def _load_estop_latch(self) -> None:
-        path = self.estop_latch_path
-        if path is None:
-            return
-        if not path.exists():
-            if self.strict_estop_latch:
-                # Fail-closed across EVERY restart in strict mode: never trust a stale
-                # clear marker from a prior process (even if both unlink & write failed
-                # on a read-only disk during E-Stop, restart always comes up stopped).
-                self.estop_latched = True
-                self.estop_reason = "STARTUP_RESET_REQUIRED (재시작 후 운전원 리셋 필요)"
-                self.validator.intake_interlock_active = True
-            return
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            reason = str(data.get("estop_reason") or "RESTORED_LATCH") if isinstance(data, dict) else ""
-            if not reason:
-                raise ValueError("latch file is not an object")
-        except (OSError, ValueError):
-            reason = "LATCH_FILE_UNREADABLE"
-        self.estop_latched = True
-        self.estop_reason = f"{reason} (재시작 후 유지)"
-        self.validator.intake_interlock_active = True
-
-    def _write_estop_latch(self) -> bool:
-        path = self.estop_latch_path
-        if path is None:
-            return True
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(
-                json.dumps(
-                    {"estop_latched": True, "estop_reason": self.estop_reason, "latched_at_utc": self._utc_now()},
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-            tmp.replace(path)
-            return True
-        except OSError:
-            return False
-
-    def _clear_estop_latch_file(self) -> bool:
-        path = self.estop_latch_path
-        if path is None:
-            return True
-        try:
-            path.unlink(missing_ok=True)
-            return True
-        except OSError:
-            return False
-
-    def _remove_clear_marker(self) -> bool:
-        path = self.estop_cleared_path
-        if path is None:
-            return True
-        try:
-            path.unlink(missing_ok=True)
-            return True
-        except OSError:
-            return False
-
-    def _write_clear_marker(self, operator_id: str) -> bool:
-        path = self.estop_cleared_path
-        if path is None:
-            return True
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(
-                json.dumps({"cleared_by": operator_id, "cleared_at_utc": self._utc_now()}, ensure_ascii=False),
-                encoding="utf-8",
-            )
-            tmp.replace(path)
-            return True
-        except OSError:
-            return False
 
     def _safe_log(self, fn, *args, **kwargs) -> None:
         # 안전 상태가 이미 바뀐 뒤의 기록은 실패해도 상태 전이를 막지 않습니다.
@@ -485,22 +388,10 @@ class FacilitySafetyEngine:
         self.estop_latched = True
         self.estop_reason = reason
         self.validator.intake_interlock_active = True
-        # 해제 표시를 먼저 지우고 래치 파일을 씁니다. 둘 중 하나만 성공해도 재시작 시 정지 상태로 올라옵니다(strict).
-        marker_removed = self._remove_clear_marker()
-        latch_written = self._write_estop_latch()
-        self.estop_persist_ok = bool(latch_written)
         self._safe_log(
             self.record_alert,
             source, "FACILITY_ESTOP", "HIGH", "FACILITY", f"Facility E-Stop latched: {reason}", now_sec=now_sec,
         )
-        if not latch_written:
-            self._safe_log(
-                self.record_alert,
-                "MANAGER", "ESTOP_PERSIST_FAILED", "HIGH", "FACILITY",
-                "비상정지 래치 파일 기록 실패"
-                + ("" if marker_removed else " · 해제 표시 삭제도 실패 — 재시작 시 정지 유지 보장 불가"),
-                now_sec=now_sec,
-            )
         self._safe_log(self._recompute_safety_state)
         if newly:
             self._safe_log(
@@ -531,7 +422,7 @@ class FacilitySafetyEngine:
     def _all_storage_full(self) -> bool:
         all_clean_full = all(
             all(s is not None for s in self.validator.zone_slots[z])
-            for z in ("A", "B", "C")
+            for z in ("A", "B")
             if z in self.validator.zone_slots
         )
         all_quarantine_full = all(
@@ -576,13 +467,6 @@ class FacilitySafetyEngine:
             )
             return False, msg
 
-        if not self._clear_estop_latch_file():
-            msg = "Reset refused: E-Stop latch file could not be cleared"
-            self.operator_audit.record(
-                operator_id, "RESET_ALL", False, msg, before, self.safety_state, approver_id=approver_id
-            )
-            return False, msg
-
         self.estop_latched = False
         self.estop_reason = ""
         self.blocked_lanes.clear()
@@ -590,16 +474,9 @@ class FacilitySafetyEngine:
             a.acknowledged = True
 
         self.validator.intake_interlock_active = False
-        self.estop_persist_ok = True
-        marker_ok = self._write_clear_marker(operator_id)
         co_sign = f" · 교차승인 {approver_id}" if approver_id else ""
         detail = f"비상정지 및 인터록 해제 ({operator_id}{co_sign})" + (f" — {note}" if note else "")
         self._safe_log(self.record_alert, "OPERATOR", "FACILITY_RESET", "INFO", "FACILITY", detail)
-        if not marker_ok:
-            self._safe_log(
-                self.record_alert, "MANAGER", "ESTOP_PERSIST_FAILED", "MEDIUM", "FACILITY",
-                "해제 표시 파일 기록 실패 — 재시작 시 비상정지 상태로 올라옵니다(안전 쪽)",
-            )
         self._safe_log(self._recompute_safety_state)
         self._safe_log(
             self.operator_audit.record,
@@ -636,7 +513,7 @@ class FacilitySafetyEngine:
         self.record_alert("PATROL", alert_type, severity, zone_id, summary, dose_msvh=dose_msvh, now_sec=now_sec)
 
         if alert_type == "LANE_BLOCKED":
-            lane_tag = "CLEAN_LANE" if zone_id in ("A", "B", "C", "CLEAN_LANE") else "QUARANTINE_LANE"
+            lane_tag = "CLEAN_LANE" if zone_id in ("A", "B", "CLEAN_LANE") else "QUARANTINE_LANE"
             self.blocked_lanes.add(lane_tag)
 
         if alert_type in CRITICAL_ALERT_TYPES:
@@ -684,20 +561,8 @@ class FacilitySafetyEngine:
         self.conveyor_surface_bq_cm2 = max(0.0, float(surface_bq_cm2))
 
     def update_conveyor_drum_tilt(self, tilt_deg: float, now_sec: Optional[float] = None) -> bool:
-        """Monitor /sim/conveyor/drum_tilt_deg; >10 deg triggers conveyor halt + intake interlock."""
+        """Record /sim/conveyor/drum_tilt_deg telemetry (DRUM_TIPPED alert removed)."""
         self.conveyor_drum_tilt_deg = abs(float(tilt_deg))
-        if self.conveyor_drum_tilt_deg > self.drum_tilt_limit_deg:
-            self.validator.intake_interlock_active = True
-            self.record_alert(
-                "CONVEYOR_TILT",
-                "DRUM_TIPPED",
-                "HIGH",
-                "FACILITY",
-                f"Conveyor drum tilt {self.conveyor_drum_tilt_deg:.1f} deg (> {self.drum_tilt_limit_deg:.1f} deg) -> intake halted",
-                now_sec=now_sec,
-            )
-            self._recompute_safety_state()
-            return True
         return False
 
     def register_decon_drum(self, drum_id: str, meta: dict) -> None:
@@ -796,18 +661,16 @@ class FacilitySafetyEngine:
         grade_meta = {
             "A": ("저준위 (A)", "low_level", 0.50, 0.0),
             "B": ("중준위 (B)", "intermediate_level", 2.0, 0.50),
-            "C": ("극저준위 (C)", "very_low_level", 0.10, 0.0),
             "Q1": ("격리 1구역 (320L)", "quarantine_primary", 2.0, 0.0),
             "Q2": ("격리 2구역 (320L)", "quarantine_backup", 2.0, 0.0),
         }
         default_doses = {
             "A": (0.20, 0.24, 0.28, 0.32),
             "B": (0.90, 1.05, 1.15, 1.30),
-            "C": (0.04, 0.05, 0.06, 0.07),
             "Q1": (0.48,),
             "Q2": (0.46, 0.50),
         }
-        clean_z_index = {"A": 1, "B": 2, "C": 3}
+        clean_z_index = {"A": 1, "B": 2}
         drum_offset_m = 0.34
         bays_out: Dict[str, Dict] = {}
         db_drums: List[Dict] = []

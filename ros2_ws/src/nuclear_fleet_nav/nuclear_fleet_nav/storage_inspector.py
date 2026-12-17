@@ -13,13 +13,11 @@ import numpy as np
 BAND_COLOR_TO_GRADE = {
     "yellow": "A",  # low_level (LLW)
     "red": "B",     # intermediate_level (ILW)
-    "green": "C",   # very_low_level (VLLW)
 }
 
 GRADE_NAME_TO_CODE = {
     "low_level": "A",
     "intermediate_level": "B",
-    "very_low_level": "C",
 }
 
 

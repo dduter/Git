@@ -72,7 +72,7 @@ class RuleValidator:
         self.clean_batch_size: int = int(drum_specs["safety_rules"].get("clean_batch_size", 4))
 
         # Grade-dedicated 2x2 Clean pallet staging buffers (no grade mixing)
-        self.clean_pallet_buffers: Dict[str, List[str]] = {"A": [], "B": [], "C": []}
+        self.clean_pallet_buffers: Dict[str, List[str]] = {"A": [], "B": []}
 
         # Storage bay pallet slots: zone_id -> list[Optional[batch_label]]
         self.zone_slots: Dict[str, List[Optional[str]]] = {}
@@ -92,7 +92,7 @@ class RuleValidator:
             return float(rec["activity_bq_g"])
 
         defaults = self.manifest_db.get("default_activity_bq_g_by_grade", {})
-        for grade in ("A", "B", "C"):
+        for grade in ("A", "B"):
             id_range = self.grades[grade].get("apriltag_id_range")
             if id_range and int(id_range[0]) <= apriltag_id <= int(id_range[1]):
                 if grade in defaults:
@@ -100,12 +100,12 @@ class RuleValidator:
         return None
 
     def classify_activity_grade(self, activity_bq_g: float) -> str:
-        """Classify ILW(A)/LLW(B)/VLLW(C) strictly per NSSC Notice No. 2025-11 Cs-137 Bq/g."""
+        """Classify LLW(A)/ILW(B) strictly per NSSC Notice No. 2025-11 Cs-137 Bq/g."""
         if activity_bq_g < 0.0:
             return "OUT_OF_RANGE"
         if activity_bq_g < self.clearance_limit_bq_g:
             return "CLEARANCE"
-        for grade in ("A", "B", "C"):
+        for grade in ("A", "B"):
             g = self.grades[grade]
             lo = g.get("activity_bq_g_min")
             hi = g.get("activity_bq_g_max")
@@ -121,7 +121,7 @@ class RuleValidator:
 
     def classify_dose_grade(self, dose_msvh: float) -> str:
         """Fallback surface dose rate (mSv/h) grade mapping when manifest/activity is unavailable."""
-        for grade in ("A", "B", "C"):
+        for grade in ("A", "B"):
             g = self.grades[grade]
             if float(g["dose_msvh_min"]) <= dose_msvh <= float(g["dose_msvh_max"]):
                 return grade
@@ -141,7 +141,7 @@ class RuleValidator:
     def find_available_slot(self, lane: str, requested_grade: str) -> Tuple[Optional[str], int]:
         """Return (zone_id, slot_index) or (None, -1) if full."""
         if lane == "CLEAN":
-            candidates = [requested_grade] if requested_grade in ("A", "B", "C") else []
+            candidates = [requested_grade] if requested_grade in ("A", "B") else []
         elif lane == "QUARANTINE":
             candidates = ["Q1", "Q2"]
         else:
@@ -199,7 +199,7 @@ class RuleValidator:
             reasons.append(f"DEFECT:{inp.defect_class}")
         if inp.measured_weight_kg < self.weight_min_kg or inp.measured_weight_kg > self.weight_max_kg:
             reasons.append("WEIGHT_OOR")
-        if inp.label_grade not in ("A", "B", "C"):
+        if inp.label_grade not in ("A", "B"):
             reasons.append("LABEL_ERR")
         if inp.measured_dose_msvh < 0.0:
             reasons.append("DOSE_OOR")
@@ -215,7 +215,7 @@ class RuleValidator:
                 reasons.append("DOSE_OOR")
         elif (
             "DOSE_EXCEEDS_2MSVH_LIMIT" not in reasons
-            and inp.label_grade in ("A", "B", "C")
+            and inp.label_grade in ("A", "B")
             and inp.label_grade != dose_grade
         ):
             # Authoritative grade (NSSC 2025-11 Bq/g DB or fallback dose) bidirectional reclassification

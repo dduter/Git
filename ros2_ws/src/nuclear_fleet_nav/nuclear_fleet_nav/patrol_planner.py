@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Tuple
 
 @dataclass
 class PatrolWaypoint:
-    zone_id: str          # "A", "B", "C", "Q1", "Q2", "CROSS_AISLE", "YIELD_PULLOFF"
+    zone_id: str          # "A", "B", "Q1", "Q2", "CROSS_AISLE", "YIELD_PULLOFF"
     x: float
     y: float
     yaw_rad: float
@@ -161,7 +161,7 @@ class PatrolPlanner:
         include_rear_aisle: bool = False,
     ) -> List[PatrolWaypoint]:
         """Build collision-free patrol waypoint sequence with East Cross-Aisle / Patrol Airlock transitions."""
-        default_zones = [z for z in ("B", "A", "Q2", "Q1") if z in self.zone_waypoints] if self.has_patrol_airlock else ["A", "B", "C", "Q2", "Q1"]
+        default_zones = [z for z in ("B", "A", "Q2", "Q1") if z in self.zone_waypoints] if self.has_patrol_airlock else ["A", "B", "Q2", "Q1"]
         zones = list(target_zones) if target_zones else default_zones
         route: List[PatrolWaypoint] = []
         cur_lane = self.classify_lane(start_xy[0], start_xy[1])

@@ -35,11 +35,11 @@ def test_clean_2x2_batch_dispatch_on_fourth_drum(configs):
         assert r.dispatch_forklift_now is False
         assert r.target_slot_index == -1
 
-    # Mixed grade C drum (0.0~0.1 mSv/h) goes to its own separate Clean pallet C (no grade mixing)
-    rc = val.evaluate(InspectionInput("C_0", "drum_normal", "C", 130.0, 0.05))
-    assert rc.target_zone == "C"
-    assert rc.pallet_slot_index == 0
-    assert rc.dispatch_forklift_now is False
+    # Grade B drum goes to its own separate Clean pallet (no grade mixing)
+    rb = val.evaluate(InspectionInput("B_0", "drum_normal", "B", 130.0, 1.0))
+    assert rb.target_zone == "B"
+    assert rb.pallet_slot_index == 0
+    assert rb.dispatch_forklift_now is False
 
     # 4th grade-A drum completes 2x2 batch -> dispatches Forklift with all 4 drums
     r4 = val.evaluate(InspectionInput("A_3", "drum_normal", "A", 170.0, 0.30))
@@ -98,10 +98,10 @@ def test_nssc_2025_11_activity_classification_via_apriltag_manifest(configs):
     guard = SafetyGuard(drum_specs)
     val = RuleValidator(drum_specs, zones, guard)
 
-    # Exact NSSC Notice No. 2025-11 Cs-137 Bq/g boundaries: <0.1 CLEARANCE, 0.1~10 C, 10~1.11e6 A, >=1.11e6 B
+    # Exact NSSC Notice No. 2025-11 Cs-137 Bq/g boundaries: <0.1 CLEARANCE, 0.1~1.11e6 A, >=1.11e6 B
     assert val.classify_activity_grade(0.05) == "CLEARANCE"
-    assert val.classify_activity_grade(0.1) == "C"
-    assert val.classify_activity_grade(9.99) == "C"
+    assert val.classify_activity_grade(0.1) == "A"
+    assert val.classify_activity_grade(9.99) == "A"
     assert val.classify_activity_grade(10.0) == "A"
     assert val.classify_activity_grade(1_109_999.0) == "A"
     assert val.classify_activity_grade(1_110_000.0) == "B"
@@ -120,11 +120,12 @@ def test_nssc_2025_11_activity_classification_via_apriltag_manifest(configs):
     assert "LABEL_MISMATCH_RECLASSIFIED:A->B" in res_mis.fail_reasons
     assert res_mis.target_zone == "B"
 
-    # VLLW drum (AprilTag 30 -> 2.5 Bq/g, ultra-low surface dose 0.004 mSv/h) -> PASS to Bay C
-    res_vllw = val.evaluate(InspectionInput("D_VLLW", "drum_normal", "C", 120.0, 0.004, apriltag_id=30))
-    assert res_vllw.result == "PASS"
-    assert res_vllw.dose_grade == "C"
-    assert res_vllw.target_zone == "C"
+    # Very low dose without manifest stays in Bay A (저준위); there is no separate VLLW bay
+    res_low = val.evaluate(InspectionInput("D_VERY_LOW", "drum_normal", "A", 120.0, 0.004))
+    assert res_low.result == "PASS"
+    assert res_low.dose_grade == "A"
+    assert res_low.target_zone == "A"
+
 
 
 def test_overload_triggers_safety_stop(configs):
@@ -132,8 +133,8 @@ def test_overload_triggers_safety_stop(configs):
     guard = SafetyGuard(drum_specs)
     val = RuleValidator(drum_specs, zones, guard)
 
-    # >180kg exceeds KUKA KR210 net payload (210kg - ~30kg rim clamp) -> SAFETY_STOP
-    res = val.evaluate(InspectionInput("D04", "drum_normal", "B", 195.0, 0.3))
+    # >400kg exceeds conveyor overload limit -> SAFETY_STOP
+    res = val.evaluate(InspectionInput("D04", "drum_normal", "B", 410.0, 0.3))
     assert res.result == "SAFETY_STOP"
     assert "OVERLOAD" in res.fail_reasons
     assert val.intake_interlock_active is True

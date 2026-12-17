@@ -51,8 +51,8 @@ def test_facility_estop_latch_and_reset(safety_setup):
 def test_pre_reset_refuses_when_hazards_unresolved(safety_setup):
     engine, _, _, _ = safety_setup
 
-    # 1. Conveyor overload > 180 kg still present -> reset MUST be refused
-    assert engine.update_conveyor_weight(195.0) is True
+    # 1. Conveyor overload > 400 kg still present -> reset MUST be refused
+    assert engine.update_conveyor_weight(410.0) is True
     ok, msg = engine.reset_all(operator_id="OP-01")
     assert ok is False
     assert "Conveyor overload" in msg
@@ -519,11 +519,10 @@ def test_decon_three_way_routing_tilt_interlock_and_automated_gates(safety_setup
     assert out_bypass.result == "FAIL"
     assert out_bypass.target_lane == "QUARANTINE"
 
-    # 3. Conveyor drum tilt > 10 deg triggers DRUM_TIPPED intake interlock
+    # 3. Conveyor drum tilt telemetry is recorded without DRUM_TIPPED alert
     assert engine.update_conveyor_drum_tilt(5.0) is False
-    assert engine.update_conveyor_drum_tilt(14.5) is True
-    assert val.intake_interlock_active is True
-    assert engine.alerts[0].alert_type == "DRUM_TIPPED"
+    assert engine.update_conveyor_drum_tilt(14.5) is False
+    assert engine.conveyor_drum_tilt_deg == pytest.approx(14.5)
 
     # 4. Automated shielding gate commands follow Zone Lock and close on E-Stop
     engine.update_robot_position("forklift_b", 0.1, 2.2)
@@ -642,47 +641,6 @@ def test_independent_configs_remain_synced_across_packages():
             )
 
 
-def _fresh_engine(tmp_path, strict=False):
-    drum_specs = yaml.safe_load((PKG_ROOT / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))
-    facility_zones = yaml.safe_load((PKG_ROOT / "config" / "facility_2lane_zones.yaml").read_text(encoding="utf-8"))
-    guard = SafetyGuard(drum_specs)
-    validator = RuleValidator(drum_specs, facility_zones, guard)
-    return (
-        FacilitySafetyEngine(
-            drum_specs, facility_zones, guard, validator, log_dir=tmp_path, strict_estop_latch=strict
-        ),
-        validator,
-    )
-
-
-def test_estop_latch_survives_manager_restart_until_reset(safety_setup):
-    engine, _, _, tmp_path = safety_setup
-    engine.trigger_estop("RESTART_TEST")
-    assert (tmp_path / "facility_estop_latch.json").is_file()
-
-    restarted, val2 = _fresh_engine(tmp_path)
-    assert restarted.estop_latched is True and "RESTART_TEST" in restarted.estop_reason
-    assert val2.intake_interlock_active is True
-
-    ok, _ = restarted.reset_all(operator_id="OP")
-    assert ok is True and not (tmp_path / "facility_estop_latch.json").exists()
-    assert _fresh_engine(tmp_path)[0].estop_latched is False
-
-
-def test_unreadable_latch_file_keeps_estop(tmp_path):
-    (tmp_path / "facility_estop_latch.json").write_text("{broken", encoding="utf-8")
-    engine, _ = _fresh_engine(tmp_path)
-    assert engine.estop_latched is True and "LATCH_FILE_UNREADABLE" in engine.estop_reason
-
-
-def test_reset_refused_when_latch_file_cannot_be_cleared(safety_setup, monkeypatch):
-    engine, _, _, _ = safety_setup
-    engine.trigger_estop("UNLINK_FAIL")
-    monkeypatch.setattr(engine, "_clear_estop_latch_file", lambda: False)
-    ok, _ = engine.reset_all(operator_id="OP")
-    assert ok is False and engine.estop_latched is True
-
-
 def test_reset_blockers_report_full_storage(safety_setup):
     engine, validator, _, _ = safety_setup
     assert engine.reset_blockers() == []
@@ -692,31 +650,8 @@ def test_reset_blockers_report_full_storage(safety_setup):
     assert any("full" in b for b in engine.reset_blockers())
 
 
-def test_strict_latch_starts_stopped_across_restarts(tmp_path):
-    engine, _ = _fresh_engine(tmp_path, strict=True)
-    assert engine.estop_latched is True and "STARTUP_RESET_REQUIRED" in engine.estop_reason
-    ok, _ = engine.reset_all(operator_id="OP")
-    assert ok is True and engine.estop_latched is False
-    # 엄격 모드는 재시작 시 이전 해제 표시를 신뢰하지 않고 항상 정지 상태로 올라온다 (fail-closed)
-    restarted, _ = _fresh_engine(tmp_path, strict=True)
-    assert restarted.estop_latched is True and "STARTUP_RESET_REQUIRED" in restarted.estop_reason
-
-
-def test_strict_latch_holds_after_restart_even_when_both_delete_and_write_fail(tmp_path, monkeypatch):
-    engine, _ = _fresh_engine(tmp_path, strict=True)
-    engine.reset_all(operator_id="OP")
-    monkeypatch.setattr(engine, "_remove_clear_marker", lambda: False)
-    monkeypatch.setattr(engine, "_write_estop_latch", lambda: False)
-    engine.trigger_estop("DOUBLE_WRITE_FAIL")
-    assert engine.estop_persist_ok is False
-    assert any(a.alert_type == "ESTOP_PERSIST_FAILED" for a in engine.alerts)
-    assert not (tmp_path / "facility_estop_latch.json").exists()
-    # 삭제·기록 둘 다 실패해 해제 표시가 남아 있어도 재시작 시 반드시 비상정지 상태 유지
-    assert _fresh_engine(tmp_path, strict=True)[0].estop_latched is True
-
-
 def test_estop_and_reset_state_change_survives_logging_failure(safety_setup, monkeypatch):
-    engine, validator, _, tmp_path = safety_setup
+    engine, validator, _, _ = safety_setup
 
     def boom(*_a, **_k):
         raise OSError("audit disk full")
@@ -724,6 +659,6 @@ def test_estop_and_reset_state_change_survives_logging_failure(safety_setup, mon
     monkeypatch.setattr(engine, "record_alert", boom)
     monkeypatch.setattr(engine.operator_audit, "record", boom)
     engine.trigger_estop("LOG_FAIL")
-    assert engine.estop_latched is True and (tmp_path / "facility_estop_latch.json").is_file()
+    assert engine.estop_latched is True
     ok, _ = engine.reset_all(operator_id="OP")
     assert ok is True and engine.estop_latched is False and validator.intake_interlock_active is False

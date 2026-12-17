@@ -64,7 +64,7 @@ topics:
     publisher: "팀원 1 (nuclear_sim_bridge)"
     subscribers: ["팀원 5 (nuclear_manager)"]
   - name: "/sim/patrol/dose_msvh"
-    type: "nuclear_interfaces/msg/DoseReading" # Set target_id to zone ("A","B","C","Q1","Q2") for per-zone cumulative mSv
+    type: "nuclear_interfaces/msg/DoseReading" # Set target_id to zone ("A","B","Q1","Q2") for per-zone cumulative mSv
     publisher: "팀원 1 (nuclear_sim_bridge)"
     subscribers: ["팀원 2 (nuclear_fleet_nav)", "팀원 5 (nuclear_manager)"]
   - name: "/sim/radiation_field_grid"
