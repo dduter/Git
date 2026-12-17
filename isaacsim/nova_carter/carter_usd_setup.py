@@ -30,7 +30,8 @@ MAST_LOWER_PROBE_Z_M = 0.41           # Local Z -> ~0.55 m world Z (matches STOR
 MAST_UPPER_PROBE_Z_M = 1.44           # Local Z -> ~1.58 m world Z (matches STORAGE_UPPER_SENSOR_Z_M)
 MAST_TIER1_PITCH_DEG = -35.0          # Downward tilt for 1st-tier drum labels (z=0.60 m)
 MAST_TIER2_PITCH_DEG = 35.0           # Upward tilt for 2nd-tier pallet-stacked drum labels (z=1.634 m)
-MAST_D455_FOCAL_MM = 1.93
+# 1280x800 공유 렌더 해상도를 유지하면서 1·2단 드럼 라벨 폭(140~175 px)을 확보하기 위한 초점거리 (기존 1.93 mm, ~90.5° -> 2.70 mm, ~71.6°)
+MAST_D455_FOCAL_MM = 2.70
 MAST_D455_H_APERTURE_MM = 3.896
 MAST_D455_V_APERTURE_MM = 2.453
 

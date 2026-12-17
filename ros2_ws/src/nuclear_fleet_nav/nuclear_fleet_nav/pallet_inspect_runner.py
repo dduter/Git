@@ -323,8 +323,14 @@ class PalletInspectRunner:
         x, y = view.stand_xy
         self._target = PatrolWaypoint(view.zone, x, y, 0.0, self.node.planner.classify_lane(x, y))
         if self._uses_pan_tilt(view):
-            if abs(offset) > 1e-3:
-                target_x = view.stand_xy[0] + float(offset)
+            target_x = view.stand_xy[0] + float(offset)
+            dx0 = target_x - pose[0]
+            # Nav2 도착 허용오차로 팔레트 정면에서 좌우로 치우쳐 멈춘 경우(offset=0.0 포함)
+            # 통로 방향(|cos(yaw)|>=0.8)으로 직선 미세이동해 정중앙(±5 cm)에 맞춘 뒤 촬영합니다.
+            need_align = abs(offset) > 1e-3 or (
+                abs(math.cos(pose[2])) >= 0.8 and 0.12 < abs(dx0) <= 0.80
+            )
+            if need_align:
                 deadline = time.monotonic() + 6.0
                 try:
                     while time.monotonic() < deadline and self._allowed(goal_handle):
@@ -334,7 +340,11 @@ class PalletInspectRunner:
                         dx = target_x - cur[0]
                         if abs(dx) <= 0.05:
                             break
+                        if abs(math.cos(cur[2])) < 0.7:
+                            break
                         fwd_sign = 1.0 if (dx * math.cos(cur[2])) >= 0.0 else -1.0
+                        if getattr(self, "_scan", None) is not None and self._obstacle(fwd_sign):
+                            break
                         self._cmd(0.25 * fwd_sign, 0.0)
                         time.sleep(0.05)
                 finally:

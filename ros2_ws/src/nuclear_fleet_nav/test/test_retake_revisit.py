@@ -223,3 +223,33 @@ def test_hybrid_manifest_empty_markers_and_lidar_unregistered_detection():
     assert any(z == target_zone and xy == target_xy and cnt == 12 for z, xy, cnt in hits)
     assert not is_slot_empty_in_scan(pts, pose, target_xy)
     assert is_slot_empty_in_scan([(4.0, 0.0)], pose, target_xy)
+
+
+def test_dock_to_centers_x_on_initial_pan_tilt_arrival():
+    import threading
+
+    view = _front_a()[0]  # A1_FRONT
+    state = {"pose": [view.stand_xy[0] + 0.45, view.stand_xy[1], math.pi]}
+    cmds = []
+    stopped = []
+
+    r = runner_mod.PalletInspectRunner.__new__(runner_mod.PalletInspectRunner)
+    r.node = SimpleNamespace(planner=SimpleNamespace(classify_lane=lambda x, y: "CLEAN"))
+    r._lock = threading.Lock()
+    r._scan = None
+    r._allowed = lambda gh: True
+    r.map_pose = lambda: tuple(state["pose"])
+    r._stop = lambda: stopped.append(True)
+
+    def fake_cmd(vx, wz):
+        cmds.append((vx, wz))
+        state["pose"][0] += vx * math.cos(state["pose"][2]) * 0.4
+
+    r._cmd = fake_cmd
+
+    res = r.dock_to(view, None, offset=0.0)
+    assert res["ok"] is True
+    assert res["pan_tilt"] is True
+    assert cmds and all(vx > 0.0 and wz == 0.0 for vx, wz in cmds)
+    assert stopped
+    assert abs(state["pose"][0] - view.stand_xy[0]) <= 0.06
