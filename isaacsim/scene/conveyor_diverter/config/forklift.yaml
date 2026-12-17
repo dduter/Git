@@ -39,7 +39,7 @@ forklift:
   pallet_top_tcp_m: 0.189
   refill_transfer_s: 10.0            # 선회 이송 시간 (15 -> 10 s: 빈 팔레트 55 kg, 드럼 이송 4 s 보다는 길게)
   refill_line_speed_scale: 1.6       # 상하 직선 이동 속도 배율 (0.14~0.18 -> 0.22~0.29 m/s). 접촉 직전 0.05 m/s 구간 · 시험 들기는 그대로
-  refill_clear_s: 0.5               # 커튼 두 개가 모두 빈 뒤 이만큼 지나야 보충 시작 (1.0 -> 0.5 s, 2026-12-18)
+  refill_clear_s: 0.5               # 커튼 두 개가 모두 빈 뒤 이만큼 지나야 보충 시작 (1.0 -> 0.5 s, 2026-12-17)
   # 새 팔레트는 팔레트 공급 컨베이어에서 한 장씩 전진합니다. 먼 보충 스택은 사용하지 않습니다.
   restock: false
   restock_count: 5
@@ -60,6 +60,7 @@ forklift:
     speed:                          # 일반 주행 상한: 빈 차는 기존의 3배 (0.8 / 0.3 m/s)
       forward_max_mps: 2.4
       reverse_max_mps: 0.9
+      accel_mps2: 0.5                # 경로 계획 가속 0.30 -> 0.5 (2026-12-17). 실제 주행은 최고 속도에 닿지 않아 가속이 시간을 정함. 감속 0.40 은 그대로
     loaded_speed:                   # 적재 주행 상한: 기존의 2.5배. 문·도킹 진입과 포크 조작 저속은 유지
       forward_max_mps: 2.0
       reverse_max_mps: 0.75

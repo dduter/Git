@@ -205,7 +205,7 @@ controllers:                                         # 조향 제어기 (forklif
     use_disturbance: 1.0
 
 speed_pid:                                           # 기준점 P 속도 명령 = v_ref + PID (바퀴마다 나누는 것은 forklift_c_model.wheel_rates)
-  kp: 0.6
+  kp: 1.0                                            # 0.6 -> 1.0 (2026-12-17): 가속 0.5 의 속도 곡선을 더 잘 따라감, CPU 교체 시간 최단
   ki: 0.4
   kd: 0.02
   i_limit: 0.3

@@ -103,7 +103,7 @@ GRIPPER_VERSION=v2 G11_PHYSICS_HZ=60 G11_SPIN_DEG=180 G11_SPIN_PEAK=25 ~/isaacsi
 
 든 채 회전은 이송 높이에서 멈춘 채 J6 만 돌린 값입니다 (시설은 상하 이동과 겹쳐 돌림).
 
-**G13 선회 중 보호정지** (v2, 360 kg, 60 Hz, 선회 한가운데에서 정지, 4 s 멈춘 뒤 같은 시간으로 재가속, 2026-12-18). `G11_STOP_AT` · `G11_STOP_RAMP` · `G11_STOP_HOLD`.
+**G13 선회 중 보호정지** (v2, 360 kg, 60 Hz, 선회 한가운데에서 정지, 4 s 멈춘 뒤 같은 시간으로 재가속, 2026-12-17). `G11_STOP_AT` · `G11_STOP_RAMP` · `G11_STOP_HOLD`.
 정지 시간 0.16 s 는 ISO 13855 안전 거리 (커튼 선 ~ ARM #1 작업 반경 끝 0.48 m) 에서 정함 (`facility_arm_controller.PROTECTIVE_STOP_RAMP_SEC`).
 
 | J1 최고 | 정지 | 더 돈 J1 | 남은 걸림 (≥ 6) | 축 들림 (≤ 2) | 손목 J4 (700E 대비) | 갈고리 (± 1 mm) | 판정 |

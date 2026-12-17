@@ -114,7 +114,7 @@ python3 -m pytest -q isaacsim/scene/conveyor_diverter/tests isaacsim/fanuc_m900i
 - 계획기 (Isaac 없이): 덮개 놓기 회전 0 · 90 · 180 도 = 41.0 · 44.1 · 51.8 s → 39.1 · 41.3 · 43.9 s. 오버팩 넣기는 J1 상한이 정해 35.4 s 그대로.
 - 테스트 `test_arm2_uses_arm1_swing_settings`. **Isaac 미확인** (덮개를 돌리며 올라가기 · 내려가기, 오버팩 넣기 축 어긋남 ≤ 5 mm).
 
-## 7-3. 보호정지 · 출입 연동과 J1 30 도/s (2026-12-18)
+## 7-3. 보호정지 · 출입 연동과 J1 30 도/s (2026-12-17)
 
 - 라이트 커튼 정지를 제어 정지 (Stop Category 2) 로: 0.16 s 감속 (ISO 13855: 커튼 선 ~ 작업 반경 끝 0.48 m, 커튼 해상도 30 mm 가정 -> T <= 0.176 s).
 - G11 선회 중 정지 (360 kg): 45 도/s 는 손목 J4 110 % · 갈고리 1.54 mm 로 FAIL -> **J1_LOADED_PEAK_DEG_S 45 -> 30 도/s** 에서 J4 76 %, 갈고리 0.96 mm, 걸림 7.4 mm 로 PASS (README G13 「선회 중 보호정지」).
