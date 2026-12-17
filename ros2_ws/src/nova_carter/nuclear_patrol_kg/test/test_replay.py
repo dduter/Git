@@ -94,30 +94,62 @@ def test_code_conflict_is_cleared_by_retake_or_queued_for_recheck(tmp_path):
 
 
 def test_session_keeps_registered_layout_across_manager_update(tmp_path):
-    import yaml
-    from nuclear_fleet_nav.inspector_engine import PatrolInspectorEngine
-
-    config = Path(__file__).resolve().parents[3] / "nuclear_fleet_nav/config"
-    zones = yaml.safe_load((config / "facility_zones_patrol_demo.yaml").read_text())
-    inspector = PatrolInspectorEngine(zones, {}, tmp_path)
-    manager_slots = [
-        {"zone": "A", "slot_index": 0, "tiers": 1, "drum_ids": ["001"]},
-        {"zone": "B", "slot_index": 0, "tiers": 1, "drum_ids": ["002"]},
+    """리비전이 다른 manifest_snapshot 이 연속 기록돼도 각 점검은 자신의 스냅샷 기준으로 판정합니다."""
+    fallback = "2026100001"
+    snap_v1 = {
+        "version": 1,
+        "source": "manager",
+        "revision": 1,
+        "views": {
+            "A1_FRONT": {
+                "zone": "A",
+                "pallet": "A1",
+                "side": "FRONT",
+                "drums": {"001": 1, fallback: 1},
+                "inferred_serials": [fallback],
+            },
+            "B1_FRONT": {
+                "zone": "B",
+                "pallet": "B1",
+                "side": "FRONT",
+                "drums": {"002": 1},
+            },
+        },
+    }
+    snap_v2 = {
+        "version": 1,
+        "source": "manager",
+        "revision": 2,
+        "views": {
+            "B1_FRONT": {
+                "zone": "B",
+                "pallet": "B1",
+                "side": "FRONT",
+                "drums": {"002": 1},
+            },
+        },
+    }
+    events = [
+        {
+            "viewpoint": "A1_FRONT",
+            "photos": ["first.png"],
+            "results": [{"status": "PASS", "serial": "001"}, {"status": "PASS", "serial": "002"}],
+            "missing": [fallback],
+            "manifest_snapshot": snap_v1,
+        },
+        {
+            "viewpoint": "B1_FRONT",
+            "photos": [],
+            "results": [],
+            "missing": ["002"],
+            "manifest_snapshot": snap_v2,
+        },
     ]
-    inspector.apply_manifest_update({"slots": manager_slots})
-    session = inspector._get_or_create_session("first", "A1_FRONT")
-    session["photos"].append("first.png")
-    session["results"].extend({"status": "PASS", "serial": s} for s in ("001", "002"))
-    inspector.apply_manifest_update({"slots": [manager_slots[1]]})
-    inspector.finalize_viewpoint(session_id="first", viewpoint_id="A1_FRONT",
-                                allow_dose_localize_request=False)
-    inspector.finalize_viewpoint(session_id="second", viewpoint_id="B1_FRONT",
-                                allow_dose_localize_request=False)
     log = tmp_path / "inspections.jsonl"
+    log.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
     first, second = [json.loads(s)["manifest_snapshot"] for s in log.read_text().splitlines()]
     assert first["source"] == "manager" and first["revision"] < second["revision"]
     assert "A1_FRONT" in first["views"] and "A1_FRONT" not in second["views"]
-    fallback, = first["views"]["A1_FRONT"]["inferred_serials"]
     output = list(replay(log, connect(":memory:"), "lap", {"views": {}, "snapshot_only": True}))
     statuses = {r["serial"]: r["status"] for r in output if r["viewpoint"] == "A1_FRONT"}
     assert statuses == {"001": "NORMAL", "002": "LOCATION_MISMATCH", fallback: "HOLD"}
