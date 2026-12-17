@@ -32,7 +32,10 @@ rokey_b1/
         │   └── nuclear_bolt_fastening/   ARM #3 오버팩 볼트 체결 노드 (반입 라인)
         ├── forklift_c/
         │   └── nuclear_forklift_goal_nav/   Forklift C 목적지 주행 액션 노드
+        ├── nova_carter/
+        │   └── nuclear_patrol_kg/   순찰 지식그래프 (점검 기록 재생 · 위치 판정 근거 · 이력 비교 · 관제 Q&A)
         ├── drum_vision/          Isaac Sim 쪽과 ROS 2 노드가 함께 쓰는 검출 라이브러리 (순수 파이썬)
+        ├── nuclear_dashboard/    드럼 DB (SQLite drums.db) 노드 + 웹 대시보드 (:5000), 순찰 지식그래프 조회
         ├── nuclear_interfaces/   공용 msg · srv · action
         ├── nuclear_fleet_nav/    Nova Carter Nav2 순찰 및 MCR 비상 원격제어, Nav2 지도 (maps/facility.pgm)
         ├── nuclear_intake/       반입 라인 ROS 2 제어 (manager → conveyor → 카메라 · ARM, Isaac Sim 반입 라인과 연결)
@@ -62,6 +65,8 @@ rokey_b1/
 | `ros2_ws/src/drum_vision` | 반입 드럼 검출 라이브러리 (외형 이상 탐지 AnomalyDINO · SubspaceAD · CFM, OpenCV 라벨 판독, 상단 카메라 깊이 추정, Cam2 윗면 원 맞춤). Isaac Sim 쪽과 ROS 2 노드가 함께 import 하는 순수 파이썬 (`ament_python`, `pip install -e` 도 됨). 검사 서버 · ROS 2 카메라 노드가 같은 판정기 (`inspector.py`) 를 씀 | [README](ros2_ws/src/drum_vision/README.md) |
 | `ros2_ws/src/doosan_p3020/nuclear_bolt_fastening` | ARM #3 (Doosan P3020 + 볼트 러너) 볼트 체결 노드 `arm3`: 반입 라인 (`intake_line.sh --control ros`)의 체결 정지 지점에 선 오버팩에 볼트 8 개를 대각 순서로 조이도록 작업 명령을 보내고, 다시 조이기 · 그만두기 · 체결 판정을 함 (`IntakeArmTask` 액션, task `fasten`). conveyor 노드 아래 (`ament_python`) | [README](ros2_ws/src/doosan_p3020/nuclear_bolt_fastening/README.md) |
 | `ros2_ws/src/forklift_c/nuclear_forklift_goal_nav` | Forklift C 목적지 주행 액션 노드 `goal_nav`: `/forklift_c/navigate` (`ForkliftNavigate`, 목적지 이름 또는 자세 · 줄 세우기 · 취소) 를 받아 Isaac Sim (`isaacsim/forklift_c/goal_nav/goal_nav.sh --ros`) 에 `/forklift_c/sim/*` JSON 토픽으로 명령을 보내고, 진행 상황을 피드백 · 결과로 돌려줌. 지금 자세 · 계획 경로를 `PoseStamped` · `Path` 로 냄. `send_goal` CLI, 한 번에 띄우는 `goal_nav_all.launch.py` (`ament_python`) | [README](ros2_ws/src/forklift_c/nuclear_forklift_goal_nav/README.md) |
+| `ros2_ws/src/nuclear_dashboard` | 드럼 DB: `db_node` 가 반입 라인 토픽(`/intake/cam1/verdict`, `/intake/conveyor/drum_status`)을 SQLite `drums.db` 에 기록 (검사 기록 · 오버팩 · 준위별 팔레트). 뜨면 씬에 미리 놓인 보관소 적재분 (팔레트 드럼 20 개, Q2 오버팩 2 개) 을 채움. 웹 대시보드 `web_server` (Flask, :5000) 는 보관소 배치 · 검사 기록 · 순찰 지식그래프 경보 · 드럼별 근거를 보여 줌. `intake.launch.py` 가 함께 띄움 (`drum_db:=false` 로 끔). yongsoo `f8daafc` 정리본 + namhj `6fd2022` 원본 스키마 (`ament_python`) | [README](ros2_ws/src/nuclear_dashboard/README.md) |
+| `ros2_ws/src/nova_carter/nuclear_patrol_kg` | 순찰 지식그래프: 팔레트 점검 JSONL 재생 → SQLite (드럼별 위치 판정 · 근거 · 재확인 큐 · 이력 비교 · 온톨로지 그래프), 로컬 Ollama 관제 Q&A. `nuclear_dashboard` 가 씀. yongsoo `f8daafc` (`ament_python`) | [README](ros2_ws/src/nova_carter/nuclear_patrol_kg/README.md) |
 | `ros2_ws/src/nuclear_manager` | 중앙 관리 노드: NSSC/KORAD 규정 검증기, 지게차·순찰 오케스트레이터, 실시간 관제 대시보드. 반입 라인 (`intake_line.sh --control ros`) 에 물린 넷을 관리 (`intake_link.py`): 컨베이어 (`/intake/manager/*`), 웹 브리지 (`/manager/monitor/*` 로 넘김), AMR (`/patrol/manager/*`), Forklift C 임무 (요청 → 저장 칸을 골라 임무). 시설 비상정지가 넷 모두에 걸림. 전부 한 번에 띄우기: `ros2 launch nuclear_manager bringup.launch.py` (`ament_python`) | [README](ros2_ws/src/nuclear_manager/README.md) |
 
 | `docker` | 도커 이미지. `Dockerfile` · `build.sh` · `run.sh`: 게이트 검사 카메라 노드 (ROS 2 jazzy + AnomalyDINO 등 + 라벨 판독, GPU) 를 다른 PC 에서 빌드 · 실행 (`--control ros`). `inspection_server/`: `--control local` 에서 쓰는 검사 서버 이미지 | [README](docker/README.md) |

@@ -93,6 +93,7 @@ python3 -m pytest -q isaacsim/doosan_p3020/bolt_runner/tests isaacsim/scene/flan
 python3 -m pytest -q isaacsim/scene/intake_inspection/tests isaacsim/scene/conveyor_diverter/tests isaacsim/scene/monitoring/tests
 python3 -m pytest -q ros2_ws/src/nuclear_intake/test ros2_ws/src/doosan_p3020/nuclear_bolt_fastening/test ros2_ws/src/nuclear_intake_monitor_bridge/test
 python3 -m pytest -q ros2_ws/src/drum_vision/test
+PYTHONPATH=ros2_ws/src/nuclear_dashboard:ros2_ws/src/nuclear_dashboard/test:ros2_ws/src/nova_carter/nuclear_patrol_kg:ros2_ws/src/nuclear_fleet_nav python3 -m pytest -q ros2_ws/src/nuclear_dashboard/test ros2_ws/src/nova_carter/nuclear_patrol_kg/test
 python3 -m pytest -q isaacsim/scene/facility/tests/test_intake_line_bridge.py isaacsim/scene/facility/tests/test_workcell_vision.py
 python3 -m pytest -q isaacsim/nova_carter/tests isaacsim/forklift_b/test_forklift_b.py isaacsim/forklift_b/lift_collision isaacsim/vision/test_conveyor_vision.py
 python3 -m pytest -q isaacsim/forklift_b/path_tracking isaacsim/scene/forklift_nav isaacsim/forklift_c

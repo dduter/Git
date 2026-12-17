@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>드럼 반입 · 순찰 관제 현황</title>
+<style>
+  /* ---------- 색과 글꼴 (namhj dashboard.html 디자인 유지) ---------- */
+  :root {
+    --bg: #E4E8EA;          /* 콘크리트 바닥 */
+    --panel: #F6F7F7;       /* 패널 */
+    --ink: #1E2A32;         /* 글자 */
+    --muted: #5C6A72;       /* 보조 글자 */
+    --line: #C7CED2;        /* 선 */
+    --floor: #CFD6DA;       /* 보관소 바닥 */
+    --tape: #E2B925;        /* 바닥 안전선 (노란 테이프) */
+    --mid: #D1AE43;         /* 중준위 드럼 (에셋과 같은 노랑) */
+    --low: #7E97A8;         /* 저준위 드럼 */
+    --overpack: #A9AFB8;    /* 320L 오버팩 (은색) */
+    --ok: #2E7D4F;
+    --warn: #B7791F;
+    --alarm: #B3261E;
+    --font: "Noto Sans KR", "Noto Sans CJK KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--font); font-size: 15px; line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+  }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 20px 24px 48px; }
+
+  /* ---------- 머리 ---------- */
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 26px; font-weight: 800; margin: 0; letter-spacing: -0.01em; }
+  .live { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+  .dot.off { background: var(--alarm); }
+  .banner {
+    display: none; margin-top: 12px; padding: 10px 14px; border-left: 4px solid var(--alarm);
+    background: #F6E3E1; color: #6E1712; font-size: 14px;
+  }
+  .banner.warn { border-left-color: var(--warn); background: #FBF1DF; color: #6E4A10; }
+  .banner.show { display: block; }
+
+  /* ---------- 숫자 요약 (한 줄 띠) ---------- */
+  .stats {
+    display: grid; grid-template-columns: repeat(6, 1fr); margin: 18px 0;
+    border-top: 2px solid var(--ink); border-bottom: 1px solid var(--line);
+  }
+  .stat { padding: 10px 14px 12px; border-right: 1px solid var(--line); }
+  .stat:last-child { border-right: none; }
+  .stat .num { font-size: 28px; font-weight: 800; line-height: 1.2; }
+  .stat .lbl { font-size: 13px; color: var(--muted); }
+  .stat.alarm .num { color: var(--alarm); }
+
+  /* ---------- 큰 배치 ---------- */
+  .grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; align-items: start; }
+  .kg-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; align-items: start; }
+  section h2 { font-size: 17px; font-weight: 700; margin: 0 0 10px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); }
+  .panel-pad { padding: 14px; }
+
+  /* ---------- 보관소 지도 ---------- */
+  .floor {
+    background: var(--floor); padding: 18px; border: 1px solid var(--line);
+    display: grid; grid-template-columns: 1fr 1fr; gap: 18px;
+  }
+  .zone {
+    position: relative; padding: 30px 12px 12px;
+    border: 4px solid transparent;
+    border-image: repeating-linear-gradient(45deg, var(--tape) 0 10px, var(--ink) 10px 20px) 4;
+  }
+  .zone.q { border-image: repeating-linear-gradient(45deg, #C44 0 10px, #F1F1F1 10px 20px) 4; }
+  .zone-name {
+    position: absolute; top: 6px; left: 12px; font-weight: 800; font-size: 15px;
+  }
+  .zone-name small { font-weight: 500; color: var(--muted); margin-left: 6px; font-size: 12px; }
+  .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .slot {
+    background: #E9EDEF; border: 1px dashed #9AA6AD; min-height: 112px; padding: 8px;
+    display: flex; flex-direction: column; gap: 6px; cursor: pointer; text-align: left;
+    font: inherit; color: inherit;
+  }
+  .slot.filled { border-style: solid; border-color: #7F8C93; background: #F2F4F5; }
+  .slot:hover { border-color: var(--ink); }
+  .slot.picked { outline: 3px solid var(--ink); outline-offset: 1px; }
+  .slot:focus-visible { outline: 3px solid #1A5FB4; outline-offset: 2px; }
+  .slot-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .slot-head b { color: var(--ink); }
+  .pallet { display: grid; grid-template-columns: repeat(2, 22px); gap: 4px; }
+  .tiers { display: flex; gap: 10px; align-items: flex-end; }
+  .tier-label { font-size: 11px; color: var(--muted); text-align: center; }
+  .drum {
+    width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(0,0,0,.35);
+    background: var(--mid); display: inline-block;
+  }
+  .drum.low { background: var(--low); }
+  .drum.hot { box-shadow: 0 0 0 3px var(--alarm); }
+  .drum.empty { background: transparent; border: 2px dashed #A5B0B6; }
+  .overpack {
+    width: 50px; height: 50px; border-radius: 50%; background: var(--overpack);
+    border: 3px solid #6E7680; display: grid; place-items: center;
+  }
+  .overpack.mini { width: 22px; height: 22px; border-width: 2px; }
+  .overpack.mini .drum { width: 10px; height: 10px; border-width: 1px; }
+  .empty-text { font-size: 12px; color: var(--muted); margin: auto 0; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center;
+    margin-top: 10px; font-size: 13px; color: var(--muted);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .drum { width: 14px; height: 14px; }
+  .waiting { margin-top: 8px; font-size: 13px; color: var(--muted); }
+
+  /* ---------- 도구 막대와 표 ---------- */
+  .tools { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
+  .tools input, .tools select, .tools button {
+    font: inherit; font-size: 14px; padding: 6px 10px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink);
+  }
+  .tools button { cursor: pointer; }
+  .tools button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .tools input:focus-visible, .tools select:focus-visible, .tools button:focus-visible { outline: 3px solid #1A5FB4; outline-offset: 1px; }
+  .scroll { max-height: 420px; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th {
+    position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: 700; font-size: 13px;
+    color: var(--muted); padding: 8px 10px; border-bottom: 2px solid var(--ink);
+  }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  tr.fresh td { animation: fresh 2.5s ease-out; }
+  @keyframes fresh { from { background: #FFF3C4; } to { background: transparent; } }
+  .num-cell { text-align: right; }
+  .hot-text { color: var(--alarm); font-weight: 700; }
+  .tag { display: inline-block; padding: 1px 8px; font-size: 12px; font-weight: 700; border: 1px solid; }
+  .tag.ok { color: var(--ok); border-color: var(--ok); }
+  .tag.bad { color: #fff; background: var(--alarm); border-color: var(--alarm); }
+  .tag.retake { color: var(--warn); border-color: var(--warn); }
+  .tag.muted { color: var(--muted); border-color: var(--line); }
+  .lvl { display: inline-flex; align-items: center; gap: 6px; }
+  .lvl i { width: 10px; height: 10px; border-radius: 50%; background: var(--mid); display: inline-block; }
+  .lvl.low i { background: var(--low); }
+  .empty-row td { color: var(--muted); text-align: center; padding: 22px; }
+  .below { margin-top: 22px; }
+
+  .link-btn {
+    border: none; background: transparent; padding: 0; font: inherit;
+    color: #164C8C; font-weight: 700; cursor: pointer; text-decoration: underline;
+  }
+  .link-btn:hover { color: var(--ink); }
+
+  /* ---------- 순찰 KG 패널 ---------- */
+  .subhead { font-size: 14px; font-weight: 700; margin: 12px 0 6px; color: var(--ink); }
+  .subhead:first-child { margin-top: 0; }
+  .card {
+    border: 1px solid var(--line); background: #fff; padding: 10px 12px; margin-bottom: 10px;
+  }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .meta { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .thumb {
+    display: inline-flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted);
+    text-decoration: none;
+  }
+  .thumb img {
+    width: 140px; height: 84px; object-fit: cover; border: 1px solid var(--line); background: #111;
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    border: 1px solid var(--line); background: #fff; padding: 4px 9px; font: inherit; font-size: 13px;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .chip:hover { border-color: var(--ink); }
+  .chip .dot-s { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .chip.CONFIRMED .dot-s { background: var(--ok); }
+  .chip.ALERT .dot-s { background: var(--alarm); }
+  .chip.UNVERIFIED .dot-s { background: var(--warn); }
+  .qa-out {
+    margin-top: 10px; padding: 10px 12px; background: #fff; border: 1px solid var(--line);
+    font-size: 14px; white-space: pre-wrap;
+  }
+  .list-plain { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+  .list-plain li { margin-bottom: 4px; }
+
+  /* ---------- 드럼 판정 근거 모달 ---------- */
+  .modal-bg {
+    display: none; position: fixed; inset: 0; background: rgba(15, 22, 28, 0.55);
+    z-index: 50; padding: 24px; overflow: auto;
+  }
+  .modal-bg.open { display: block; }
+  .modal {
+    max-width: 860px; margin: 20px auto; background: var(--panel); border: 2px solid var(--ink);
+    padding: 18px 20px;
+  }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .modal-head h3 { margin: 0; font-size: 19px; }
+  .ev-item { border-left: 3px solid var(--line); padding-left: 10px; margin: 8px 0; font-size: 13px; }
+  .ev-item.bad { border-left-color: var(--alarm); }
+  .ev-item.ok { border-left-color: var(--ok); }
+
+  @media (max-width: 980px) {
+    .grid, .kg-grid { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(3, 1fr); }
+    .stat:nth-child(3) { border-right: none; }
+  }
+  @media (max-width: 560px) {
+    .floor { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) { tr.fresh td { animation: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>드럼 반입 · 순찰 관제 현황</h1>
+    <div class="live"><span class="dot" id="dot"></span><span id="updated">불러오는 중</span></div>
+  </header>
+  <div class="banner" id="banner">웹 서버에 연결할 수 없어요. web_server가 켜져 있는지 확인하세요. 켜지면 자동으로 다시 불러와요.</div>
+  <div class="banner warn" id="db-banner">drums.db가 아직 초기화되지 않았습니다(팀원 원본 schema.sql 적용 대기). 아래 순찰 지식그래프(KG) 패널은 독립적으로 조회할 수 있습니다.</div>
+
+  <!-- 숫자 요약 -->
+  <div class="stats">
+    <div class="stat"><div class="num" id="s-stored">-</div><div class="lbl">보관 중 드럼</div></div>
+    <div class="stat"><div class="num" id="s-overpack">-</div><div class="lbl">오버팩 보관</div></div>
+    <div class="stat"><div class="num" id="s-waiting">-</div><div class="lbl">처리 중 (자리 없음)</div></div>
+    <div class="stat"><div class="num" id="s-checked">-</div><div class="lbl">검사 기록</div></div>
+    <div class="stat" id="s-bad-box"><div class="num" id="s-bad">-</div><div class="lbl">라벨 이상</div></div>
+    <div class="stat" id="s-max-box"><div class="num" id="s-max">-</div><div class="lbl">최고 선량 (mSv/h)</div></div>
+  </div>
+
+  <div class="grid">
+    <!-- 보관소 지도 -->
+    <section>
+      <h2>보관소 배치</h2>
+      <div class="floor" id="floor"></div>
+      <div class="legend">
+        <b>범례:</b>
+        <span><i class="overpack mini"><i class="drum"></i></i>오버팩</span>
+        <span><i class="drum"></i>중준위</span>
+        <span><i class="drum low"></i>저준위</span>
+        <span><i class="drum hot"></i>선량 2 mSv/h 초과</span>
+        <span>자리를 누르면 아래 드럼 목록이 그 자리만 보여요</span>
+      </div>
+      <div class="waiting" id="waiting"></div>
+    </section>
+
+    <!-- 검사 로그 -->
+    <section>
+      <h2>반입 검사 로그</h2>
+      <div class="tools">
+        <button type="button" id="log-all" class="on">전체</button>
+        <button type="button" id="log-bad">이상과 다시 찍기만</button>
+      </div>
+      <div class="panel scroll">
+        <table>
+          <thead><tr><th>시각</th><th>일련번호</th><th>준위</th><th>판정</th><th>외형</th><th>경로</th></tr></thead>
+          <tbody id="log"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- 드럼 목록 -->
+  <section class="below">
+    <h2>드럼 목록 <small style="font-weight:500;color:var(--muted);font-size:13px;">(일련번호를 누르면 순찰 KG 판정 근거와 이동 이력을 확인합니다)</small></h2>
+    <div class="tools">
+      <input type="search" id="search" placeholder="일련번호로 찾기 (예: 2026100003)">
+      <select id="f-level">
+        <option value="">준위 전체</option>
+        <option value="intermediate">중준위</option>
+        <option value="low">저준위</option>
+      </select>
+      <select id="f-place">
+        <option value="">위치 전체</option>
+        <option value="팔레트">팔레트</option>
+        <option value="오버팩">오버팩</option>
+        <option value="미처리">처리 중</option>
+      </select>
+      <button type="button" id="clear-slot" hidden>자리 선택 풀기</button>
+    </div>
+    <div class="panel scroll">
+      <table>
+        <thead><tr><th>일련번호</th><th>준위</th><th class="num-cell">선량 (mSv/h)</th><th>담긴 곳</th><th>위치</th></tr></thead>
+        <tbody id="drums"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 순찰 지식그래프(KG) 연동 섹션 -->
+  <section class="below">
+    <h2>순찰 지식그래프(KG) · 재확인 · 판정 근거</h2>
+    <div class="kg-grid">
+      <div class="panel panel-pad">
+        <div class="subhead">순찰 경보 및 재확인 사진</div>
+        <div id="kg-alarms" class="meta">불러오는 중...</div>
+
+        <div class="subhead">지난 순찰 대비 변화 (HISTORY)</div>
+        <div id="kg-history" class="meta">기록 없음</div>
+
+        <div class="subhead">그래프 안전 검사 (GRAPH_CHECK)</div>
+        <div id="kg-check" class="meta">기록 없음</div>
+      </div>
+
+      <div class="panel panel-pad">
+        <div class="subhead">드럼별 판정 근거 조회</div>
+        <div class="tools" style="margin-bottom:6px;">
+          <input type="search" id="kg-serial-input" placeholder="드럼 ID 입력 (예: 2026100000)" style="flex:1;min-width:180px;">
+          <button type="button" id="kg-serial-btn">근거 조회</button>
+        </div>
+        <div id="kg-drum-chips" class="chips"></div>
+
+        <div class="subhead" style="margin-top:16px;">순찰 기록 관제 Q&amp;A (로컬 Ollama)</div>
+        <div class="tools" style="margin-bottom:4px;">
+          <input type="text" id="kg-ask-input" placeholder="예: 지금 확인이 필요한 곳은?" style="flex:1;min-width:180px;">
+          <button type="button" id="kg-ask-btn">질문</button>
+        </div>
+        <div class="meta">Isaac Sim 실행 중에는 GPU 보호를 위해 자동 차단됩니다.</div>
+        <div id="kg-ask-out"></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- 드럼 판정 근거 모달 -->
+<div class="modal-bg" id="drum-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="modal-title">드럼 판정 근거</h3>
+      <button type="button" id="modal-close" style="padding:4px 10px;cursor:pointer;">닫기</button>
+    </div>
+    <div id="modal-body" style="margin-top:12px;">불러오는 중...</div>
+  </div>
+</div>
+
+<script>
+  const REFRESH_MS = 2000;
+  const HOT = 2.0;
+  const ZONES = [
+    { id: "A",  name: "A 구역", note: "중준위 팔레트" },
+    { id: "B",  name: "B 구역", note: "저준위 팔레트" },
+    { id: "Q1", name: "Q1 구역", note: "격리 오버팩", q: true },
+    { id: "Q2", name: "Q2 구역", note: "격리 오버팩 예비", q: true },
+  ];
+  const KO_LEVEL = { intermediate: "중준위", low: "저준위" };
+  const KO_RESULT = { PASS: "통과", MISMATCH: "준위 불일치", UNREGISTERED: "미등록", CODE_CONFLICT: "번호 불일치", RETAKE: "다시 찍기" };
+  const KO_ROUTE = { straight: "직진", divert: "우회", decon: "제염" };
+  const KO_DEFECT = { none: "정상", damaged: "파손", contaminated: "오염" };
+  const KO_KG_STATE = { CONFIRMED: "확인", ALERT: "이상", UNVERIFIED: "미확인", NOT_INSPECTED: "미점검" };
+
+  let drums = [];
+  let logs = [];
+  let dbReady = true;
+  let patrolSummary = null;
+  let seenLogIds = new Set();
+  let firstLoad = true;
+  let pickedSlot = "";
+  let logBadOnly = false;
+
+  const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function levelCell(level) {
+    if (!level) return "-";
+    return `<span class="lvl ${level === "low" ? "low" : ""}"><i></i>${KO_LEVEL[level] ?? esc(level)}</span>`;
+  }
+  function doseCell(v) {
+    if (v === null || v === undefined) return "-";
+    const cls = v > HOT ? "hot-text" : "";
+    return `<span class="${cls}">${Number(v).toFixed(2)}</span>`;
+  }
+
+  async function fetchJson(url) {
+    const r = await fetch(url);
+    const data = await r.json();
+    return { ok: r.ok, status: r.status, data };
+  }
+
+  async function load() {
+    try {
+      const [dRes, lRes, pRes] = await Promise.all([
+        fetchJson("/api/drums"),
+        fetchJson("/api/inspections"),
+        fetchJson("/api/patrol/summary"),
+      ]);
+      document.getElementById("banner").classList.remove("show");
+      document.getElementById("dot").classList.remove("off");
+      document.getElementById("updated").textContent = "마지막 갱신 " + new Date().toLocaleTimeString("ko-KR");
+
+      if (dRes.ok && lRes.ok) {
+        dbReady = true;
+        drums = dRes.data;
+        logs = lRes.data;
+        document.getElementById("db-banner").classList.remove("show");
+      } else if (dRes.data && dRes.data.error === "DB_NOT_INITIALIZED") {
+        dbReady = false;
+        drums = [];
+        logs = [];
+        document.getElementById("db-banner").classList.add("show");
+      }
+
+      if (pRes.ok) {
+        patrolSummary = pRes.data;
+      }
+      render();
+    } catch (e) {
+      document.getElementById("banner").classList.add("show");
+      document.getElementById("dot").classList.add("off");
+    }
+  }
+
+  function render() {
+    renderStats();
+    renderFloor();
+    renderLog();
+    renderDrums();
+    renderPatrolKG();
+    firstLoad = false;
+  }
+
+  function renderStats() {
+    if (!dbReady) {
+      for (const id of ["s-stored", "s-overpack", "s-waiting", "s-checked", "s-bad", "s-max"]) {
+        document.getElementById(id).textContent = "-";
+      }
+      return;
+    }
+    const stored = drums.filter((d) => (d["담긴곳"] || "").startsWith("팔레트")).length;
+    const over = drums.filter((d) => (d["담긴곳"] || "").startsWith("오버팩")).length;
+    const waiting = drums.filter((d) => d["담긴곳"] === "미처리").length;
+    const bad = logs.filter((l) => ["MISMATCH", "UNREGISTERED", "CODE_CONFLICT"].includes(l.result)).length;
+    const max = drums.reduce((m, d) => Math.max(m, d.radrate ?? 0), 0);
+    document.getElementById("s-stored").textContent = stored;
+    document.getElementById("s-overpack").textContent = over;
+    document.getElementById("s-waiting").textContent = waiting;
+    document.getElementById("s-checked").textContent = logs.length;
+    document.getElementById("s-bad").textContent = bad;
+    document.getElementById("s-max").textContent = drums.length ? max.toFixed(2) : "-";
+    document.getElementById("s-bad-box").classList.toggle("alarm", bad > 0);
+    document.getElementById("s-max-box").classList.toggle("alarm", max > HOT);
+  }
+
+  function groupBySlot() {
+    const slots = {};
+    for (const d of drums) {
+      const place = d["담긴곳"] || "";
+      const loc = d["위치"];
+      if (!loc) continue;
+      slots[loc] ??= { tiers: {}, overpacks: [] };
+      if (place.startsWith("팔레트")) {
+        const tier = place.split("-")[2] || "1";
+        (slots[loc].tiers[tier] ??= []).push(d);
+      } else if (place.startsWith("오버팩")) {
+        slots[loc].overpacks.push(d);
+      }
+    }
+    return slots;
+  }
+
+  function drumDot(d) {
+    const cls = ["drum", d.level === "low" ? "low" : "", (d.radrate ?? 0) > HOT ? "hot" : ""].join(" ");
+    return `<i class="${cls}" title="${esc(d.serial)} ${KO_LEVEL[d.level] ?? ""} ${d.radrate ?? ""} mSv/h"></i>`;
+  }
+
+  function renderFloor() {
+    const slots = groupBySlot();
+    let html = "";
+    for (const z of ZONES) {
+      html += `<div class="zone ${z.q ? "q" : ""}"><div class="zone-name">${z.name}<small>${z.note}</small></div><div class="slots">`;
+      for (let n = 1; n <= 4; n++) {
+        const key = `${z.id}-${n}`;
+        const s = slots[key];
+        const count = s ? Object.values(s.tiers).flat().length + s.overpacks.length : 0;
+        let body = `<span class="empty-text">빈 자리</span>`;
+        if (s && s.overpacks.length) {
+          body = s.overpacks.map((d) => `<div class="overpack">${drumDot(d)}</div>`).join("");
+        } else if (s) {
+          const tierKeys = Object.keys(s.tiers).sort();
+          body = `<div class="tiers">` + tierKeys.map((t) => {
+            const list = s.tiers[t];
+            const dots = list.map(drumDot).join("") + `<i class="drum empty"></i>`.repeat(Math.max(0, 4 - list.length));
+            return `<div><div class="pallet">${dots}</div><div class="tier-label">${t}층</div></div>`;
+          }).join("") + `</div>`;
+        }
+        html += `<button type="button" class="slot ${count ? "filled" : ""} ${pickedSlot === key ? "picked" : ""}" data-slot="${key}"
+                   aria-label="${key} 자리, 드럼 ${count}개">
+                   <span class="slot-head"><b>${key}</b><span>${count ? count + "개" : ""}</span></span>${body}</button>`;
+      }
+      html += `</div></div>`;
+    }
+    document.getElementById("floor").innerHTML = html;
+    document.querySelectorAll(".slot").forEach((b) => b.addEventListener("click", () => {
+      pickedSlot = pickedSlot === b.dataset.slot ? "" : b.dataset.slot;
+      render();
+    }));
+
+    const waiting = drums.filter((d) => d["담긴곳"] === "미처리");
+    document.getElementById("waiting").innerHTML = waiting.length
+      ? `<b>처리 중 ${waiting.length}개:</b> ` + waiting.map((d) => esc(d.serial)).join(", ")
+      : "";
+  }
+
+  function renderLog() {
+    const rows = logs.filter((l) => !logBadOnly || l.result !== "PASS");
+    const tbody = document.getElementById("log");
+    if (!rows.length) {
+      tbody.innerHTML = `<tr class="empty-row"><td colspan="6">${!dbReady ? "drums.db 초기화 대기 중입니다" : logs.length ? "이상이나 다시 찍기 기록이 없어요" : "아직 검사 기록이 없어요. 드럼이 게이트를 지나면 여기에 쌓여요"}</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows.map((l) => {
+      const isNew = !firstLoad && !seenLogIds.has(l.id);
+      const tag = l.result === "PASS" ? "ok" : l.result === "RETAKE" ? "retake" : "bad";
+      return `<tr class="${isNew ? "fresh" : ""}">
+        <td>${esc((l.time || "").slice(11))}</td>
+        <td>${l.serial ? `<button type="button" class="link-btn" data-drum="${esc(l.serial)}">${esc(l.serial)}</button>` : "-"}</td>
+        <td>${levelCell(l.level)}</td>
+        <td><span class="tag ${tag}">${KO_RESULT[l.result] ?? esc(l.result)}</span></td>
+        <td>${l.defect ? (KO_DEFECT[l.defect] ?? esc(l.defect)) : "-"}</td>
+        <td>${l.route ? (KO_ROUTE[l.route] ?? esc(l.route)) : "-"}</td>
+      </tr>`;
+    }).join("");
+    logs.forEach((l) => seenLogIds.add(l.id));
+    bindDrumButtons(tbody);
+  }
+
+  function renderDrums() {
+    const q = document.getElementById("search").value.trim();
+    const lv = document.getElementById("f-level").value;
+    const pl = document.getElementById("f-place").value;
+    const rows = drums.filter((d) =>
+      (!q || (d.serial || "").includes(q)) &&
+      (!lv || d.level === lv) &&
+      (!pl || (d["담긴곳"] || "").startsWith(pl)) &&
+      (!pickedSlot || d["위치"] === pickedSlot));
+    document.getElementById("clear-slot").hidden = !pickedSlot;
+    document.getElementById("clear-slot").textContent = `자리 선택 풀기 (${pickedSlot})`;
+    const tbody = document.getElementById("drums");
+    if (!rows.length) {
+      tbody.innerHTML = `<tr class="empty-row"><td colspan="5">${!dbReady ? "drums.db 초기화 대기 중입니다 (아래 순찰 KG에서 드럼별 근거 조회 가능)" : drums.length ? "조건에 맞는 드럼이 없어요" : "DB 에 드럼이 없어요. DB 노드를 켜면 보관소 드럼이 채워져요"}</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows.map((d) => `<tr>
+        <td><button type="button" class="link-btn" data-drum="${esc(d.serial)}">${esc(d.serial)}</button></td>
+        <td>${levelCell(d.level)}</td>
+        <td class="num-cell">${doseCell(d.radrate)}</td>
+        <td>${esc(d["담긴곳"])}</td>
+        <td>${esc(d["위치"]) || "-"}</td>
+      </tr>`).join("");
+    bindDrumButtons(tbody);
+  }
+
+  function renderPatrolKG() {
+    if (!patrolSummary) return;
+
+    // 1) 경보
+    const alarmsEl = document.getElementById("kg-alarms");
+    const entries = Object.entries(patrolSummary.alarms || {});
+    if (!entries.length) {
+      alarmsEl.innerHTML = `<span class="meta">열려 있거나 최근 해제된 순찰 경보가 없습니다.</span>`;
+    } else {
+      alarmsEl.innerHTML = entries.map(([view, a]) => {
+        const cls = a.state === "RESOLVED" ? "ok" : "bad";
+        const label = a.state === "RESOLVED" ? "해제됨" : "열림";
+        const miss = (a.missing || []).length ? `미확인: ${a.missing.map(esc).join(", ")}` : "";
+        const probs = (a.problems || []).length ? `이상: ${a.problems.map(esc).join(", ")}` : "";
+        const photos = [];
+        if (a.photo_url) photos.push(`<a class="thumb" href="${esc(a.photo_url)}" target="_blank"><img src="${esc(a.photo_url)}" alt="경보 사진"><span>경보 당시</span></a>`);
+        if (a.resolved_photo_url) photos.push(`<a class="thumb" href="${esc(a.resolved_photo_url)}" target="_blank"><img src="${esc(a.resolved_photo_url)}" alt="재점검 사진"><span>재점검</span></a>`);
+        return `<div class="card">
+          <div class="card-head"><b>${esc(view)}</b><span class="tag ${cls}">${label}</span></div>
+          ${(miss || probs) ? `<div class="meta">${[miss, probs].filter(Boolean).join(" · ")}</div>` : ""}
+          ${photos.length ? `<div class="thumbs">${photos.join("")}</div>` : ""}
+        </div>`;
+      }).join("");
+    }
+
+    // 2) 이력 비교
+    const histEl = document.getElementById("kg-history");
+    const hist = patrolSummary.history;
+    if (hist === null || hist === undefined) {
+      histEl.innerHTML = `<span class="meta">아직 비교된 이전 순찰 기록이 없습니다.</span>`;
+    } else if (!hist.length) {
+      histEl.innerHTML = `<span class="tag ok">변화 없음</span> <span class="meta">지난 순찰과 위치 변화가 없습니다.</span>`;
+    } else {
+      histEl.innerHTML = `<ul class="list-plain">${hist.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`;
+    }
+
+    // 3) 그래프 안전 검사
+    const chkEl = document.getElementById("kg-check");
+    const chk = patrolSummary.graph_check;
+    if (!chk) {
+      chkEl.innerHTML = `<span class="meta">그래프 안전 검사 기록이 없습니다.</span>`;
+    } else if (!chk.ok) {
+      chkEl.innerHTML = `<span class="tag bad">실패</span> <span class="meta">${esc(chk.error)}</span>`;
+    } else if (!(chk.findings || []).length) {
+      chkEl.innerHTML = `<span class="tag ok">문제 없음</span> <span class="meta">회차 ${esc(chk.run)}</span>`;
+    } else {
+      chkEl.innerHTML = `<ul class="list-plain">${chk.findings.map((f) =>
+        `<li><b>[${esc(f.severity)}]</b> ${esc(f.check)}: ${esc(f.detail)} (점검 #${esc(f.seq)})</li>`
+      ).join("")}</ul>`;
+    }
+
+    // 4) KG 추적 드럼 칩
+    const chipsEl = document.getElementById("kg-drum-chips");
+    const kgDrums = patrolSummary.kg_drums || [];
+    if (!kgDrums.length) {
+      chipsEl.innerHTML = `<span class="meta">${patrolSummary.kg_db_ready ? "기록된 드럼이 없습니다." : "patrol_kg.sqlite가 아직 없습니다."}</span>`;
+    } else {
+      chipsEl.innerHTML = kgDrums.map((d) =>
+        `<button type="button" class="chip ${esc(d.state)}" data-drum="${esc(d.serial)}" title="상태: ${KO_KG_STATE[d.state] ?? d.state}">
+          <span class="dot-s"></span>${esc(d.serial)} <small style="color:var(--muted)">${KO_KG_STATE[d.state] ?? esc(d.state)}</small>
+        </button>`
+      ).join("");
+      bindDrumButtons(chipsEl);
+    }
+  }
+
+  function bindDrumButtons(root) {
+    root.querySelectorAll("[data-drum]").forEach((btn) => {
+      btn.addEventListener("click", () => openDrumModal(btn.dataset.drum));
+    });
+  }
+
+  async function openDrumModal(serial) {
+    serial = (serial || "").trim();
+    if (!serial) return;
+    const modal = document.getElementById("drum-modal");
+    const title = document.getElementById("modal-title");
+    const body = document.getElementById("modal-body");
+    title.textContent = `드럼 ${serial} 판정 근거 · 이동 이력`;
+    body.innerHTML = "불러오는 중...";
+    modal.classList.add("open");
+
+    try {
+      const res = await fetchJson(`/api/patrol/drum/${encodeURIComponent(serial)}`);
+      const data = res.data;
+      let html = "";
+
+      // DB 상태 & 이동 이력
+      html += `<div class="subhead">보관소 DB 상태 및 이동 이력</div>`;
+      if (data.db_state) {
+        const s = data.db_state;
+        html += `<div class="card">
+          <div><b>담긴 곳:</b> ${esc(s["담긴곳"])} · <b>위치:</b> ${esc(s["위치"]) || "-"} · <b>선량:</b> ${doseCell(s.radrate)} mSv/h · <b>준위:</b> ${levelCell(s.level)}</div>
+        </div>`;
+      } else {
+        html += `<div class="meta">drums.db에 해당 드럼 정보가 없거나 DB가 초기화되지 않았습니다.</div>`;
+      }
+      if ((data.db_moves || []).length) {
+        html += `<ul class="list-plain">${data.db_moves.map((m) =>
+          `<li><code>${esc(m.event_id)}</code> → <b>${esc(m.pallet)}</b> (${esc(m.status)}, ${esc(m.time_text || "-")})</li>`
+        ).join("")}</ul>`;
+      }
+
+      // KG 회차별 판정 근거
+      html += `<div class="subhead" style="margin-top:14px;">순찰 KG 회차별 판정 근거</div>`;
+      if (data.kg_error) {
+        html += `<div class="meta" style="color:var(--alarm)">오류: ${esc(data.kg_error)}</div>`;
+      } else if (!(data.kg_history || []).length) {
+        html += `<div class="meta">patrol_kg.sqlite에 이 드럼의 순찰 이력이 없습니다.</div>`;
+      } else {
+        html += data.kg_history.map((h) => {
+          const stCls = h.state === "CONFIRMED" ? "ok" : h.state === "ALERT" ? "bad" : "retake";
+          const evHtml = (h.evidence || []).map((ev) => {
+            const reg = (ev.registration || []).map((r) => `${r.viewpoint}(${r.tier}단)`).join(", ") || "-";
+            const v = ev.verdict;
+            const evCls = (v && v.status === "NORMAL") ? "ok" : (v && v.status !== "NORMAL") ? "bad" : "";
+            const thumbs = (ev.photo_refs || []).map((p) =>
+              `<a class="thumb" href="${esc(p.url)}" target="_blank"><img src="${esc(p.url)}" alt="${esc(p.name)}"><span>${esc(p.name)}</span></a>`
+            ).join("");
+            return `<div class="ev-item ${evCls}">
+              <div><b>점검 #${esc(ev.seq)}</b> (${esc(ev.event_id)}) · 촬영 면 <b>${esc(ev.viewpoint)}</b> · 사유 <code>${esc(ev.reason)}</code></div>
+              <div class="meta">당시 등록: ${esc(reg)} (출처: ${esc(ev.manifest_source || "-")}) · 실제 관측: <b>${esc(ev.observed || "-")}</b></div>
+              ${v ? `<div class="meta"><b>판정:</b> ${esc(v.status)} — ${esc(v.reason)}</div>` : ""}
+              ${thumbs ? `<div class="thumbs">${thumbs}</div>` : ""}
+            </div>`;
+          }).join("");
+          return `<div class="card">
+            <div class="card-head">
+              <b>회차 ${esc(h.run)}</b>
+              <span class="tag ${stCls}">${KO_KG_STATE[h.state] ?? esc(h.state)}</span>
+            </div>
+            <div class="meta">등록: ${esc((h.registered || []).join(", ") || "-")} · 관측: ${esc((h.observed || []).join(", ") || "-")}</div>
+            ${(h.findings || []).length ? `<div class="meta" style="color:var(--alarm)">이상: ${h.findings.map(esc).join(", ")}</div>` : ""}
+            ${evHtml}
+          </div>`;
+        }).join("");
+      }
+      body.innerHTML = html;
+    } catch (e) {
+      body.innerHTML = `<div class="meta" style="color:var(--alarm)">근거를 불러오지 못했습니다.</div>`;
+    }
+  }
+
+  async function askPatrol() {
+    const input = document.getElementById("kg-ask-input");
+    const out = document.getElementById("kg-ask-out");
+    const q = input.value.trim();
+    if (!q) return;
+    out.innerHTML = `<div class="qa-out">답변 생성 중...</div>`;
+    try {
+      const r = await fetch("/api/patrol/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: q }),
+      });
+      const data = await r.json();
+      if (!data.ok) {
+        out.innerHTML = `<div class="qa-out" style="color:var(--alarm)">${esc(data.message || "질의 실패")}</div>`;
+        return;
+      }
+      const evs = (data.evidence || []).map((e) => `<li><code>${esc(e.id)}</code> ${esc(e.text)}</li>`).join("");
+      out.innerHTML = `<div class="qa-out">${esc(data.answer)}${evs ? `<ul class="list-plain" style="margin-top:8px;">${evs}</ul>` : ""}</div>`;
+    } catch (e) {
+      out.innerHTML = `<div class="qa-out" style="color:var(--alarm)">요청 중 오류가 발생했습니다.</div>`;
+    }
+  }
+
+  document.getElementById("search").addEventListener("input", renderDrums);
+  document.getElementById("f-level").addEventListener("change", renderDrums);
+  document.getElementById("f-place").addEventListener("change", renderDrums);
+  document.getElementById("clear-slot").addEventListener("click", () => { pickedSlot = ""; render(); });
+  document.getElementById("log-all").addEventListener("click", () => setLogFilter(false));
+  document.getElementById("log-bad").addEventListener("click", () => setLogFilter(true));
+  document.getElementById("kg-serial-btn").addEventListener("click", () => openDrumModal(document.getElementById("kg-serial-input").value));
+  document.getElementById("kg-serial-input").addEventListener("keydown", (e) => { if (e.key === "Enter") openDrumModal(e.target.value); });
+  document.getElementById("kg-ask-btn").addEventListener("click", askPatrol);
+  document.getElementById("kg-ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter") askPatrol(); });
+  document.getElementById("modal-close").addEventListener("click", () => document.getElementById("drum-modal").classList.remove("open"));
+  document.getElementById("drum-modal").addEventListener("click", (e) => { if (e.target.id === "drum-modal") e.target.classList.remove("open"); });
+
+  function setLogFilter(badOnly) {
+    logBadOnly = badOnly;
+    document.getElementById("log-all").classList.toggle("on", !badOnly);
+    document.getElementById("log-bad").classList.toggle("on", badOnly);
+    renderLog();
+  }
+
+  load();
+  setInterval(load, REFRESH_MS);
+</script>
+</body>
+</html>

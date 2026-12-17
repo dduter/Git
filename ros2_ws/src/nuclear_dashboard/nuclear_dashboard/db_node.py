@@ -1,0 +1,367 @@
+"""반입 라인 ROS 2 토픽을 구독해 SQLite DB(`drums.db`)에 기록하는 노드.
+
+`origin/namhj`의 `db_node3.py`(커밋 df689d4) 로직을 기반으로, ROS 2 패키지 표준 구조와
+순수 Python 단위 테스트가 가능하도록 저장소 계층(`DrumDbStore`)과 ROS 노드(`DbNode`)를 분리했습니다.
+`schema.sql` 원본을 수령해 `sqlite3 <db_path> < schema.sql`로 초기화한 DB를 사용합니다.
+"""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime
+import logging
+import os
+from pathlib import Path
+import re
+import sqlite3
+from typing import Callable, Optional
+
+LEVELS = ("intermediate", "low")
+RESULTS = ("PASS", "MISMATCH", "UNREGISTERED", "CODE_CONFLICT", "RETAKE")
+REQUIRED_TABLES = ("pallets", "overpacks", "drums", "inspections")
+REQUIRED_VIEWS = ("drum_location",)
+CLEAR_ON_START = True
+
+# CSV 의 오버팩에는 안에 든 드럼 정보가 없어서 namhj 구현에서 정한 기본값 (CSV serial 칸 = 자리 이름)
+DEMO_OVERPACKS = {
+    "Q2_1": {"serial": "2026900001", "level": "intermediate", "reason": "damaged"},
+    "Q2_2": {"serial": "2026900002", "level": "low", "reason": "high_dose"},
+}
+
+
+def default_config_dir() -> Path:
+    """소스 트리 또는 colcon share 디렉토리에서 config 경로를 찾습니다."""
+    source_cfg = Path(__file__).resolve().parents[1] / "config"
+    if source_cfg.is_dir():
+        return source_cfg
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        share_cfg = Path(get_package_share_directory("nuclear_dashboard")) / "config"
+        if share_cfg.is_dir():
+            return share_cfg
+    except Exception:
+        pass
+    return source_cfg
+
+
+def default_storage_csv() -> Path:
+    return default_config_dir() / "patrol_demo_storage_drums.csv"
+
+
+def default_schema_sql() -> Path:
+    return default_config_dir() / "schema.sql"
+
+
+def init_db(db_path: Path | str, schema_sql: Optional[Path | str] = None) -> Path:
+    """`schema.sql`을 적용해 `drums.db` 테이블·트리거·뷰를 생성합니다."""
+    db_path = Path(db_path)
+    schema_path = Path(schema_sql) if schema_sql is not None else default_schema_sql()
+    if not schema_path.is_file():
+        raise FileNotFoundError(f"schema.sql을 찾을 수 없습니다: {schema_path}")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    sql = schema_path.read_text(encoding="utf-8")
+    # namhj 원본(6fd2022)은 실제 DB 의 .schema 덤프라 SQLite 내부 표 sqlite_sequence 생성문이 들어 있음 (직접 만들 수 없어 건너뜀)
+    sql = re.sub(r"CREATE TABLE sqlite_sequence\s*\([^)]*\);", "", sql)
+    con = sqlite3.connect(db_path, timeout=5)
+    try:
+        con.executescript(sql)
+        con.commit()
+    finally:
+        con.close()
+    return db_path
+
+
+def default_db_path() -> Path:
+    env = os.environ.get("NUCLEAR_DRUMS_DB", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return Path.cwd() / "drums.db"
+
+
+def check_schema_ready(db_path: Path) -> tuple[bool, list[str]]:
+    """`drums.db`가 팀원 원본 `schema.sql`로 초기화되었는지 검사합니다."""
+    db_path = Path(db_path)
+    if not db_path.is_file() or db_path.stat().st_size == 0:
+        return False, [*REQUIRED_TABLES, *REQUIRED_VIEWS]
+    con = sqlite3.connect(db_path, timeout=5)
+    try:
+        tables = {
+            row[0]
+            for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        views = {
+            row[0]
+            for row in con.execute("SELECT name FROM sqlite_master WHERE type='view'")
+        }
+    finally:
+        con.close()
+    missing = [t for t in REQUIRED_TABLES if t not in tables]
+    missing.extend(v for v in REQUIRED_VIEWS if v not in views)
+    return not missing, missing
+
+
+class DrumDbStore:
+    """`drums.db` 쓰기 로직 (순수 sqlite3/csv, `rclpy` 비의존)."""
+
+    def __init__(
+        self,
+        db_path: Path | str,
+        storage_csv: Optional[Path | str] = None,
+        clear_on_start: bool = CLEAR_ON_START,
+        auto_init: bool = True,
+        schema_sql: Optional[Path | str] = None,
+        log_info: Optional[Callable[[str], None]] = None,
+        log_warn: Optional[Callable[[str], None]] = None,
+        now_fn: Callable[[], datetime] = datetime.now,
+    ):
+        self.db_path = Path(db_path)
+        self.storage_csv = Path(storage_csv) if storage_csv is not None else default_storage_csv()
+        self._info = log_info or logging.getLogger(__name__).info
+        self._warn = log_warn or logging.getLogger(__name__).warning
+        self._now = now_fn
+
+        ready, missing = check_schema_ready(self.db_path)
+        if not ready and auto_init:
+            schema_path = Path(schema_sql) if schema_sql is not None else default_schema_sql()
+            if schema_path.is_file():
+                init_db(self.db_path, schema_path)
+                self._info(f"[스키마 초기화] {schema_path} → {self.db_path}")
+                ready, missing = check_schema_ready(self.db_path)
+        if not ready:
+            raise RuntimeError(
+                f"drums.db가 schema.sql로 초기화되지 않았습니다 ({self.db_path}, 누락: {', '.join(missing)}). "
+                f"`sqlite3 {self.db_path} < {default_schema_sql()}`로 먼저 생성하세요."
+            )
+
+        self.con = sqlite3.connect(self.db_path, timeout=5)
+        self.con.execute("PRAGMA foreign_keys = ON")
+        self.labels: dict[tuple[int, int], object] = {}
+        self.session: Optional[int] = None
+        if clear_on_start:
+            self.clear_tables("노드 시작")
+
+    def close(self) -> None:
+        self.con.close()
+
+    def check_session(self, session: int) -> None:
+        if self.session is not None and session != self.session:
+            self.clear_tables(f"재생 번호 {self.session} → {session}")
+        self.session = session
+
+    def clear_tables(self, why: str) -> None:
+        for table in ("inspections", "drums", "pallets", "overpacks"):
+            self.con.execute(f"DELETE FROM {table}")
+        has_seq = self.con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
+        ).fetchone()
+        if has_seq:
+            self.con.execute("DELETE FROM sqlite_sequence")
+        self.con.commit()
+        self.labels.clear()
+        self._info(f"[DB 비움] {why}")
+        self.seed_storage()
+
+    def seed_storage(self) -> None:
+        if not self.storage_csv.is_file():
+            self._warn(f"보관소 CSV 가 없어서 건너뜀: {self.storage_csv}")
+            return
+        today = self._now().strftime("%Y-%m-%d")
+        pallets: set[str] = set()
+        n_drums = n_overpacks = 0
+        with self.storage_csv.open(encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                slot = int(r["slot_index"]) + 1  # 0,1,2,3 → 1,2,3,4
+                location = f"{r['zone']}-{slot}"  # 예: A-1
+
+                if r["container_type"] == "200L_DRUM":
+                    pallet = f"{r['zone']}-{slot}-{r['tier']}"  # 예: A-1-1 (구역-자리-층)
+                    if pallet not in pallets:
+                        self.con.execute(
+                            "INSERT INTO pallets (pallet, level, location, time) VALUES (?, ?, ?, ?)",
+                            (pallet, r["label_level"], location, today),
+                        )
+                        pallets.add(pallet)
+                    self.con.execute(
+                        "INSERT INTO drums (serial, level, date, radrate, pallet) VALUES (?, ?, ?, ?, ?)",
+                        (r["serial"], r["label_level"], today, float(r["surface_dose_msvh"]), pallet),
+                    )
+                    n_drums += 1
+
+                elif r["container_type"] == "320L_OVERPACK":
+                    info = DEMO_OVERPACKS.get(r["serial"])
+                    if info is None:
+                        self._warn(f"정해 둔 값이 없는 오버팩 건너뜀: {r['serial']}")
+                        continue
+                    cur = self.con.execute(
+                        "INSERT INTO overpacks (reason, time, location) VALUES (?, ?, ?)",
+                        (info["reason"], today, location),
+                    )
+                    self.con.execute(
+                        "INSERT INTO drums (serial, level, date, radrate, overpack) VALUES (?, ?, ?, ?, ?)",
+                        (info["serial"], info["level"], today, float(r["surface_dose_msvh"]), cur.lastrowid),
+                    )
+                    n_overpacks += 1
+        self.con.commit()
+        self._info(f"[보관소 채움] 드럼 {n_drums}개 (팔레트 {len(pallets)}개), 오버팩 {n_overpacks}개")
+
+    def on_verdict(self, msg) -> None:
+        self.check_session(msg.session)
+        if msg.stage != "gate":
+            return
+        self.labels[(msg.session, msg.drum_index)] = msg
+        self._info(
+            f"[판정 기억] 드럼 {msg.drum_index}: {msg.label_status} {msg.label_kind} {msg.label_serial}"
+        )
+
+    def on_status(self, msg) -> None:
+        self.check_session(msg.session)
+        if msg.stage == "gated":
+            self.record_gated(msg)
+        elif msg.stage == "packed":
+            self.record_packed(msg)
+        elif msg.stage == "palletized":
+            self.record_palletized(msg)
+
+    def record_gated(self, msg) -> None:
+        now = self._now().strftime("%Y-%m-%d %H:%M:%S")
+        v = self.labels.pop((msg.session, msg.drum_index), None)
+
+        if v is not None:
+            result = v.label_status if v.label_status in RESULTS else "RETAKE"
+            kind = v.label_kind
+            read_serial = v.label_serial or None
+            defect = "damaged" if any(v.appearance_flags) else "none"
+        else:
+            result, kind, read_serial, defect = "RETAKE", "", None, None
+            self._warn(f"드럼 {msg.drum_index}: cam1 판정을 못 받음")
+
+        if kind in LEVELS:
+            try:
+                self.con.execute(
+                    "INSERT INTO drums (serial, level, date, radrate) VALUES (?, ?, ?, ?)",
+                    (msg.serial, kind, now[:10], round(float(msg.dose_measured_msvh), 3)),
+                )
+            except sqlite3.IntegrityError as e:
+                self._warn(f"드럼 {msg.serial} 등록 안 됨: {e}")
+
+        self.con.execute(
+            "INSERT INTO inspections (time, serial, level, result, defect, route) VALUES (?, ?, ?, ?, ?, ?)",
+            (now, read_serial, kind or None, result, defect, msg.route or None),
+        )
+        self.con.commit()
+        self._info(
+            f"[기록] {msg.serial}: 판정 {result}, 경로 {msg.route}, 선량 {msg.dose_measured_msvh:.2f}"
+        )
+
+    def record_packed(self, msg) -> None:
+        text = " ".join(msg.reasons)
+        if "외형 이상" in text:
+            reason = "damaged"
+        elif "오염" in text:
+            reason = "contaminated"
+        elif "선량" in text:
+            reason = "high_dose"
+        else:
+            reason = "damaged"
+
+        cur = self.con.execute("INSERT INTO overpacks (reason) VALUES (?)", (reason,))
+        num = cur.lastrowid
+
+        cur = self.con.execute("UPDATE drums SET overpack = ? WHERE serial = ?", (num, msg.serial))
+        self.con.commit()
+
+        if cur.rowcount == 0:
+            self._warn(f"[오버팩 {num}] {msg.serial}: drums 표에 없는 드럼이라 연결 못 함")
+        else:
+            self._info(f"[오버팩 {num}] {msg.serial} 담음 (이유 {reason})")
+
+    def record_palletized(self, msg) -> None:
+        row = self.con.execute("SELECT level FROM drums WHERE serial = ?", (msg.serial,)).fetchone()
+        if row is None:
+            self._warn(f"[팔레트] {msg.serial}: drums 표에 없는 드럼이라 팔레트에 못 담음")
+            return
+        level = row[0]
+        zone = "A" if level == "intermediate" else "B"
+
+        row = self.con.execute(
+            "SELECT pallet FROM pallets WHERE pallet LIKE ? ORDER BY rowid DESC LIMIT 1",
+            (f"{zone}-IN-%",),
+        ).fetchone()
+
+        count = 4
+        if row is not None:
+            pallet = row[0]
+            count = self.con.execute("SELECT COUNT(*) FROM drums WHERE pallet = ?", (pallet,)).fetchone()[0]
+
+        if count >= 4:
+            n = (
+                self.con.execute(
+                    "SELECT COUNT(*) FROM pallets WHERE pallet LIKE ?", (f"{zone}-IN-%",)
+                ).fetchone()[0]
+                + 1
+            )
+            pallet = f"{zone}-IN-{n}"
+            now = self._now().strftime("%Y-%m-%d %H:%M:%S")
+            self.con.execute(
+                "INSERT INTO pallets (pallet, level, time) VALUES (?, ?, ?)", (pallet, level, now)
+            )
+            self._info(f"[새 팔레트] {pallet} ({level})")
+
+        self.con.execute("UPDATE drums SET pallet = ? WHERE serial = ?", (pallet, msg.serial))
+        self.con.commit()
+        self._info(f"[팔레트] {msg.serial} → {pallet}")
+
+
+def main(args=None) -> None:
+    import rclpy
+    from rclpy.executors import ExternalShutdownException
+    from rclpy.node import Node
+    from nuclear_interfaces.msg import DrumVerdict, IntakeDrumStatus
+
+    class DbNode(Node):
+        def __init__(self):
+            super().__init__("db_node")
+            self.declare_parameter("db_path", str(default_db_path()))
+            self.declare_parameter("storage_csv", str(default_storage_csv()))
+            self.declare_parameter("schema_sql", str(default_schema_sql()))
+            self.declare_parameter("clear_on_start", CLEAR_ON_START)
+            self.declare_parameter("auto_init", True)
+
+            db_path = Path(str(self.get_parameter("db_path").value)).expanduser()
+            storage_csv = Path(str(self.get_parameter("storage_csv").value)).expanduser()
+            schema_sql = Path(str(self.get_parameter("schema_sql").value)).expanduser()
+            clear_on_start = bool(self.get_parameter("clear_on_start").value)
+            auto_init = bool(self.get_parameter("auto_init").value)
+
+            self.store = DrumDbStore(
+                db_path=db_path,
+                storage_csv=storage_csv,
+                clear_on_start=clear_on_start,
+                auto_init=auto_init,
+                schema_sql=schema_sql,
+                log_info=self.get_logger().info,
+                log_warn=self.get_logger().warning,
+            )
+            self.create_subscription(DrumVerdict, "/intake/cam1/verdict", self.store.on_verdict, 50)
+            self.create_subscription(IntakeDrumStatus, "/intake/conveyor/drum_status", self.store.on_status, 100)
+            self.get_logger().info(f"DB 노드 시작: {db_path} 에 기록")
+
+        def close(self) -> None:
+            self.store.close()
+
+    rclpy.init(args=args)
+    node = DbNode()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.close()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

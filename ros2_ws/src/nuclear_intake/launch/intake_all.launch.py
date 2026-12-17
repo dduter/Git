@@ -63,7 +63,7 @@ def generate_launch_description():
     passed = {name: LaunchConfiguration(name)
               for name in ("auto_start", "interval_s", "count", "manager", "manager_dashboard", "manager_dashboard_host", "manager_startup_latch", "cameras", "gate_cameras", "weights_dir", "label_textures",
                            "arms", "bolts", "monitor_bridge", "monitor_web", "monitor_web_host", "planner", "planner_ik", "forklift", "forklift_controller", "patrol",
-                           "patrol_auto_start", "repo")}
+                           "patrol_auto_start", "drum_db", "repo")}
     return LaunchDescription([
         DeclareLaunchArgument("sim", default_value="true", description="Isaac Sim (intake_line.sh) 을 함께 띄움"),
         DeclareLaunchArgument("sim_args", default_value="", description="intake_line.sh 에 넘길 옵션 (예: \"--headless --drums 20\")"),
@@ -106,6 +106,7 @@ def generate_launch_description():
         DeclareLaunchArgument("patrol", default_value="true",
                               description="순찰 Nova Carter 노드를 띄움 (nuclear_fleet_nav patrol.launch.py: Nav2 · 순찰 관리 · 판정)"),
         DeclareLaunchArgument("patrol_auto_start", default_value="true", description="순찰을 뜨자마자 시작"),
+        DeclareLaunchArgument("drum_db", default_value="true", description="드럼 DB 노드 + 웹 대시보드 (nuclear_dashboard, :5000)"),
         SetEnvironmentVariable("ROS_DOMAIN_ID", LaunchConfiguration("domain")),
         OpaqueFunction(function=_sim),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(str(nodes)), launch_arguments=passed.items()),

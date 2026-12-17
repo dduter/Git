@@ -1,0 +1,127 @@
+# Nova Carter 순찰 지식그래프 온톨로지.
+# graph.py 는 여기에 없는 클래스 · 관계 · 속성을 nodes/edges 에 넣지 않습니다. 고치면 version 을 올립니다.
+version: 1
+
+classes:
+  Zone:
+    description: 보관 구역 (A 중준위, B 저준위)
+    props: {name: str}
+  Pallet:
+    description: 드럼을 적재한 팔레트 자리
+    props: {name: str}
+  Viewpoint:
+    description: 순찰로봇이 사진을 찍는 팔레트의 한 면
+    props: {name: str}
+  Drum:
+    description: 번호표로 식별되는 드럼. 등록 여부는 registeredAt 관계로만 판단
+    props: {serial: str}
+  PatrolRun:
+    description: 순찰 1회 (이어지는 자동 재확인 순찰 포함)
+    props: {name: str}
+  Inspection:
+    description: 순찰 중 촬영 면 1곳을 점검한 기록 1건
+    props: {status: str, expected: int, confirmed: int, photos: int, docking_ok: bool}
+  Photo:
+    description: 점검 증거 사진
+    props: {path: str}
+  DoseMeasurement:
+    description: 점검 시 측정 · 추정한 선량 (mSv/h)
+    props: {ok: bool, ambient_msvh: float, surface_msvh: float, zone_limit_msvh: float}
+  Finding:
+    description: 점검에서 나온 이상 1건
+    props: {code: str, raw: str}
+
+relations:
+  locatedIn:
+    description: 팔레트는 구역에 속한다
+    domain: Pallet
+    range: Zone
+  faceOf:
+    description: 촬영 면은 팔레트의 한 면이다
+    domain: Viewpoint
+    range: Pallet
+  registeredAt:
+    description: 점검 시점의 배치표에서 드럼이 있어야 할 팔레트 (있어야 할 것)
+    domain: Drum
+    range: Pallet
+    props: {viewpoint: str, tier: int}
+  observedAt:
+    description: >-
+      드럼의 자리를 실제로 확인함 (본 것). 등록 면에서 읽었거나 순찰이 WRONG_PLACE 로 판정한 경우만 만든다.
+      배경에 비친 옆 팔레트 드럼은 만들지 않는다.
+    domain: Drum
+    range: Pallet
+    props: {viewpoint: str, basis: str}
+  partOf:
+    description: 점검은 한 순찰에 속한다
+    domain: Inspection
+    range: PatrolRun
+  inspects:
+    description: 점검 대상 촬영 면
+    domain: Inspection
+    range: Viewpoint
+  read:
+    description: 점검 중 번호를 읽음 (자리 확인과는 별개)
+    domain: Inspection
+    range: Drum
+  notRead:
+    description: 있어야 하는데 이 점검에서 못 읽음. '드럼이 없음' 을 뜻하지 않는다
+    domain: Inspection
+    range: Drum
+  evidencedBy:
+    description: 점검의 증거 사진
+    domain: Inspection
+    range: Photo
+  measured:
+    description: 점검의 선량 측정
+    domain: Inspection
+    range: DoseMeasurement
+  raised:
+    description: 점검에서 나온 이상
+    domain: Inspection
+    range: Finding
+  concerns:
+    description: 이상이 직접 가리키는 드럼
+    domain: Finding
+    range: Drum
+  suspects:
+    description: 선량 역산으로 추정한 원인 드럼 (확정 아님)
+    domain: Finding
+    range: Drum
+    props: {confidence: float}
+
+# 순찰이 낼 수 있는 이상 종류. category: radiation(선량) · identity(드럼 식별·위치) · observation(관측 자체 실패)
+findings:
+  QUARANTINE_TRANSFER_REQUIRED: {severity: HIGH, category: radiation, description: 청정 한도 초과, 격리 이송 필요}
+  QUARANTINE_OVERPACK_HIGH_DOSE: {severity: HIGH, category: radiation, description: 격리 오버팩 선량 초과}
+  GRADE_MISMATCH: {severity: HIGH, category: radiation, description: 저준위 구역에 중준위 선량}
+  DOSE_DRIFT: {severity: MEDIUM, category: radiation, description: 적재 기준 대비 선량 급증}
+  MISSING_PALLET: {severity: HIGH, category: identity, description: 등록된 자리에 팔레트가 없음}
+  WRONG_PLACE: {severity: HIGH, category: identity, drum: true, description: 다른 자리의 드럼}
+  MISMATCH: {severity: HIGH, category: identity, drum: true, description: 등급이 맞지 않는 번호표}
+  UNREGISTERED: {severity: HIGH, category: identity, drum: true, description: DB 에 없는 번호}
+  CODE_CONFLICT: {severity: MEDIUM, category: identity, drum: true, description: 바코드와 인쇄 숫자가 다름}
+  PALLET_NOT_FOUND: {severity: MEDIUM, category: observation, description: LiDAR 로 팔레트를 찾지 못함}
+  DOCK_INTERRUPTED: {severity: MEDIUM, category: observation, description: 촬영 위치로 이동 중 중단}
+  DOCK_BLOCKED: {severity: MEDIUM, category: observation, description: 촬영 위치가 막힘}
+  DOCK_OUTSIDE_VIEW: {severity: MEDIUM, category: observation, description: 촬영 위치에서 팔레트가 화각 밖}
+  NO_LOCALIZATION: {severity: MEDIUM, category: observation, description: 로봇 위치를 모름}
+  LANE_BLOCKED: {severity: MEDIUM, category: observation, description: 통로가 막혀 접근 못 함}
+  NO_PHOTO: {severity: MEDIUM, category: observation, description: 사진을 얻지 못함}
+
+# 그래프에 대해 순찰 회차마다 돌리는 안전 검사
+checks:
+  INGEST_REJECTED: {severity: HIGH, description: 점검 기록이 온톨로지에 맞지 않아 그래프에 들어가지 못함}
+  DUPLICATE_SIGHTING: {severity: HIGH, description: 한 순찰에서 같은 드럼이 두 팔레트 이상에서 확인됨}
+  DUPLICATE_REGISTRATION: {severity: HIGH, description: 배치표에 같은 드럼이 두 팔레트에 등록됨}
+  OK_WITHOUT_PHOTO: {severity: HIGH, description: 정상 판정인데 증거 사진이 없음}
+  OK_WITH_UNREAD: {severity: HIGH, description: 정상 판정인데 못 읽은 등록 드럼이 있음}
+  OK_WITH_FINDING: {severity: HIGH, description: 정상 판정인데 이상 항목이 있음}
+  OK_WITH_DOCK_FAILURE: {severity: HIGH, description: 정상 판정인데 촬영 위치 맞춤에 실패함}
+  OK_WITH_DOSE_OVER: {severity: HIGH, description: 정상 판정인데 선량 판정은 이상}
+  COUNT_MISMATCH: {severity: HIGH, description: 확인 개수와 못 읽은 개수의 합이 기대 개수와 다름}
+  DRUM_MISPLACED: {severity: HIGH, description: 드럼이 등록된 자리가 아닌 팔레트에서 확인됨}
+  OPEN_FINDING: {severity: HIGH, description: 이 순찰의 점검에서 위험도 HIGH 인 이상이 나옴. 뒤의 정상 점검으로 지우지 않음}
+  UNKNOWN_FINDING: {severity: HIGH, description: 온톨로지에 없는 이상 종류. 위험도를 모르므로 사람이 확인}
+  ALARM_WITHOUT_REASON: {severity: MEDIUM, description: 경보인데 이유(이상 · 못 읽은 드럼)가 없음}
+  UNVERIFIED_DRUM: {severity: MEDIUM, description: 촬영 면을 점검했는데 순찰이 끝나도록 자리를 확인하지 못한 등록 드럼}

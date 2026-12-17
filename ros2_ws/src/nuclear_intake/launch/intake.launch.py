@@ -18,6 +18,8 @@
   │                        patrol:=false 로 끔. Isaac Sim 이 --patrol ros 일 때 씀)
   └ forklift_node          Forklift C 주행 노드: manager 가 정한 임무 실행 · Hybrid A* · MPC · 다른 로봇 양보 (forklift.launch.py.
                            forklift:=false 로 끔)
+  drum_db_node · drum_dashboard_web   드럼 DB (nuclear_dashboard): 반입 판정 · 오버팩 · 팔레트를 drums.db 에 기록하고 웹 (:5000) 으로 보여 줌.
+                           뜨면 씬에 미리 놓인 보관소 적재분을 채움 (drum_db:=false 로 끔)
   plan_node                경로 계획 노드 (manager 와 따로): ARM #1 · ARM #2 궤적 계획 (planner.launch.py, Isaac Sim 의 Lula IK.
                            planner:=false 로 끔, Isaac Sim 이 없는 PC 면 planner_ik:=numeric)
 
@@ -82,6 +84,22 @@ def _monitor_bridge():
     return IncludeLaunchDescription(PythonLaunchDescriptionSource(str(share / "launch" / "monitor_bridge.launch.py")),
                                     launch_arguments={name: LaunchConfiguration(name)
                                                       for name in ("monitor_web", "monitor_web_host", "repo")}.items(),
+                                    condition=condition)
+
+
+def _drum_db():
+    """드럼 DB 노드 + 웹 대시보드 (ros2_ws/src/nuclear_dashboard dashboard.launch.py). 뜨면 drums.db 를 비우고 씬에 미리 놓인
+    보관소 적재분 (A1 · A2 · B1 팔레트 드럼 20 개, Q2 오버팩 2 개) 을 채운 뒤 반입 라인 기록을 이어 씀. 빌드하지 않았으면 알리고 건너뜁니다."""
+    condition = IfCondition(LaunchConfiguration("drum_db"))
+    try:
+        share = Path(get_package_share_directory("nuclear_dashboard"))
+    except PackageNotFoundError:
+        return LogInfo(msg="nuclear_dashboard 가 없어 드럼 DB 를 띄우지 않습니다 (colcon build --packages-select nuclear_dashboard "
+                           "nuclear_patrol_kg)", condition=condition)
+    return IncludeLaunchDescription(PythonLaunchDescriptionSource(str(share / "launch" / "dashboard.launch.py")),
+                                    launch_arguments={"db_path": LaunchConfiguration("drum_db_path"),
+                                                      "host": LaunchConfiguration("drum_db_host"),
+                                                      "port": LaunchConfiguration("drum_db_port")}.items(),
                                     condition=condition)
 
 
@@ -151,6 +169,11 @@ def generate_launch_description():
         DeclareLaunchArgument("forklift_controller", default_value="", description="Forklift C 경로 추종 제어기 (비우면 mpc)"),
         DeclareLaunchArgument("patrol", default_value="true", description="순찰 Nova Carter 노드 (Nav2 · 순찰 관리) 를 띄움"),
         DeclareLaunchArgument("patrol_auto_start", default_value="true", description="순찰을 뜨자마자 시작"),
+        DeclareLaunchArgument("drum_db", default_value="true",
+                              description="드럼 DB 노드 + 웹 대시보드 (nuclear_dashboard, drums.db, http://127.0.0.1:5000. 웹은 Flask 필요)"),
+        DeclareLaunchArgument("drum_db_path", default_value=str(Path.cwd() / "drums.db"), description="드럼 DB 파일 (기본: launch 한 폴더)"),
+        DeclareLaunchArgument("drum_db_host", default_value="0.0.0.0", description="드럼 DB 웹 주소 (로컬 전용은 127.0.0.1)"),
+        DeclareLaunchArgument("drum_db_port", default_value="5000", description="드럼 DB 웹 포트"),
         DeclareLaunchArgument("repo", default_value="", description="저장소 경로 (경로 계획 · 주행 노드를 찾을 때. 비우면 이 파일 위치에서)"),
         _manager(),
         node("conveyor", "conveyor"),
@@ -170,4 +193,5 @@ def generate_launch_description():
                                  launch_arguments={name: LaunchConfiguration(name)
                                                    for name in ("forklift", "forklift_controller", "repo")}.items()),
         _patrol(),
+        _drum_db(),
     ])

@@ -4,6 +4,9 @@ install/
 log/
 logs/
 
+# 드럼 DB (nuclear_dashboard db_node 가 launch 한 폴더에 만듦)
+drums.db
+
 # Python
 __pycache__/
 *.pyc

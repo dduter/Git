@@ -133,6 +133,7 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_intake intake.launch.py auto_start:=false 
   - 다른 PC 에서 돌리기: 그 PC 에서 `ROS_DOMAIN_ID=129 ros2 launch nuclear_intake forklift.launch.py`, 이쪽은 `forklift:=false`. 계획 격자를 그 PC 의 저장소 설정으로 만드므로 저장소는 같은 판이어야 합니다.
   - `forklift_controller:=lqi` 등으로 추종 제어기를 바꿀 수 있습니다 (기본은 `goal_nav.yaml` 의 mpc).
   - 노드가 없으면 Isaac Sim 의 지게차는 서 있습니다 (`ros_control.yaml` 의 `forklift_cmd_timeout_s`).
+- 드럼 DB (`nuclear_dashboard` 의 `dashboard.launch.py`: `drum_db_node` + 웹 `drum_dashboard_web`, http://127.0.0.1:5000) 도 빌드돼 있으면 함께 띄웁니다 (`drum_db:=false` 로 끔). 뜨면 `drums.db` (launch 한 폴더, `drum_db_path:=...`) 를 비우고 씬에 미리 놓인 보관소 적재분 (A1 · A2 · B1 팔레트 드럼 20 개, Q2 오버팩 2 개) 을 채운 뒤, `/intake/cam1/verdict` · `/intake/conveyor/drum_status` 로 반입 기록을 이어 씁니다. 웹은 Flask 가 필요합니다 (`sudo apt install python3-flask`).
 - 순찰 Nova Carter 노드는 `nuclear_fleet_nav` 의 `patrol.launch.py` 입니다. 빌드돼 있으면 `intake.launch.py` 가 함께 띄웁니다 (`patrol:=false` 로 끔, `patrol_auto_start:=true` 기본).
   - Isaac Sim 은 `--control ros` 면 순찰도 `--patrol ros` 로 띄웁니다 (Carter 를 Nav2 가 `cmd_vel` 로 몲). `--patrol on` 을 주면 Isaac Sim 안의 내장 순찰이고, 그때는 `patrol:=false` 로 둡니다.
 - ROS 2 에 넘기지 않은 부분은 Isaac Sim 안에서 돌고, 그 부분의 노드는 layout 을 보고 아무것도 하지 않습니다.
