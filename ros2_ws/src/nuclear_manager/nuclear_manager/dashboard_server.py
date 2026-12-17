@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import inspect
+import http.client
+import os
 import json
 import re
 import threading
@@ -334,6 +336,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
   .card-row-1 { height: 430px; }
+  .card.map-expanded { position:fixed; inset:8vh 4vw; height:84vh; z-index:140; box-shadow:0 0 0 100vmax #0009; }
   .card-row-2 { height: 280px; }
   .card-row-3 { height: 215px; }
   .card-head {
@@ -371,6 +374,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .kpi .lbl { color: var(--text-soft); font-size: 11.5px; font-weight: 700; }
   .kpi .val { font-size: 15px; font-weight: 800; margin-top: 4px; color: var(--text); }
 
+  .workspace-tabs { display:flex; gap:8px; padding:10px 16px; flex-wrap:wrap; }
+  [hidden] { display:none !important; }
   .map-wrap { flex: 1; min-height: 220px; display: flex; }
   canvas { width: 100%; height: 100%; min-height: 220px; background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 6px; display: block; }
 
@@ -641,6 +646,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   </div>
 </header>
 
+<nav class="workspace-tabs" aria-label="관제 화면">
+  <button type="button" onclick="showWorkspace('overview')">시설 관제 · 지도</button>
+  <button type="button" onclick="showWorkspace('classify')">반입 검사 · 영상</button>
+  <button type="button" onclick="showWorkspace('pallet')">팔레트 적재</button>
+  <button type="button" onclick="showWorkspace('repack')">재포장 · 체결</button>
+</nav>
+<section id="inspectionWorkspace" hidden>
+  <iframe id="inspectionFrame" title="반입 검사·적재·재포장 모니터" style="width:100%;height:calc(100vh - 150px);border:0"></iframe>
+</section>
 <div class="board" id="dashboardBoard">
   <!-- 1행 좌: 시설 평면 감시도 -->
   <section class="card card-row-1" data-widget-id="map">
@@ -649,6 +663,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         시설 평면 감시도<span class="term-inline">로봇 위치 · 진행 시야 · 차폐구역</span>
       </div>
       <div class="head-right">
+        <button class="btn-size" onclick="toggleMapSize()">지도 확대 / 축소</button>
         <span class="hint" id="gateHolder">차폐문 인터록 개방</span>
         <button id="btnClearLanes" class="btn-size" onclick="postAction('/api/clear_lanes', {})" title="장애물로 차단 표시된 이송로 해제">통로차단 해제</button>
         <button id="btnPatrolSnap" class="btn-size" onclick="postAction('/api/facility/snapshot', {reason:'SCADA_OPERATOR'})" title="순찰로봇 On-Demand 1프레임 스냅샷 촬영 (평시 GPU 0%)">순찰 스냅샷</button>
@@ -684,9 +699,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <section class="card card-row-1" data-widget-id="camera">
     <div class="card-head">
       <div class="card-title">
-        순찰로봇 전방 실시간 화면<span class="term-inline">화질 선택 가능</span>
+        카메라 모니터<span class="term-inline">게이트 · 입구 · 순찰</span>
       </div>
       <div class="head-right">
+        <select id="camSourceSelect" aria-label="카메라 선택"><option value="cam1">게이트 검사 카메라</option><option value="entrance">입구 검사 카메라</option><option value="snapshot">순찰 최근 스냅샷</option><option value="patrol">순찰로봇 전방 실시간 화면</option></select>
         <select id="camQualitySelect" onchange="changeCameraQuality(this.value)" title="실시간 중계 해상도·전송률 선택">
           <option value="low">저화질 (240p · 절약)</option>
           <option value="medium" selected>표준 화질 (480p)</option>
@@ -1220,6 +1236,73 @@ function drawFovCone(ctx, px, py, yawRad, radiusPx, halfAngleRad, colorRgba) {
   ctx.restore();
 }
 
+function toggleMapSize() {
+  document.querySelector('[data-widget-id="map"]').classList.toggle('map-expanded');
+}
+function drawFacilityMap(ctx, W, H, st) {
+  const lay = st.facility_layout, g = lay.geometry, fac = g.facility;
+  const light = document.documentElement.dataset.theme === 'light';
+  const text = light ? '#172033' : '#d8e4f0';
+  const scale = Math.min((W-48)/(lay.x_max-lay.x_min), (H-38)/(lay.y_max-lay.y_min));
+  const tx = x => (W-scale*(lay.x_max-lay.x_min))/2+(x-lay.x_min)*scale;
+  const ty = y => H-(H-scale*(lay.y_max-lay.y_min))/2-(y-lay.y_min)*scale;
+  function line(a,b,color,width=1) {
+    ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();ctx.moveTo(tx(a[0]),ty(a[1]));ctx.lineTo(tx(b[0]),ty(b[1]));ctx.stroke();
+  }
+  function label(x,y,t,color=text) {ctx.fillStyle=color;ctx.font='10px sans-serif';ctx.fillText(t,tx(x)+3,ty(y)-3);}
+  function box(r,color,fill) {
+    ctx.strokeStyle=color;ctx.lineWidth=1.2;
+    if(fill){ctx.fillStyle=fill;ctx.fillRect(tx(r[0]),ty(r[3]),(r[2]-r[0])*scale,(r[3]-r[1])*scale);}
+    ctx.strokeRect(tx(r[0]),ty(r[3]),(r[2]-r[0])*scale,(r[3]-r[1])*scale);
+  }
+  for(let x=Math.ceil(lay.x_min/2)*2;x<=lay.x_max;x+=2) line([x,lay.y_min],[x,lay.y_max],light?'#e2e8f0':'#263244');
+  for(let y=Math.ceil(lay.y_min/2)*2;y<=lay.y_max;y+=2) line([lay.x_min,y],[lay.x_max,y],light?'#e2e8f0':'#263244');
+  box([lay.x_min,lay.y_min,lay.x_max,lay.y_max],text);
+  const gates=Object.entries(g.gates||{});
+  // 주 차폐벽은 실제 문 개구부를 비워 그립니다.
+  function wall(axis,at,lo,hi) {
+    const cuts=gates.map(([id,d])=>d).filter(d=>d.axis===axis && Math.abs(d.center_xy[axis==='y'?0:1]-at)<0.05)
+      .map(d=>[d.center_xy[axis==='y'?1:0]-d.width_m/2,d.center_xy[axis==='y'?1:0]+d.width_m/2]).sort((a,b)=>a[0]-b[0]);
+    let prev=lo;for(const [a,b] of [...cuts,[hi,hi]]) { if(a>prev) line(axis==='y'?[at,prev]:[prev,at],axis==='y'?[at,Math.min(a,hi)]:[Math.min(a,hi),at],light?'#64748b':'#8593a5',Math.max(2,scale*.65));prev=Math.max(prev,b);}
+  }
+  wall('y',fac.central_wall_x_m,lay.y_min,lay.y_max);
+  wall('x',fac.storage_divider_y_m,fac.central_wall_x_m,lay.x_max);
+  const names={decon_booth:'제염 부스',overpack_hot_cell:'재포장 핫셀',patrol_airlock:'순찰 에어록'};
+  for(const [id,e] of Object.entries(g.enclosures||{})) if(e.rect_xy){box(e.rect_xy,'#8b93b2',light?'#e9eef5':'#202a3d');label(e.rect_xy[0],e.rect_xy[3],names[id]||id);}
+  for(const [id,z] of Object.entries(g.storage_zones||{})) {
+    const placed=z.slots_xy||[];
+    for(const p of z.floor_slot_markers_xy||placed) {
+      const occupied=placed.some(a=>Math.hypot(a[0]-p[0],a[1]-p[1])<.1);
+      box([p[0]-.68,p[1]-.68,p[0]+.68,p[1]+.68],id.startsWith('Q')?'#f59e0b':'#38bdf8',occupied?(light?'#cbd5e1':'#42536b'):null);
+    }
+    const p=(z.floor_slot_markers_xy||placed)[0];if(p)label(p[0]-.7,p[1]+1.2,id);
+  }
+  const conv=g.conveyors||{}, main=conv.intake_mainline;
+  if(main)line(main.spawn_xy,main.clean_pickup_xy,'#38bdf8',Math.max(2,scale*conv.belt_width_m));
+  for(const [id,v] of Object.entries(conv)) if(v && v.waypoints_xy) for(let i=1;i<v.waypoints_xy.length;i++)line(v.waypoints_xy[i-1],v.waypoints_xy[i],id.includes('bypass')?'#f59e0b':'#4aaab1',Math.max(2,scale*(v.belt_width_m||conv.belt_width_m)));
+  for(const [id,p] of Object.entries(g.pallet_zones||{})) if(p && p.center_xy){const [x,y]=p.center_xy;box([x-.68,y-.68,x+.68,y+.68],'#a78bfa');label(x,y,id==='load_a'?'Load A':id==='load_b'?'Load B':id==='arm1_pallet_stack'?'팔레트 공급':'빈 팔레트');}
+  let arm=0;
+  for(const [id,c] of Object.entries(g.cells||{})) if(c.base_xyz){arm++;const [x,y]=c.base_xyz;ctx.fillStyle='#facc15';ctx.beginPath();ctx.arc(tx(x),ty(y),Math.max(3,.25*scale),0,Math.PI*2);ctx.fill();label(x,y,'ARM '+arm);
+    if(c.safety_fence){ctx.setLineDash([3,3]);box(c.safety_fence.rect_xy,'#d97706');ctx.setLineDash([]);}}
+  const doors=(st.facility_automation||{}).doors||{};
+  for(const [id,d] of gates){const [x,y]=d.center_xy,half=d.width_m/2;const state=doors[id]||{};const open=state.status==='OPEN'||Number(state.open_fraction)>=.95;
+    line(d.axis==='y'?[x,y-half]:[x-half,y],d.axis==='y'?[x,y+half]:[x+half,y],open?'#22c55e':'#f97316',3);}
+  for(const [id,c] of Object.entries(g.vision_cameras||{})) if(c.position_xyz){ctx.fillStyle='#2dd4bf';ctx.fillRect(tx(c.position_xyz[0])-2,ty(c.position_xyz[1])-2,4,4);}
+  const robots=st.robots||{}, positions=robots.positions_xy||{}, yaws=robots.yaws_rad||{};
+  for(const id of ['forklift_b','nova_carter']){
+    const p=id==='nova_carter'?((robots.patrol_status||{}).position_xy||positions[id]):positions[id];if(!p)continue;
+    const yaw=Number(yaws[id]||0);ctx.save();ctx.translate(tx(p[0]),ty(p[1]));ctx.rotate(-yaw);ctx.fillStyle=id==='forklift_b'?'#fbbf24':'#22d3ee';ctx.beginPath();ctx.moveTo(9,0);ctx.lineTo(-6,-5);ctx.lineTo(-6,5);ctx.closePath();ctx.fill();ctx.restore();label(p[0],p[1]+.5,id==='forklift_b'?'지게차':'순찰');
+  }
+  label(lay.x_min,lay.y_min,'시설 좌표 · 2 m 격자');
+}
+
+function showWorkspace(tab) {
+  const overview = tab === 'overview';
+  document.getElementById('dashboardBoard').style.display = overview ? '' : 'none';
+  document.getElementById('inspectionWorkspace').hidden = overview;
+  if (!overview) document.getElementById('inspectionFrame').src = '/inspection/#' + tab;
+}
+
 function drawMap(st) {
   const c = document.getElementById('mapCanvas');
   const rect = c.getBoundingClientRect();
@@ -1230,6 +1313,7 @@ function drawMap(st) {
   const ctx = c.getContext('2d');
   const W = c.width, H = c.height;
   ctx.clearRect(0, 0, W, H);
+  if (st.facility_layout && st.facility_layout.geometry) { drawFacilityMap(ctx, W, H, st); return; }
 
   const theme = document.documentElement.getAttribute('data-theme') || 'dark';
   const isLight = theme === 'light';
@@ -1413,12 +1497,30 @@ function drawMap(st) {
 }
 
 let _lastCamFetch = 0;
-function updateCameraPanel(cam) {
+function updateCameraPanel(cam, snapshots = []) {
   const img = document.getElementById('patrolCamImg');
   const ph = document.getElementById('camPlaceholder');
   const tag = document.getElementById('camTag');
   const stateTxt = document.getElementById('camStateText');
   const qSel = document.getElementById('camQualitySelect');
+  const source = document.getElementById('camSourceSelect').value;
+  qSel.hidden = source !== 'patrol';
+  if (source !== 'patrol') {
+    tag.textContent = source === 'snapshot' ? '순찰 최근 스냅샷' : source === 'cam1' ? '게이트 검사 카메라' : '입구 검사 카메라';
+    img.onload = () => { img.style.display='block'; ph.style.display='none'; stateTxt.textContent='검사 영상 수신'; };
+    img.onerror = () => { img.style.display='none'; ph.style.display='block'; ph.textContent='검사 영상 대기 · 반입 검사 탭에서 연결 상태를 확인하세요'; stateTxt.textContent='검사 영상 미수신'; };
+    const now = Date.now();
+    if (now - _lastCamFetch >= 350) {
+      _lastCamFetch = now;
+      if (source === 'snapshot') {
+        const last = snapshots[snapshots.length - 1];
+        if (!last) { img.style.display='none'; ph.style.display='block'; ph.textContent='순찰 스냅샷 촬영을 요청해 주세요'; return; }
+        img.src = '/api/facility/snapshot_file/' + encodeURIComponent(last.filename);
+      } else img.src = '/inspection/live/' + source + '.jpg?t=' + now;
+    }
+    return;
+  }
+  img.onload = null; img.onerror = null;
   if (cam && cam.quality && qSel && document.activeElement !== qSel) {
     qSel.value = cam.quality;
   }
@@ -1438,7 +1540,7 @@ function updateCameraPanel(cam) {
     img.style.display = 'none';
     ph.style.display = 'block';
     tag.textContent = '텔레메트리 전용 모드';
-    stateTxt.textContent = '영상 미수신 (부하 0%)';
+    stateTxt.textContent = '순찰 영상 미수신 · 반입 카메라를 선택해 검사 영상을 확인하세요';
   }
 }
 
@@ -1548,7 +1650,7 @@ async function pollStatus() {
     }).join('') : '<div style="color:var(--muted);">기록된 운전·안전 이력 없음</div>';
 
     updateLiveAlertPopup(st.alerts);
-    updateCameraPanel(st.camera);
+    updateCameraPanel(st.camera, (st.facility_automation || {}).snapshots || []);
     drawMap(st);
   } catch (e) {}
 }
@@ -1591,7 +1693,9 @@ class DashboardServer:
         facility_snapshot_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
         facility_conveyor_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
         facility_snapshot_file_cb: Optional[Callable[[str], Optional[bytes]]] = None,
+        inspection_port: Optional[int] = None,
     ):
+        self.inspection_port = int(inspection_port if inspection_port is not None else os.environ.get("INTAKE_MONITOR_HTTP_PORT", "47615"))
         self.host = host
         self.port = int(port)
         self._get_status = get_status_cb
@@ -1635,9 +1739,58 @@ class DashboardServer:
                 except Exception:
                     return {}
 
+            def _inspection(self):
+                # 브라우저에는 관제 포트 하나만 제공합니다. ROS 내부 모니터로 GET만 전달합니다.
+                path = self.path[len("/inspection"):]
+                resource = path.split("?", 1)[0]
+                if resource not in ("/", "/index.html", "/app.js", "/style.css", "/events", "/api/state", "/healthz") and not re.fullmatch(r"/(?:img/[0-9]+/[A-Za-z0-9_.-]+|live/[A-Za-z0-9_-]+[.]jpg)", resource):
+                    self.send_error(404)
+                    return
+                conn = http.client.HTTPConnection("127.0.0.1", parent.inspection_port, timeout=25)
+                sent = False
+                try:
+                    conn.request("GET", path)
+                    response = conn.getresponse()
+                    streaming = resource == "/events" and response.status == 200
+                    body = None if streaming else response.read()
+                    self.send_response(response.status)
+                    self.send_header("Content-Type", response.getheader("Content-Type", "application/octet-stream"))
+                    self.send_header("Cache-Control", "no-store")
+                    if body is not None:
+                        self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    sent = True
+                    if streaming:
+                        while True:
+                            line = response.readline()
+                            if not line:
+                                break
+                            self.wfile.write(line)
+                            self.wfile.flush()
+                    else:
+                        self.wfile.write(body)
+                except (OSError, http.client.HTTPException):
+                    if not sent:
+                        body = ('<!doctype html><html lang="ko"><meta charset="utf-8">'
+                                '<meta http-equiv="refresh" content="5"><p>검사 모니터 연결 대기 중입니다. '
+                                'ROS PC의 monitor_web 실행 로그를 확인해 주세요. 5초 뒤 다시 연결합니다.</p></html>').encode("utf-8")
+                        self.send_response(503)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                finally:
+                    conn.close()
+
             def do_GET(self):
                 path = self.path.split("?", 1)[0]
-                if path in ("/", "/index.html"):
+                if path == "/inspection":
+                    self.send_response(302)
+                    self.send_header("Location", "/inspection/")
+                    self.end_headers()
+                elif path.startswith("/inspection/"):
+                    self._inspection()
+                elif path in ("/", "/index.html"):
                     raw = DASHBOARD_HTML.encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")

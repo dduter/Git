@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import json
+import base64
 import os
 from pathlib import Path
 import queue
@@ -518,7 +519,14 @@ class PatrolSimControlLink:
 
         captures: List[Dict[str, Any]] = runtime.pop_completed_captures()
         for cap in captures:
-            self._publish_json(self._pub_captures, cap)
+            message = dict(cap)
+            path = Path(str(cap.get("path") or ""))
+            try:
+                if path.is_file() and path.stat().st_size <= 8 * 1024 * 1024:
+                    message["png_base64"] = base64.b64encode(path.read_bytes()).decode("ascii")
+            except OSError as exc:
+                message["image_error"] = str(exc)
+            self._publish_json(self._pub_captures, message)
 
         gate_events: List[Dict[str, Any]] = runtime.pop_gate_events()
         for gev in gate_events:

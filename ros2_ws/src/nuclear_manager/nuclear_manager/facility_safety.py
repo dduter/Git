@@ -796,6 +796,8 @@ class FacilitySafetyEngine:
         default_decon_rect = decon_cell.get("booth_rect_xy", [-6.6, -5.4, -3.6, -1.8])
         default_overpack_rect = enclosures.get("overpack_hot_cell", {}).get("rect_xy", [-3.0, -5.4, -0.5, -1.8])
         return {
+            "geometry": {key: self.facility_zones.get(key, {}) for key in
+                         ("facility", "gates", "conveyors", "enclosures", "cells", "pallet_zones", "storage_zones", "vision_cameras")},
             "x_min": float(custom.get("x_min", x_min)),
             "x_max": float(custom.get("x_max", x_max)),
             "y_min": float(custom.get("y_min", y_min)),

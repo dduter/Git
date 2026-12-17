@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import base64
 import math
 from pathlib import Path
 import queue
@@ -612,6 +613,14 @@ class NuclearManagerNode(Node):
             data = json.loads(msg.data)
             path = str(data.get("path") or data.get("image") or "")
             reason = str(data.get("reason") or data.get("viewpoint") or "ALERT")
+            encoded = data.get("png_base64")
+            if path and isinstance(encoded, str) and len(encoded) <= 12 * 1024 * 1024:
+                image = base64.b64decode(encoded, validate=True)
+                if image.startswith(b"\x89PNG\r\n\x1a\n") and len(image) <= 8 * 1024 * 1024:
+                    self._facility_snapshot_dir.mkdir(parents=True, exist_ok=True)
+                    local = self._facility_snapshot_dir / Path(path).name
+                    local.write_bytes(image)
+                    path = str(local)
         except Exception:
             path = str(msg.data)
             reason = "ALERT"

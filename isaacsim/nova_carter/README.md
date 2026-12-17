@@ -120,3 +120,7 @@ patrol_link.step(patrol_rt, dt_step, sim_now)
 - **KnowNo (*Conformal Abstention*) — 자가 재확인 트리거 변형**: 사전 데이터셋으로 보정한 불확실성 임계값을 넘으면 바로 사람에게 묻지 않고 **예정 경로 내 추가 증거 수집**을 먼저 자동 실행하며, 그래도 모호할 때만 `판정 보류`로 관제에 넘깁니다.
 - **Temporal Knowledge Graph + 객체 영속성 · LightRAG (*arXiv:2410.05779*)**: SQLite에서 `last_seen`·시간 감쇠 신뢰도를 계산하고, 로그 추가 시 증분 갱신만 수행하며 조회 시 저수준(특정 드럼·팔레트)과 고수준(구역·기간별 반복 패턴)을 함께 검색합니다.
 - **System 1 / System 2 분리 및 배제 대상**: 1차 정형 판정은 CPU 규칙·그래프 질의(또는 Laya 같은 경량 분류기)로 즉시 처리하고 LLM은 이상 설명·Q&A에만 비동기로 씁니다. GPU 점유가 큰 3DGS/NeRF 기반 NBV(`NeU-NBV`, `ActiveGS`), GNN 예측기, 대형 VLM 상시 추론은 제외합니다.
+
+### 별도 PC에서 순찰 스냅샷 보기
+
+`ros_control.py`는 촬영 완료 이벤트에 8 MiB 이하 PNG의 `png_base64`를 포함합니다. 중앙 매니저가 이를 자기 스냅샷 폴더에 저장하므로 관제 PC와 시뮬레이션 PC가 달라도 통합 관제의 순찰 스냅샷을 볼 수 있습니다. 연속 카메라를 켜지는 않습니다.

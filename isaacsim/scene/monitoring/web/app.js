@@ -3,6 +3,8 @@
 // 팔레트 자리(yard) 가 옵니다. 탭은 분류(검사 · 게이트) · 적재(ARM #1 · Forklift C) · 재포장(ARM #2 · ARM #3) 이고 주소의 #classify ·
 // #pallet · #repack 로 기억합니다.
 "use strict";
+const MONITOR_BASE = location.pathname.startsWith("/inspection/") ? "/inspection" : "";
+function monitorUrl(url) { return url && url.startsWith("/") ? MONITOR_BASE + url : url; }
 
 const KIND = { intermediate: "중준위", low: "저준위", recheck: "재검출 필요", unknown: "판단 불가" };
 const CAMERA = { gate: "게이트 D455", entrance: "입구 D455" };
@@ -43,7 +45,7 @@ function kindChip(kind) {
   return `<span class="chip"><span class="kdot k-${lane}" aria-hidden="true"></span>${esc(KIND[kind] || "라벨 미판독")}</span>`;
 }
 function img(src, alt, cls = "") {
-  return src ? `<img src="${esc(src)}" alt="${esc(alt)}"${cls ? ` class="${cls}"` : ""}>` : "";
+  return src ? `<img src="${esc(monitorUrl(src))}" alt="${esc(alt)}"${cls ? ` class="${cls}"` : ""}>` : "";
 }
 function viewName(v) {
   const cam = CAMERA[v.camera] || v.camera || "카메라";
@@ -594,11 +596,11 @@ function updateLive(frame) {
   if (fig.loading) fig.next = frame.url;        // 앞 프레임을 받는 중이면 가장 최근 것만 기억
   else load(fig, frame.url);
 }
-function load(fig, url) { fig.loading = true; fig.img.src = url; }
+function load(fig, url) { fig.loading = true; fig.img.src = monitorUrl(url); }
 
 // ------------------------------------------------------------------ 이벤트
 function connect() {
-  const es = new EventSource("/events");
+  const es = new EventSource(monitorUrl("/events"));
   es.addEventListener("open", () => { S.sse = "open"; render(); });
   es.addEventListener("error", () => { S.sse = "error"; render(); });   // 브라우저가 알아서 다시 연결합니다
   es.addEventListener("state", (e) => {
