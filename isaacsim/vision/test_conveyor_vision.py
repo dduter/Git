@@ -22,9 +22,9 @@ def test_fake_backend_drives_conveyor_router_and_matches_drum_inspection_schema(
     assert not pipe.requires_camera_frame
 
     specs = [
-        DrumSpecInput("VISION_ILW_01", legal_grade="A", dose_msvh=0.85, surface_bq_cm2=0.2, damaged=False),
-        DrumSpecInput("VISION_LLW_02", legal_grade="B", dose_msvh=0.18, surface_bq_cm2=0.1, damaged=False),
-        DrumSpecInput("VISION_DMG_03", legal_grade="A", dose_msvh=3.20, surface_bq_cm2=0.5, damaged=True),
+        DrumSpecInput("VISION_ILW_01", legal_grade="B", dose_msvh=0.85, surface_bq_cm2=0.2, damaged=False),
+        DrumSpecInput("VISION_LLW_02", legal_grade="A", dose_msvh=0.18, surface_bq_cm2=0.1, damaged=False),
+        DrumSpecInput("VISION_DMG_03", legal_grade="B", dose_msvh=3.20, surface_bq_cm2=0.5, damaged=True),
     ]
     for sp in specs:
         router.inject_drum(sp)
@@ -64,7 +64,7 @@ def test_fake_backend_drives_conveyor_router_and_matches_drum_inspection_schema(
     ):
         assert k in msg
     assert msg["dose_grade"] == "OUT_OF_RANGE"
-    assert msg["label_grade"] == "A"
+    assert msg["label_grade"] == "B"
 
 
 def test_ros2_backend_passive_and_external_payload_normalization():

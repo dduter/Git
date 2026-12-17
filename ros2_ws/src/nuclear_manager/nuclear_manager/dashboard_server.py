@@ -426,6 +426,34 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: rgba(15, 23, 42, 0.84); color: #e2e8f0; border: 1px solid var(--border-strong);
   }
   .map-legend-chip .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
+  .map-popover {
+    position: absolute; z-index: 25; min-width: 196px; max-width: 268px;
+    padding: 9px 11px; border-radius: 8px;
+    background: var(--panel); color: var(--text);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+    font-size: 11.5px; line-height: 1.45;
+  }
+  .map-popover-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border);
+    font-weight: 800; font-size: 12px;
+  }
+  .map-popover-title { display: flex; align-items: center; gap: 6px; }
+  .map-popover-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+  .map-popover-close {
+    background: none; border: none; color: var(--muted); cursor: pointer;
+    font-size: 14px; font-weight: 800; line-height: 1; padding: 0 2px;
+  }
+  .map-popover-close:hover { color: var(--text); }
+  .map-popover-row {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+    padding: 2px 0;
+  }
+  .map-popover-lbl { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .map-popover-val { font-weight: 700; text-align: right; word-break: break-word; }
+  .map-popover-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+  .map-popover-badges .badge { font-size: 10px; padding: 1px 6px; }
 
   .cam-wrap {
     position: relative; width: 100%; flex: 1; min-height: 170px;
@@ -447,6 +475,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .b-warn { background: var(--sig-warn-bg); color: var(--sig-warn-text); border: 1.5px dashed var(--sig-warn); }
   .b-bad { background: var(--sig-crit-bg); color: var(--sig-crit-text); border: 1.5px solid var(--sig-crit); }
+  .btn-crit {
+    background: var(--sig-crit-bg) !important;
+    color: var(--sig-crit-text) !important;
+    border: 1.5px solid var(--sig-crit) !important;
+    font-weight: 800;
+  }
+  .btn-crit.active {
+    background: var(--sig-crit) !important;
+    color: #ffffff !important;
+  }
 
   .zone-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
   .zone-box { background: var(--panel-inner); border: 1px solid var(--border); border-radius: 6px; padding: 8px; text-align: center; }
@@ -683,7 +721,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="modal-field">
       <label for="mockDrumPreset">모의 드럼 검사 시나리오</label>
       <select id="mockDrumPreset">
-        <option value="PASS_A">정상 중준위 드럼 (A구역)</option>
+        <option value="PASS_A">정상 저준위 드럼 (A구역)</option>
+        <option value="PASS_B">정상 중준위 드럼 (B구역)</option>
         <option value="RECLASS">라벨 불일치 정정 (실측 기준 재분류)</option>
         <option value="DECON_CONTAM">외관 정상 · 표면오염 (밀폐 제염부스 투입)</option>
         <option value="FAIL_LEAK">외관 누설 불량 (우회 · 320L 격리)</option>
@@ -743,12 +782,18 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="head-right">
         <button id="btnMapFull" class="btn-size active" onclick="focusMapRegion('full')" title="시설 전체 보기 (휠 확대 · 드래그 이동)">전체</button>
         <button id="btnMapIntake" class="btn-size" onclick="focusMapRegion('intake')" title="반입 컨베이어 · 비전 검사 · ARM #1 적재 확대">반입·분류</button>
-        <button id="btnMapHotcell" class="btn-size" onclick="focusMapRegion('hotcell')" title="제염부스 · 오버팩 핫셀 ARM #2/#3 확대">오버팩</button>
+        <button id="btnMapHotcell" class="btn-size" onclick="focusMapRegion('hotcell')" title="제염부스 · 오버팩(핫셀) ARM #2/#3 확대">오버팩(핫셀)</button>
         <button id="btnMapStorage" class="btn-size" onclick="focusMapRegion('storage')" title="청정·격리 저장고 · 에어록 확대">저장고</button>
-        <button id="btnMapPatrol" class="btn-size" onclick="focusMapRegion('patrol')" title="순찰로봇 현재 위치 중심 확대">순찰 추적</button>
+        <button id="btnMapPatrol" class="btn-size" onclick="focusMapRegion('patrol')" title="순찰로봇 현재 위치 중심 확대">순찰로봇</button>
         <span class="hint" id="gateHolder">차폐문 인터록 개방</span>
         <button id="btnClearLanes" class="btn-size" onclick="postAction('/api/clear_lanes', {})" title="장애물로 차단 표시된 이송로 해제">통로차단 해제</button>
         <button id="btnPatrolSnap" class="btn-size" onclick="postAction('/api/facility/snapshot', {reason:'SCADA_OPERATOR'})" title="순찰로봇 On-Demand 1프레임 스냅샷 촬영 (평시 GPU 0%)">순찰 스냅샷</button>
+        <select id="patrolRouteSelect" title="순찰 대상 구역 선택">
+          <option value="ALL">전체 저장고</option>
+          <option value="CLEAN">저·중준위 저장고</option>
+          <option value="QUARANTINE">격리 저장고</option>
+        </select>
+        <button id="btnDispatchPatrol" class="btn-primary" onclick="dispatchSelectedPatrol()" title="선택 구역으로 무인 순찰로봇 출동 지령">순찰</button>
       </div>
     </div>
     <div class="map-wrap">
@@ -766,26 +811,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <span><i class="dot" style="background:#ef4444;"></i>이상</span>
       </div>
       <div class="map-hint-chip" id="mapZoomBadge">1.0× · 휠 확대 / 드래그 이동</div>
-    </div>
-    <div class="kpis">
-      <div class="kpi">
-        <div class="lbl">순찰로봇 상태<span class="term-sub">현재 구역 및 상태</span></div>
-        <div class="val" id="kpiPatrolMini" style="font-size:13px;">대기</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">지게차 상태<span class="term-sub">현재 구역 및 이송 상태</span></div>
-        <div class="val" id="kpiForkliftMini" style="font-size:13px;">대기</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">순찰 공간선량률 (mSv/h)<span class="term-sub">하단/상단 실시간 계측</span></div>
-        <div class="val" id="kpiAlara" style="font-size:13px;">(하) 0.000 (상) 0.000</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">보관소 적재 · 검사<span class="term-sub">실제 적재 슬롯 / 인수검사</span></div>
-        <div class="val" id="kpiDrums" style="font-size:13px;">0건 (0 / 0)</div>
-        <div id="kpiConv" style="display:none;">0.0 kg / 0.00 mSv/h</div>
-        <div id="kpiBlocked" style="display:none;">없음</div>
-      </div>
+      <div id="mapPopover" class="map-popover" style="display:none;" onclick="event.stopPropagation()"></div>
     </div>
   </section>
 
@@ -823,7 +849,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="head-right">
         <button class="btn-size active" id="dbFilterAll" onclick="setDbFilter('ALL')">전체</button>
-        <button class="btn-size" id="dbFilterAlarm" onclick="setDbFilter('ALARM')">불일치</button>
+        <button class="btn-size btn-crit" id="dbFilterAlarm" onclick="setDbFilter('ALARM')">불일치</button>
         <button class="btn-size" id="dbFilterA" onclick="setDbFilter('A')">A구역</button>
         <button class="btn-size" id="dbFilterB" onclick="setDbFilter('B')">B구역</button>
         <button class="btn-size" id="dbFilterQ" onclick="setDbFilter('Q')">격리구역</button>
@@ -834,60 +860,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <table class="db-table">
         <thead>
           <tr>
-            <th>일련번호 (DB)</th>
+            <th>드럼 일련번호</th>
             <th>팔레트 일련번호</th>
             <th>등록 위치</th>
-            <th>단</th>
-            <th>등록 준위</th>
-            <th>DB 기준 선량 (허용)</th>
+            <th>준위</th>
+            <th>선량 (0.50 ~ 2.00)</th>
             <th>순찰 검출 비교</th>
           </tr>
         </thead>
         <tbody id="storageDbBody">
-          <tr><td colspan="7" style="color:var(--muted);">DB 등록 목록 로딩 중...</td></tr>
+          <tr><td colspan="6" style="color:var(--muted);">DB 등록 목록 로딩 중...</td></tr>
         </tbody>
       </table>
     </div>
   </section>
 
-  <!-- 2행 좌: 무인 순찰로봇 감시 -->
-  <section class="card card-row-2" data-widget-id="patrol">
-    <div class="card-head">
-      <div class="card-title">
-        무인 순찰로봇 감시<span class="term-inline">Nova Carter 안전 상태</span>
-      </div>
-      <div class="head-right">
-        <select id="patrolRouteSelect" title="순찰 대상 구역 선택">
-          <option value="DEFAULT">표준 순찰 (A·B·Q2·Q1)</option>
-          <option value="QUARANTINE">격리구역 집중 (Q1·Q2)</option>
-          <option value="ALL">전 구역 순찰 (A·B·C·Q2·Q1)</option>
-        </select>
-        <button id="btnDispatchPatrol" class="btn-primary" onclick="dispatchSelectedPatrol()" title="선택 구역으로 무인 순찰로봇 출동 지령">순찰 출동</button>
-      </div>
-    </div>
-    <div class="badge-row" id="patrolBadges"></div>
-    <div class="kpis" style="grid-template-columns: repeat(2, 1fr);">
-      <div class="kpi">
-        <div class="lbl">제어상태 (FSM) / 제한속도<span class="term-sub">현재 동작 단계 및 속도 상한</span></div>
-        <div class="val" id="pFsm" style="font-size:13.5px;">연결 대기</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">배터리 / 지도 좌표 (map)<span class="term-sub">전원 잔량 및 시설 내 위치</span></div>
-        <div class="val" id="pBat" style="font-size:13.5px;">100%</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">공간선량률<span class="term-sub">순찰 위치 주변 방사선 세기</span></div>
-        <div class="val" id="pDose" style="font-size:13.5px;">0.0000 mSv/h</div>
-      </div>
-      <div class="kpi">
-        <div class="lbl">순찰 누적 피폭선량<span class="term-sub">운행 중 누적된 방사선량</span></div>
-        <div class="val" id="pCum" style="font-size:13.5px;">0.000000 mSv</div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 2행 우: 운전 · 안전 이력 기록 -->
-  <section class="card card-row-2" data-widget-id="alerts">
+  <!-- 2행: 운전 · 안전 이력 기록 -->
+  <section class="card card-span-2 card-row-2" data-widget-id="alerts">
     <div class="card-head">
       <div class="card-title">
         운전 · 안전 이력 기록<span class="term-inline">사건 로그 및 스냅샷 저장소</span>
@@ -1126,7 +1115,7 @@ const SOURCE_KO = {
   DECON_BOOTH: '밀폐제염실',
 };
 const ZONE_KO = {
-  A: 'A 저장고(중준위)', B: 'B 저장고(저준위)', C: 'C 저장고(극저준위)',
+  A: 'A 저장고(저준위)', B: 'B 저장고(중준위)', C: 'C 저장고(극저준위)',
   Q1: 'Q1 격리저장고', Q2: 'Q2 예비격리',
   CLEAN_LANE: '청정 이송로', QUARANTINE_LANE: '격리 이송로',
   FACILITY: '시설 전체', nova_carter: '순찰로봇',
@@ -1238,11 +1227,11 @@ async function openLatestIncidentsModal() {
 function dispatchSelectedPatrol() {
   const val = document.getElementById('patrolRouteSelect').value;
   const map = {
-    DEFAULT: ['A', 'B', 'Q2', 'Q1'],
+    ALL: ['A', 'B', 'Q1', 'Q2'],
     QUARANTINE: ['Q1', 'Q2'],
-    ALL: ['A', 'B', 'C', 'Q2', 'Q1'],
+    CLEAN: ['A', 'B'],
   };
-  postAction('/api/patrol', { zones: map[val] || map.DEFAULT });
+  postAction('/api/patrol', { zones: map[val] || map.ALL });
 }
 function injectSelectedMockDrum() {
   const preset = document.getElementById('mockDrumPreset').value || 'PASS_A';
@@ -1390,7 +1379,7 @@ function drawFacilityMap(ctx, W, H, st) {
   }
   wall('y',fac.central_wall_x_m,lay.y_min,lay.y_max);
   wall('x',fac.storage_divider_y_m,fac.central_wall_x_m,lay.x_max);
-  const names={decon_booth:'제염 부스',overpack_hot_cell:'재포장 핫셀',patrol_airlock:'순찰 에어록'};
+  const names={decon_booth:'제염 부스',overpack_hot_cell:'오버팩(핫셀)',patrol_airlock:'순찰 에어록'};
   for(const [id,e] of Object.entries(g.enclosures||{})) if(e.rect_xy){box(e.rect_xy,'#8b93b2',light?'#e9eef5':'#202a3d');label(e.rect_xy[0],e.rect_xy[3],names[id]||id);}
   for(const [id,z] of Object.entries(g.storage_zones||{})) {
     const placed=z.slots_xy||[];
@@ -1437,6 +1426,9 @@ function showWorkspace(tab) {
 
 let _mapViewMode = 'full';
 let _dbFilter = 'ALL';
+let _mapSelection = null;
+let _mapPopover = null;
+let _mapHitTargets = [];
 const _mapCam = {
   zoom: 1.0,
   cx: 21.6,
@@ -1444,6 +1436,9 @@ const _mapCam = {
   region: 'full',
   followPatrol: false,
   dragging: false,
+  moved: false,
+  downPx: 0,
+  downPy: 0,
   lastPx: 0,
   lastPy: 0,
   scalePx: 14.0,
@@ -1522,6 +1517,148 @@ function zoomMapBy(factor, anchorCanvasX, anchorCanvasY) {
   if (_latestStatus) drawMap(_latestStatus);
 }
 
+function _distToSeg(px, py, x0, y0, x1, y1) {
+  const dx = x1 - x0, dy = y1 - y0;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-6) return Math.hypot(px - x0, py - y0);
+  const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / l2));
+  return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+}
+
+function _hitTestMap(mx, my) {
+  for (let i = _mapHitTargets.length - 1; i >= 0; i--) {
+    const t = _mapHitTargets[i];
+    if (t.type === 'circle') {
+      if (Math.hypot(mx - t.x, my - t.y) <= t.r) return t;
+    } else if (t.type === 'rect') {
+      if (mx >= t.x && mx <= t.x + t.w && my >= t.y && my <= t.y + t.h) return t;
+    } else if (t.type === 'polyline' && Array.isArray(t.pts)) {
+      for (let j = 1; j < t.pts.length; j++) {
+        if (_distToSeg(mx, my, t.pts[j - 1][0], t.pts[j - 1][1], t.pts[j][0], t.pts[j][1]) <= t.r) return t;
+      }
+    }
+  }
+  return null;
+}
+
+function clearMapSelection() {
+  _mapSelection = null;
+  if (_latestStatus) { drawMap(_latestStatus); renderStorageDb(_latestStatus); }
+}
+
+function closeMapPopover() {
+  _mapPopover = null;
+  const el = document.getElementById('mapPopover');
+  if (el) el.style.display = 'none';
+  if (_latestStatus) drawMap(_latestStatus);
+}
+
+function renderMapPopover(st) {
+  const el = document.getElementById('mapPopover');
+  const c = document.getElementById('mapCanvas');
+  if (!el || !c) return;
+  if (!_mapPopover || !st) { el.style.display = 'none'; return; }
+
+  const pipeJobs = (st.robots && st.robots.pipeline_jobs) || {};
+  const p = (st.robots && st.robots.patrol_status) || {};
+  let dotCol = '#94a3b8';
+  let bodyHtml = '';
+
+  if (_mapPopover.kind === 'patrol') {
+    const isFault = p.estop_latched || !st.patrol_comm_ok || p.in_keepout;
+    const isYield = String(p.fsm_state || '').includes('YIELD') || String(p.fsm_state || '').includes('REFUGE');
+    dotCol = isFault ? '#ef4444' : (isYield ? '#f59e0b' : _robotStateColor(p.fsm_state || (pipeJobs.nova_carter || {}).state, '#94a3b8'));
+    bodyHtml = `
+      <div class="map-popover-row"><span class="map-popover-lbl">배터리</span><span class="map-popover-val">${Number(p.battery_pct || 0).toFixed(1)}%</span></div>
+      <div class="map-popover-row"><span class="map-popover-lbl">공간선량률</span><span class="map-popover-val">${Number(p.latest_dose_msvh || 0).toFixed(4)} mSv/h</span></div>
+      <div class="map-popover-row"><span class="map-popover-lbl">누적 피폭선량</span><span class="map-popover-val">${Number(p.cumulative_msv || 0).toFixed(6)} mSv</span></div>
+      <div class="map-popover-badges">
+        <span class="badge ${st.patrol_comm_ok ? '' : 'b-bad'}">통신 ${st.patrol_comm_ok ? '정상' : '두절'}</span>
+        <span class="badge ${p.lidar_ok ? '' : 'b-bad'}">라이다 ${p.lidar_ok ? '정상' : '이상'}</span>
+        <span class="badge ${p.amcl_ok ? '' : 'b-bad'}">위치추정 ${p.amcl_ok ? '정상' : '이상'}</span>
+        <span class="badge ${p.in_keepout ? 'b-bad' : ''}">방호경계 ${p.in_keepout ? '이탈' : '안전'}</span>
+        <span class="badge ${p.estop_latched ? 'b-bad' : ''}">비상정지 ${p.estop_latched ? '작동' : '해제'}</span>
+      </div>`;
+  } else if (_mapPopover.kind === 'forklift') {
+    const fJob = pipeJobs.forklift_b || {};
+    dotCol = _robotStateColor(fJob.state, '#94a3b8');
+    const gateHeld = st.active_gate_holder === 'forklift_b' ? '점유 중' : '미점유';
+    const target = fJob.drum_id || fJob.detail || '없음';
+    bodyHtml = `
+      <div class="map-popover-row"><span class="map-popover-lbl">차폐문 인터록</span><span class="map-popover-val">${escHtml(gateHeld)}</span></div>
+      <div class="map-popover-row"><span class="map-popover-lbl">처리 대상</span><span class="map-popover-val">${escHtml(target)}</span></div>`;
+  } else if (_mapPopover.kind === 'arm') {
+    const job = pipeJobs[_mapPopover.jobKey] || {};
+    dotCol = _robotStateColor(job.state, '#94a3b8');
+    const target = job.drum_id || job.detail || '없음';
+    bodyHtml = `
+      <div class="map-popover-row"><span class="map-popover-lbl">작업 대상</span><span class="map-popover-val">${escHtml(target)}</span></div>`;
+  } else if (_mapPopover.kind === 'conveyor') {
+    const segId = _mapPopover.segId || 'intake_mainline';
+    const facConv = (st.facility_automation && st.facility_automation.conveyor) || {};
+    const rc = facConv.route_counts || {};
+    const mode = _conveyorSegmentState(st, segId);
+    dotCol = mode === 'ESTOP' ? '#ef4444' : (mode === 'HOLD' ? '#f59e0b' : (mode === 'ACTIVE' ? '#22c55e' : '#94a3b8'));
+    const cv = st.conveyor || {};
+    const processed = Number((st.stats && st.stats.processed) || 0);
+    const reasons = [];
+    if (st.backpressure_hold) reasons.push(st.backpressure_reason || '역압 대기');
+    if (facConv.lane_b_feed_paused) reasons.push('B라인 일시정지');
+    if (facConv.belt_hold) reasons.push('벨트 일시정지');
+    if (Array.isArray(st.blocked_lanes) && st.blocked_lanes.length) reasons.push(st.blocked_lanes.map(koZone).join(', ') + ' 차단');
+    const reasonText = reasons.length ? reasons.join(' · ') : '없음';
+    if (segId === 'pallet_supply') {
+      const rem = facConv.empty_stack_remaining != null ? `${Number(facConv.empty_stack_remaining)}장` : '-';
+      const exch = facConv.active_forklift_exchange ? `${facConv.active_forklift_exchange.grade}구역 · ${facConv.active_forklift_exchange.stage}` : '없음';
+      bodyHtml = `
+        <div class="map-popover-row"><span class="map-popover-lbl">대기 팔레트 잔량</span><span class="map-popover-val">${escHtml(rem)}</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">교체 작업</span><span class="map-popover-val">${escHtml(exch)}</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">역압 · 통로차단</span><span class="map-popover-val">${escHtml(reasonText)}</span></div>`;
+    } else if (segId === 'enclosed_bypass_tunnel') {
+      bodyHtml = `
+        <div class="map-popover-row"><span class="map-popover-lbl">우회 누적</span><span class="map-popover-val">${Number(rc.HIGH_DOSE_BYPASS || 0)}건</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">핫셀 대기 드럼</span><span class="map-popover-val">${escHtml(facConv.ready_hotcell_drum_id || '없음')}</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">역압 · 통로차단</span><span class="map-popover-val">${escHtml(reasonText)}</span></div>`;
+    } else if (segId.startsWith('decon_')) {
+      const deconCnt = Number(rc.SURFACE_DECON || 0) + Number(rc.DECON_PASS || 0) + Number(rc.DECON_FAIL || 0);
+      bodyHtml = `
+        <div class="map-popover-row"><span class="map-popover-lbl">제염 경유 누적</span><span class="map-popover-val">${deconCnt}건</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">역압 · 통로차단</span><span class="map-popover-val">${escHtml(reasonText)}</span></div>`;
+    } else if (segId === 'south_overpack_lane') {
+      const opDrum = facConv.ready_hotcell_drum_id || (pipeJobs.kuka_overpack && pipeJobs.kuka_overpack.drum_id) || '없음';
+      bodyHtml = `
+        <div class="map-popover-row"><span class="map-popover-lbl">처리 드럼</span><span class="map-popover-val">${escHtml(opDrum)}</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">역압 · 통로차단</span><span class="map-popover-val">${escHtml(reasonText)}</span></div>`;
+    } else {
+      bodyHtml = `
+        <div class="map-popover-row"><span class="map-popover-lbl">투입 중량 · 선량률</span><span class="map-popover-val">${Number(cv.weight_kg || 0).toFixed(1)} kg · ${Number(cv.dose_msvh || 0).toFixed(2)} mSv/h</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">검사 처리</span><span class="map-popover-val">${processed}건</span></div>
+        <div class="map-popover-row"><span class="map-popover-lbl">역압 · 통로차단</span><span class="map-popover-val">${escHtml(reasonText)}</span></div>`;
+    }
+  }
+
+  el.innerHTML = `<div class="map-popover-head">
+      <span class="map-popover-title"><i class="map-popover-dot" style="background:${dotCol};"></i>${escHtml(_mapPopover.title)}</span>
+      <button type="button" class="map-popover-close" onclick="closeMapPopover()" title="닫기">&times;</button>
+    </div>${bodyHtml}`;
+  el.style.display = 'block';
+
+  const wrap = el.parentElement;
+  const cRect = c.getBoundingClientRect();
+  const wrapW = wrap ? wrap.clientWidth : cRect.width;
+  const wrapH = wrap ? wrap.clientHeight : cRect.height;
+  const ax = Number(_mapPopover.anchorX || 0) * (cRect.width / Math.max(1, c.width));
+  const ay = Number(_mapPopover.anchorY || 0) * (cRect.height / Math.max(1, c.height));
+  const pw = el.offsetWidth || 210;
+  const ph = el.offsetHeight || 90;
+  let left = ax + 18;
+  if (left + pw > wrapW - 8) left = ax - pw - 18;
+  left = Math.max(8, Math.min(wrapW - pw - 8, left));
+  const top = Math.max(8, Math.min(wrapH - ph - 8, ay - ph * 0.5));
+  el.style.left = `${Math.round(left)}px`;
+  el.style.top = `${Math.round(top)}px`;
+}
+
 function _initMapInteraction() {
   const c = document.getElementById('mapCanvas');
   if (!c || c._panZoomBound) return;
@@ -1536,12 +1673,23 @@ function _initMapInteraction() {
   c.addEventListener('mousedown', e => {
     if (e.button !== 0) return;
     _mapCam.dragging = true;
+    _mapCam.moved = false;
+    _mapCam.downPx = e.clientX;
+    _mapCam.downPy = e.clientY;
     _mapCam.lastPx = e.clientX;
     _mapCam.lastPy = e.clientY;
     c.classList.add('dragging');
   });
+  c.addEventListener('mousemove', e => {
+    if (_mapCam.dragging) return;
+    const rect = c.getBoundingClientRect();
+    const mx = (e.clientX - rect.left) * (c.width / Math.max(1, rect.width));
+    const my = (e.clientY - rect.top) * (c.height / Math.max(1, rect.height));
+    c.style.cursor = _hitTestMap(mx, my) ? 'pointer' : '';
+  });
   window.addEventListener('mousemove', e => {
     if (!_mapCam.dragging) return;
+    if (Math.hypot(e.clientX - _mapCam.downPx, e.clientY - _mapCam.downPy) > 5) _mapCam.moved = true;
     const rect = c.getBoundingClientRect();
     const dx = (e.clientX - _mapCam.lastPx) * (c.width / Math.max(1, rect.width));
     const dy = (e.clientY - _mapCam.lastPy) * (c.height / Math.max(1, rect.height));
@@ -1559,6 +1707,38 @@ function _initMapInteraction() {
   window.addEventListener('mouseup', () => {
     if (_mapCam.dragging) { _mapCam.dragging = false; c.classList.remove('dragging'); }
   });
+  c.addEventListener('click', e => {
+    if (_mapCam.moved) return;
+    const rect = c.getBoundingClientRect();
+    const mx = (e.clientX - rect.left) * (c.width / Math.max(1, rect.width));
+    const my = (e.clientY - rect.top) * (c.height / Math.max(1, rect.height));
+    const hit = _hitTestMap(mx, my);
+    if (hit && hit.popover) {
+      if (_mapPopover && _mapPopover.key === hit.popover.key) {
+        _mapPopover = null;
+      } else {
+        const wx = _mapCam.cx + (mx - c.width * 0.5) / Math.max(0.1, _mapCam.scalePx);
+        const wy = _mapCam.cy - (my - c.height * 0.5) / Math.max(0.1, _mapCam.scalePx);
+        _mapPopover = Object.assign({}, hit.popover, {
+          anchorX: hit.popover.anchorX != null ? hit.popover.anchorX : mx,
+          anchorY: hit.popover.anchorY != null ? hit.popover.anchorY : my,
+          worldXy: hit.popover.kind === 'conveyor' ? [wx, wy] : null,
+        });
+      }
+      if (_latestStatus) drawMap(_latestStatus);
+      return;
+    }
+    if (hit && hit.selection) {
+      _mapPopover = null;
+      _mapSelection = (_mapSelection && _mapSelection.key === hit.selection.key) ? null : hit.selection;
+    } else if (_mapSelection || _mapPopover) {
+      _mapSelection = null;
+      _mapPopover = null;
+    } else {
+      return;
+    }
+    if (_latestStatus) { drawMap(_latestStatus); renderStorageDb(_latestStatus); }
+  });
   c.addEventListener('dblclick', e => {
     if (_mapCam.zoom > 2.2) { focusMapRegion('full'); return; }
     const rect = c.getBoundingClientRect();
@@ -1570,11 +1750,12 @@ function _initMapInteraction() {
 
 function setDbFilter(f) {
   _dbFilter = f || 'ALL';
+  _mapSelection = null;
   for (const [id, val] of [['dbFilterAll','ALL'],['dbFilterAlarm','ALARM'],['dbFilterA','A'],['dbFilterB','B'],['dbFilterQ','Q']]) {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('active', _dbFilter === val);
   }
-  if (_latestStatus) renderStorageDb(_latestStatus);
+  if (_latestStatus) { drawMap(_latestStatus); renderStorageDb(_latestStatus); }
 }
 
 function _collectPatrolFindings(st) {
@@ -1658,25 +1839,56 @@ function renderStorageDb(st) {
     const pills = [
       `<span class="badge">적재 드럼 ${drums.length}개</span>`,
     ];
-    if (alarmItems.length) {
-      pills.push(`<span class="badge b-bad">DB 불일치 검출 ${alarmItems.length}건</span>`);
-    } else if (Object.keys(byZone).length) {
-      pills.push(`<span class="badge b-bad">DB 불일치 검출 ${Object.keys(byZone).length}건</span>`);
-    } else {
-      pills.push(`<span class="badge">DB 불일치 검출 0건</span>`);
+    const mismatchCnt = alarmItems.length || Object.keys(byZone).length;
+    pills.push(`<span class="badge b-bad">DB 불일치 검출 ${mismatchCnt}건</span>`);
+    if (_mapSelection) {
+      const selTitle = _mapSelection.palletSerial
+        ? `${_mapSelection.label} (${_mapSelection.palletSerial})`
+        : _mapSelection.label;
+      pills.push(`<span class="badge" style="border-color:#38bdf8;color:#7dd3fc;">선택: ${escHtml(selTitle)} <button type="button" onclick="clearMapSelection()" style="margin-left:4px;background:none;border:none;color:#cbd5e1;cursor:pointer;font-weight:800;padding:0 2px;" title="지도 선택 해제">&times;</button></span>`);
     }
     banner.innerHTML = pills.join('');
   }
   let rows = enriched;
-  if (_dbFilter === 'ALARM') rows = rows.filter(r => r.isAlarm);
-  else if (_dbFilter === 'Q') rows = rows.filter(r => String(r.zone || '').startsWith('Q'));
-  else if (_dbFilter !== 'ALL') rows = rows.filter(r => r.zone === _dbFilter);
+  if (_mapSelection) {
+    if (_mapSelection.kind === 'slot') {
+      rows = rows.filter(r => r.slot_id === _mapSelection.slot_id);
+    } else if (_mapSelection.kind === 'room') {
+      if (_mapSelection.key === 'room:quarantine') rows = rows.filter(r => String(r.zone || '').startsWith('Q'));
+      else rows = rows.filter(r => !String(r.zone || '').startsWith('Q'));
+    } else if (_mapSelection.kind === 'dock') {
+      rows = [];
+    }
+  } else {
+    if (_dbFilter === 'ALARM') rows = rows.filter(r => r.isAlarm);
+    else if (_dbFilter === 'Q') rows = rows.filter(r => String(r.zone || '').startsWith('Q'));
+    else if (_dbFilter !== 'ALL') rows = rows.filter(r => r.zone === _dbFilter);
+  }
   rows = [...rows].sort((a, b) => (b.isAlarm - a.isAlarm) || a.slot_id.localeCompare(b.slot_id) || (a.tier - b.tier) || a.serial.localeCompare(b.serial));
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">해당 조건의 드럼 기록 없음</td></tr>';
+    if (_mapSelection) {
+      const statusTxt = _mapSelection.statusText || '대기중';
+      const locTxt = _mapSelection.slot_id
+        ? `${_mapSelection.slot_id} (${statusTxt})`
+        : `${_mapSelection.label} (${statusTxt})`;
+      const gradeTxt = _mapSelection.gradeLabel || '-';
+      const palTxt = _mapSelection.palletSerial ? `<strong>${escHtml(_mapSelection.palletSerial)}</strong>` : '-';
+      tbody.innerHTML = `<tr>
+        <td>-</td>
+        <td>${palTxt}</td>
+        <td><strong>${escHtml(locTxt)}</strong></td>
+        <td>${escHtml(gradeTxt)}</td>
+        <td>-</td>
+        <td><span class="db-pill">${escHtml(statusTxt)}</span></td>
+      </tr>`;
+    } else {
+      tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">해당 조건의 드럼 기록 없음</td></tr>';
+    }
     return;
   }
   tbody.innerHTML = rows.map(r => {
+    const isQuar = String(r.zone || '').startsWith('Q') || r.container_type === '320L_OVERPACK';
+    const regLoc = isQuar ? String(r.slot_id || '') : `${r.slot_id}-${r.tier}`;
     const lim = r.dose_min_msvh > 0 ? `${Number(r.dose_min_msvh).toFixed(2)}~${Number(r.dose_limit_msvh).toFixed(2)}` : `< ${Number(r.dose_limit_msvh).toFixed(2)}`;
     let detHtml = '<span class="db-pill">점검 대기</span>';
     let rowCls = '';
@@ -1692,8 +1904,7 @@ function renderStorageDb(st) {
     return `<tr class="${rowCls}">
       <td><strong>${escHtml(r.serial)}</strong></td>
       <td>${escHtml(r.pallet_serial || '-')}</td>
-      <td><strong>${escHtml(r.slot_id)}</strong></td>
-      <td>${r.tier}단</td>
+      <td><strong>${escHtml(regLoc)}</strong></td>
       <td>${escHtml(r.grade_label)}</td>
       <td>${Number(r.nominal_dose_msvh).toFixed(2)} mSv/h <span style="color:var(--muted);font-size:10px;">(${lim})</span></td>
       <td>${detHtml}</td>
@@ -1727,6 +1938,59 @@ function _doorIsOpen(doorsMap, key, fallbackStatus) {
   return fallbackStatus || 'CLOSED';
 }
 
+const _CONVEYOR_META = {
+  intake_mainline: { title: '본선 컨베이어' },
+  pallet_supply: { title: '팔레트 컨베이어' },
+  enclosed_bypass_tunnel: { title: '오버팩 컨베이어' },
+  decon_intake_branch: { title: '제염 컨베이어' },
+  decon_pass_return_branch: { title: '제염 성공 컨베이어' },
+  decon_fail_direct_branch: { title: '제염 실패 컨베이어' },
+  south_overpack_lane: { title: '오버팩 팔레트 컨베이어' },
+};
+
+function _conveyorSegmentState(st, segId) {
+  const s = String((st && st.safety_state) || '').toUpperCase();
+  if (s === 'ESTOP') return 'ESTOP';
+  const facConv = (st && st.facility_automation && st.facility_automation.conveyor) || {};
+  const pipeJobs = (st && st.robots && st.robots.pipeline_jobs) || {};
+  const activeDrums = Array.isArray(facConv.active_drums) ? facConv.active_drums : [];
+  const rc = facConv.route_counts || {};
+  const isBusy = (stStr) => Boolean(stStr && !['IDLE','STANDBY','READY','HOME','NONE','DONE'].includes(String(stStr).toUpperCase()));
+
+  if (segId && segId.startsWith('decon_')) {
+    if (facConv.decon_enabled !== true) return 'IDLE';
+    const hasDeconDrum = activeDrums.some(d => String(d.route || '').toUpperCase().includes('DECON'));
+    return (hasDeconDrum || isBusy((pipeJobs.decon_arm || {}).state)) ? 'ACTIVE' : 'IDLE';
+  }
+  if (segId === 'pallet_supply') {
+    return (facConv.active_forklift_exchange || isBusy((pipeJobs.kuka_sorter || {}).state)) ? 'ACTIVE' : 'IDLE';
+  }
+  if (segId === 'enclosed_bypass_tunnel') {
+    const hasBypass = activeDrums.some(d => {
+      const r = String(d.route || '').toUpperCase();
+      return r.includes('HIGH_DOSE') || r.includes('BYPASS') || r.includes('OVERPACK');
+    });
+    return (hasBypass || facConv.ready_hotcell_drum_id || isBusy((pipeJobs.kuka_overpack || {}).state)) ? 'ACTIVE' : 'IDLE';
+  }
+  if (segId === 'south_overpack_lane') {
+    return (isBusy((pipeJobs.kuka_overpack || {}).state) || facConv.ready_hotcell_drum_id) ? 'ACTIVE' : 'IDLE';
+  }
+  if ((st && st.backpressure_hold) || facConv.lane_b_feed_paused || facConv.belt_hold) return 'HOLD';
+  const mainActive = Boolean(facConv.running) || Boolean(facConv.scanner_active_drum_id) || Boolean(facConv.ready_clean_drum_id)
+    || activeDrums.some(d => String(d.route || '').toUpperCase().includes('CLEAN'))
+    || Object.values(rc).some(v => Number(v) > 0)
+    || Boolean(st && st.conveyor && Number(st.conveyor.weight_kg) > 0);
+  return mainActive ? 'ACTIVE' : 'IDLE';
+}
+
+function _conveyorColors(st, segId) {
+  const mode = _conveyorSegmentState(st, segId);
+  if (mode === 'ESTOP') return ['#5c2828', '#8c3b3b'];
+  if (mode === 'HOLD') return ['#5e4722', '#8a682c'];
+  if (mode === 'ACTIVE') return ['#264d3b', '#3a7056'];
+  return ['#334155', '#475569'];
+}
+
 function _robotStateColor(state, idleCol) {
   const s = String(state || '').toUpperCase();
   if (['FAILED', 'ESTOP_CANCELED', 'COMM_LOST', 'REJECTED', 'FAULT', 'ESTOP'].includes(s)) return '#ef4444';
@@ -1735,27 +1999,29 @@ function _robotStateColor(state, idleCol) {
   return idleCol || '#94a3b8';
 }
 
-function _drawRobotArmIcon(ctx, px, py, scale, yawDeg, label, showDetail, armColor) {
+function _drawRobotArmIcon(ctx, px, py, scale, yawDeg, label, showMid, showDetail, armColor, reachM) {
   const rad = (-Number(yawDeg || 0)) * Math.PI / 180;
-  const rBase = Math.max(4.5, scale * 0.42);
-  const armLen = Math.max(10, scale * 1.15);
+  const rReach = Math.max(1.0, Number(reachM || 2.4));
+  const rBase = Math.max(4.0, scale * (rReach < 2.2 ? 0.34 : 0.42));
+  const armLen = Math.max(8, scale * rReach * 0.50);
   const mainCol = armColor || '#94a3b8';
-  /* Working direction sector cone */
+  /* Working direction sector cone scaled to exact reach */
   const coneRgba = mainCol === '#ef4444' ? 'rgba(239,68,68,ALPHA)' : (mainCol === '#22c55e' ? 'rgba(34,197,94,ALPHA)' : (mainCol === '#f59e0b' ? 'rgba(245,158,11,ALPHA)' : 'rgba(148,163,184,ALPHA)'));
-  drawFovConeCanvas(ctx, px, py, rad, Math.max(18, scale * 1.9), 0.42, coneRgba);
+  drawFovConeCanvas(ctx, px, py, rad, Math.max(14, scale * rReach), 0.38, coneRgba);
   ctx.save();
   ctx.translate(px, py);
-  if (showDetail) {
-    ctx.beginPath(); ctx.arc(0, 0, scale * 2.2, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.22)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+  /* Exact reach envelope circle (always visible at mid/detail zoom, subtle monochrome) */
+  if (showMid || showDetail) {
+    ctx.beginPath(); ctx.arc(0, 0, scale * rReach, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
   }
   /* Pedestal square */
   ctx.fillStyle = '#334155'; ctx.strokeStyle = mainCol; ctx.lineWidth = 1.2;
   ctx.fillRect(-rBase * 1.15, -rBase * 1.15, rBase * 2.3, rBase * 2.3);
   ctx.strokeRect(-rBase * 1.15, -rBase * 1.15, rBase * 2.3, rBase * 2.3);
-  /* Articulated arm boom */
+  /* Articulated arm boom proportional to real reach */
   ctx.rotate(rad);
-  ctx.strokeStyle = mainCol; ctx.lineWidth = Math.max(3, scale * 0.24); ctx.lineCap = 'round';
+  ctx.strokeStyle = mainCol; ctx.lineWidth = Math.max(2.6, scale * (rReach < 2.2 ? 0.20 : 0.24)); ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(armLen * 0.65, 0); ctx.lineTo(armLen, 0); ctx.stroke();
   /* Shoulder & elbow joints */
   ctx.fillStyle = mainCol;
@@ -1764,19 +2030,19 @@ function _drawRobotArmIcon(ctx, px, py, scale, yawDeg, label, showDetail, armCol
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath(); ctx.arc(armLen * 0.65, 0, rBase * 0.42, 0, Math.PI * 2); ctx.fill();
   /* Gripper fork pointing in working direction */
-  ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.6;
+  ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(armLen, 0); ctx.lineTo(armLen + 4, -3);
-  ctx.moveTo(armLen, 0); ctx.lineTo(armLen + 4, 3);
+  ctx.moveTo(armLen, 0); ctx.lineTo(armLen + 3.5, -2.8);
+  ctx.moveTo(armLen, 0); ctx.lineTo(armLen + 3.5, 2.8);
   ctx.stroke();
   ctx.restore();
-  if (label && showDetail) {
-    ctx.fillStyle = mainCol; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(label, px, py + rBase + 11); ctx.textAlign = 'left';
+  if (label && showMid) {
+    ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(showDetail ? `${label} (${rReach.toFixed(2)}m)` : label, px, py + rBase + 11); ctx.textAlign = 'left';
   }
 }
 
-function _drawConveyorBelt(ctx, pts, widthPx, colorRail, colorBelt, arrows) {
+function _drawConveyorBelt(ctx, pts, widthPx, colorRail, colorBelt, arrows, stepPx) {
   if (!pts || pts.length < 2) return;
   ctx.save();
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
@@ -1784,37 +2050,39 @@ function _drawConveyorBelt(ctx, pts, widthPx, colorRail, colorBelt, arrows) {
   ctx.strokeStyle = colorRail; ctx.lineWidth = widthPx + 3.5;
   ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
   /* Inner belt */
-  ctx.strokeStyle = colorBelt; ctx.lineWidth = Math.max(2.5, widthPx - 1.5);
+  const innerW = Math.max(2.5, widthPx - 1.5);
+  ctx.strokeStyle = colorBelt; ctx.lineWidth = innerW;
   ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
-  /* Roller cross-ribs & flow chevrons */
+  if (arrows === false) { ctx.restore(); return; }
+  /* Wide, dark directional chevrons touching both inner belt edges, uniform spacing, skip corners */
   ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
+  const step = Math.max(18, Number(stepPx) || widthPx * 2.0);
+  const halfSpan = Math.max(2.0, innerW * 0.5);
+  const back = halfSpan * 0.32;
+  const front = halfSpan * 0.24;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
+  ctx.lineWidth = Math.max(1.2, Math.min(1.8, widthPx * 0.11));
   for (let i = 1; i < pts.length; i++) {
     const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
     const dist = Math.hypot(x1 - x0, y1 - y0);
-    if (dist < 4) continue;
+    const startPad = i > 1 ? Math.max(8, widthPx * 0.95) : Math.max(4, widthPx * 0.45);
+    const endPad = i < pts.length - 1 ? Math.max(8, widthPx * 0.95) : Math.max(4, widthPx * 0.45);
+    const usable = dist - startPad - endPad;
+    if (usable < Math.max(8, halfSpan * 1.4)) continue;
     const ux = (x1 - x0) / dist, uy = (y1 - y0) / dist;
     const nx = -uy, ny = ux;
-    const step = Math.max(8, widthPx * 0.95);
-    ctx.strokeStyle = 'rgba(255,255,255,0.20)'; ctx.lineWidth = 1;
-    for (let d = step * 0.5; d < dist - 2; d += step) {
+    const count = Math.max(1, Math.floor(usable / step) + 1);
+    const span = (count - 1) * step;
+    const offset = startPad + (usable - span) * 0.5;
+    for (let k = 0; k < count; k++) {
+      const d = offset + k * step;
       const cx = x0 + ux * d, cy = y0 + uy * d;
       ctx.beginPath();
-      ctx.moveTo(cx - nx * (widthPx * 0.36), cy - ny * (widthPx * 0.36));
-      ctx.lineTo(cx + nx * (widthPx * 0.36), cy + ny * (widthPx * 0.36));
+      ctx.moveTo(cx - ux * back - nx * halfSpan, cy - uy * back - ny * halfSpan);
+      ctx.lineTo(cx + ux * front, cy + uy * front);
+      ctx.lineTo(cx - ux * back + nx * halfSpan, cy - uy * back + ny * halfSpan);
       ctx.stroke();
-    }
-    if (arrows && dist > 16) {
-      const nArr = dist > 90 ? 2 : 1;
-      for (let a = 1; a <= nArr; a++) {
-        const t = a / (nArr + 1);
-        const mx = x0 + (x1 - x0) * t, my = y0 + (y1 - y0) * t;
-        ctx.strokeStyle = 'rgba(224,242,254,0.88)'; ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(mx - ux * 3.5 - nx * 3.5, my - uy * 3.5 - ny * 3.5);
-        ctx.lineTo(mx + ux * 3.5, my + uy * 3.5);
-        ctx.lineTo(mx - ux * 3.5 + nx * 3.5, my - uy * 3.5 + ny * 3.5);
-        ctx.stroke();
-      }
     }
   }
   ctx.restore();
@@ -1839,6 +2107,7 @@ function _drawPalletFrame(ctx, cx, cy, halfPx, strokeCol) {
 
 function drawDetailedFacilityMap(ctx, W, H, st) {
   _initMapInteraction();
+  _mapHitTargets = [];
   const theme = document.documentElement.getAttribute('data-theme') || 'dark';
   const isLight = theme === 'light';
   const isCB = theme === 'cb';
@@ -1871,7 +2140,7 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     _mapCam.cy += (Number(pPos[1]) - _mapCam.cy) * 0.25;
   }
 
-  const baseScale = Math.min((W - 24) / Math.max(1, xMax - xMin), (H - 28) / Math.max(1, yMax - yMin));
+  const baseScale = Math.min((W - 36) / Math.max(1, xMax - xMin), (H - 42) / Math.max(1, yMax - yMin));
   const scale = baseScale * _mapCam.zoom;
   /* Clamp center so facility stays inside canvas */
   const halfViewW = (W * 0.5) / scale;
@@ -1891,13 +2160,30 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   const showMid = scale >= 15.0;
   const showDetail = scale >= 22.0;
 
-  /* 1. Subtle Zone Floor Tints */
-  ctx.fillStyle = isLight ? 'rgba(241,245,249,0.65)' : 'rgba(30,41,59,0.42)';
+  /* 1. Monochrome Zone Floor Tints & Clickable Storage Halls */
+  ctx.fillStyle = isLight ? 'rgba(226,232,240,0.45)' : 'rgba(30,41,59,0.42)';
   ctx.fillRect(...rectW(xMin, yMin, cwX, yMax));
-  ctx.fillStyle = isLight ? 'rgba(14,165,233,0.06)' : 'rgba(14,165,233,0.08)';
-  ctx.fillRect(...rectW(cwX, swY, xMax, yMax));
-  ctx.fillStyle = isLight ? 'rgba(217,119,6,0.07)' : 'rgba(245,158,11,0.08)';
-  ctx.fillRect(...rectW(cwX, yMin, xMax, swY));
+  const rClean = rectW(cwX, swY, xMax, yMax);
+  ctx.fillStyle = isLight ? 'rgba(241,245,249,0.65)' : 'rgba(51,65,85,0.28)';
+  ctx.fillRect(...rClean);
+  const rQuar = rectW(cwX, yMin, xMax, swY);
+  ctx.fillStyle = isLight ? 'rgba(203,213,225,0.50)' : 'rgba(15,23,42,0.52)';
+  ctx.fillRect(...rQuar);
+  _mapHitTargets.push({
+    type: 'rect', x: rClean[0], y: rClean[1], w: rClean[2], h: rClean[3],
+    selection: { kind: 'room', key: 'room:clean', label: '저·중준위 저장고', statusText: '대기중', gradeLabel: '저·중준위 (A·B·C)' }
+  });
+  _mapHitTargets.push({
+    type: 'rect', x: rQuar[0], y: rQuar[1], w: rQuar[2], h: rQuar[3],
+    selection: { kind: 'room', key: 'room:quarantine', label: '격리 저장고', statusText: '대기중', gradeLabel: '격리구역 (Q1·Q2)' }
+  });
+  if (_mapSelection && _mapSelection.key === 'room:clean') {
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.0; ctx.setLineDash([6, 4]);
+    ctx.strokeRect(rClean[0] + 2, rClean[1] + 2, rClean[2] - 4, rClean[3] - 4); ctx.setLineDash([]);
+  } else if (_mapSelection && _mapSelection.key === 'room:quarantine') {
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.0; ctx.setLineDash([6, 4]);
+    ctx.strokeRect(rQuar[0] + 2, rQuar[1] + 2, rQuar[2] - 4, rQuar[3] - 4); ctx.setLineDash([]);
+  }
 
   /* 2. 2m Engineering Grid */
   ctx.strokeStyle = colGrid; ctx.lineWidth = 1;
@@ -1910,9 +2196,9 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   }
   ctx.stroke();
 
-  /* 3. Subtle Floor Lanes (Forklift corridor & storage aisles) */
+  /* 3. Subtle Monochrome Floor Lanes */
   ctx.save();
-  ctx.strokeStyle = isLight ? 'rgba(14,165,233,0.18)' : 'rgba(56,189,248,0.14)';
+  ctx.strokeStyle = isLight ? 'rgba(100,116,139,0.22)' : 'rgba(148,163,184,0.16)';
   ctx.lineWidth = Math.max(1.2, scale * 0.08);
   ctx.setLineDash([6, 6]);
   ctx.beginPath();
@@ -1929,21 +2215,21 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   const gGates = g.gates || lay.gates || {};
   const enc = g.enclosures || {};
 
-  /* 4. Enclosures: Decon Booth, Overpack Hot Cell (thick walls + lead glass + pedestals), Patrol Airlock */
+  /* 4. Monochrome Enclosures: Decon Booth, Overpack Hot Cell */
   const decon = enc.decon_booth;
   if (decon && Array.isArray(decon.rect_xy)) {
     const r = decon.rect_xy;
-    ctx.fillStyle = isLight ? 'rgba(14,165,233,0.14)' : 'rgba(14,165,233,0.16)';
+    ctx.fillStyle = isLight ? 'rgba(148,163,184,0.16)' : 'rgba(71,85,105,0.24)';
     ctx.fillRect(...rectW(r[0], r[1], r[2], r[3]));
-    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.6;
     ctx.strokeRect(...rectW(r[0], r[1], r[2], r[3]));
     if (Array.isArray(decon.turntable_xy)) {
       const [ttx, tty] = pt(decon.turntable_xy[0], decon.turntable_xy[1]);
       ctx.beginPath(); ctx.arc(ttx, tty, Math.max(4, scale * 0.52), 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(125,211,252,0.75)'; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.4; ctx.stroke();
     }
     if (showMid) {
-      ctx.fillStyle = '#7dd3fc'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillStyle = colMuted; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('제염', tx(0.5 * (r[0] + r[2])), ty(r[3] - 0.55)); ctx.textAlign = 'left';
     }
   }
@@ -1951,102 +2237,178 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   const hotcell = enc.overpack_hot_cell;
   if (hotcell && Array.isArray(hotcell.rect_xy)) {
     const r = hotcell.rect_xy;
-    ctx.fillStyle = isLight ? 'rgba(217,119,6,0.10)' : 'rgba(180,83,9,0.14)';
+    ctx.fillStyle = isLight ? 'rgba(148,163,184,0.14)' : 'rgba(51,65,85,0.28)';
     ctx.fillRect(...rectW(r[0], r[1], r[2], r[3]));
-    ctx.strokeStyle = '#d97706'; ctx.lineWidth = Math.max(2.5, scale * 0.36);
+    ctx.strokeStyle = '#64748b'; ctx.lineWidth = Math.max(2.5, scale * 0.36);
     ctx.strokeRect(...rectW(r[0], r[1], r[2], r[3]));
-    /* Lead-glass viewing window highlights on north/east wall */
-    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = Math.max(2, scale * 0.16);
+    /* Lead-glass viewing window highlight (monochrome bright edge) */
+    ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = Math.max(2, scale * 0.14);
     ctx.beginPath();
     ctx.moveTo(tx(r[0] + 1.8), ty(r[3])); ctx.lineTo(tx(r[2] - 1.8), ty(r[3]));
     ctx.stroke();
     /* 320L overpack pedestal & lid stand inside hot cell */
+    const stagingPallets = lay.staging_pallets || {};
     if (Array.isArray(hotcell.overpack_load_xy)) {
       const [ox, oy] = pt(hotcell.overpack_load_xy[0], hotcell.overpack_load_xy[1]);
-      ctx.beginPath(); ctx.arc(ox, oy, Math.max(4.5, scale * 0.45), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(217,119,6,0.5)'; ctx.fill();
-      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 1.4; ctx.stroke();
+      const opR = Math.max(4.5, scale * 0.45);
+      ctx.beginPath(); ctx.arc(ox, oy, opR, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(148,163,184,0.35)'; ctx.fill();
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.4; ctx.stroke();
+      const opKey = 'dock:hotcell_overpack';
+      const opSt = ((st.robots && st.robots.pipeline_jobs && st.robots.pipeline_jobs.kuka_overpack) || {}).state;
+      const opBusy = opSt && !['IDLE','STANDBY','READY','NONE','DONE'].includes(String(opSt).toUpperCase());
+      _mapHitTargets.push({
+        type: 'circle', x: ox, y: oy, r: Math.max(7, opR + 3),
+        selection: {
+          kind: 'dock', key: opKey, dock_id: 'hotcell_overpack',
+          label: '오버팩(핫셀) 적재대',
+          palletSerial: stagingPallets.hotcell_overpack || 'PLT-2026010',
+          statusText: opBusy ? '적재중' : '대기중',
+          gradeLabel: '오버팩 (320L)',
+        }
+      });
+      if (_mapSelection && _mapSelection.key === opKey) {
+        ctx.beginPath(); ctx.arc(ox, oy, opR + 3.5, 0, Math.PI * 2);
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.2; ctx.stroke();
+      }
     }
     if (Array.isArray(hotcell.lid_magazine_xy)) {
       const [lx, ly] = pt(hotcell.lid_magazine_xy[0], hotcell.lid_magazine_xy[1]);
       for (const rf of [0.42, 0.25]) {
         ctx.beginPath(); ctx.arc(lx, ly, Math.max(2.5, scale * rf), 0, Math.PI * 2);
-        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.1; ctx.stroke();
+        ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.1; ctx.stroke();
       }
     }
     if (Array.isArray(hotcell.sealed_exit_dock_xy)) {
       const [ex, ey] = pt(hotcell.sealed_exit_dock_xy[0], hotcell.sealed_exit_dock_xy[1]);
-      _drawPalletFrame(ctx, ex, ey, Math.max(5, scale * 0.65), '#f59e0b');
+      const ehp = Math.max(5, scale * 0.65);
+      _drawPalletFrame(ctx, ex, ey, ehp, '#64748b');
+      const exKey = 'dock:hotcell_exit';
+      const opSt = ((st.robots && st.robots.pipeline_jobs && st.robots.pipeline_jobs.kuka_overpack) || {}).state;
+      const opBusy = opSt && !['IDLE','STANDBY','READY','NONE','DONE'].includes(String(opSt).toUpperCase());
+      _mapHitTargets.push({
+        type: 'rect', x: ex - ehp - 2, y: ey - ehp - 2, w: (ehp + 2) * 2, h: (ehp + 2) * 2,
+        selection: {
+          kind: 'dock', key: exKey, dock_id: 'hotcell_exit',
+          label: '오버팩(핫셀) 반출 도크',
+          palletSerial: stagingPallets.hotcell_exit || 'PLT-2026011',
+          statusText: opBusy ? '적재중' : '대기중',
+          gradeLabel: '오버팩 (320L)',
+        }
+      });
+      if (_mapSelection && _mapSelection.key === exKey) {
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.2;
+        ctx.strokeRect(ex - ehp - 3, ey - ehp - 3, (ehp + 3) * 2, (ehp + 3) * 2);
+      }
     }
   }
 
-  /* 5. Conveyors (Branches first, Mainline on top; no pallet_supply or overlapping return segment) */
+  /* 5. Conveyors (Separated per segment: Branches + ARM #1 Pallet Supply + South Overpack Pallet Lane + Mainline) */
   const conv = g.conveyors || {};
   const beltW = Math.max(4, scale * Number(conv.belt_width_m || 0.88));
+  const convArrowStep = Math.max(22, scale * 1.65);
+  const _drawAndBindConv = (segId, pts, bw) => {
+    const [railCol, beltCol] = _conveyorColors(st, segId);
+    _drawConveyorBelt(ctx, pts, bw, railCol, beltCol, true, convArrowStep);
+    const meta = _CONVEYOR_META[segId] || { title: '컨베이어 벨트' };
+    const popKey = 'conveyor:' + segId;
+    _mapHitTargets.push({
+      type: 'polyline', pts, r: Math.max(8, bw * 0.65),
+      popover: { key: popKey, kind: 'conveyor', segId, title: meta.title }
+    });
+    if (_mapPopover && _mapPopover.key === popKey) {
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.0; ctx.setLineDash([5, 3]);
+      ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
+      ctx.restore();
+    }
+  };
   for (const [ck, cv] of Object.entries(conv)) {
     if (!cv || !Array.isArray(cv.waypoints_xy) || cv.waypoints_xy.length < 2) continue;
-    if (ck.includes('pallet')) continue;
     let wps = cv.waypoints_xy;
     if (ck === 'decon_pass_return_branch' && wps.length > 2) {
       const last = wps[wps.length - 1];
       if (Math.abs(last[1] - 24.0) < 0.2 && last[0] > 7.0) wps = wps.slice(0, -1);
     }
+    if (ck === 'pallet_supply' && wps.length >= 2) {
+      wps = [[wps[0][0], yMax + 0.85], ...wps.slice(1)];
+    }
     const pts = wps.map(p => pt(p[0], p[1]));
-    const isByp = ck.includes('bypass') || ck.includes('fail');
-    const bw = Math.max(3.5, scale * Number(cv.belt_width_m || 0.72));
-    _drawConveyorBelt(ctx, pts, bw, isByp ? '#78350f' : '#334155', isByp ? '#b45309' : '#0f766e', true);
+    const bw = ck.includes('pallet') ? beltW : Math.max(3.5, scale * Number(cv.belt_width_m || 0.72));
+    _drawAndBindConv(ck, pts, bw);
+  }
+  const pLanes = g.pallet_lanes || {};
+  const opLane = pLanes.south_overpack_lane;
+  if (opLane && Array.isArray(opLane.spawn_xy) && Array.isArray(opLane.load_xy)) {
+    const spY = yMin - 0.85;
+    const opPts = [pt(opLane.spawn_xy[0], spY), pt(opLane.load_xy[0], opLane.load_xy[1])];
+    if (Array.isArray(opLane.exit_dock_xy)) opPts.push(pt(opLane.exit_dock_xy[0], opLane.exit_dock_xy[1]));
+    _drawAndBindConv('south_overpack_lane', opPts, beltW);
   }
   const main = conv.intake_mainline || {};
   if (Array.isArray(main.spawn_xy) && Array.isArray(main.clean_pickup_xy)) {
-    const sx = Math.max(xMin, Number(main.spawn_xy[0]));
-    _drawConveyorBelt(ctx, [pt(sx, main.spawn_xy[1]), pt(main.clean_pickup_xy[0], main.clean_pickup_xy[1])], beltW, '#334155', '#0284c7', true);
+    const sx = xMin - 0.85;
+    const mainPts = [pt(sx, main.spawn_xy[1]), pt(main.clean_pickup_xy[0], main.clean_pickup_xy[1])];
+    _drawAndBindConv('intake_mainline', mainPts, beltW);
     /* Intake tunnel hood */
     ctx.fillStyle = 'rgba(100,116,139,0.35)';
     ctx.fillRect(...rectW(xMin, 23.3, 1.0, 24.7));
-    /* Scanner & Diverter markers */
+    /* Scanner marker (monochrome) */
     if (Array.isArray(main.scanner_xy)) {
       const [scx, scy] = pt(main.scanner_xy[0], main.scanner_xy[1]);
-      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.5;
       ctx.strokeRect(scx - beltW * 0.55, scy - beltW * 0.72, beltW * 1.1, beltW * 1.44);
-    }
-    for (const dxy of [main.diverter_1_high_dose_xy, main.diverter_2_surface_decon_xy]) {
-      if (!Array.isArray(dxy)) continue;
-      const [dx, dy] = pt(dxy[0], dxy[1]);
-      ctx.fillStyle = '#f59e0b';
-      ctx.beginPath(); ctx.moveTo(dx, dy - 4); ctx.lineTo(dx + 4, dy + 3); ctx.lineTo(dx - 4, dy + 3); ctx.closePath(); ctx.fill();
     }
   }
 
-  /* 6. ARM #1 Safety Fence (with Load A/B light-curtain gaps & bollards) + Pallet Docks + 3 Robot Arms */
+  /* 6. Monochrome Safety Fence + Load A/B Pallet Docks + 3 Robot Arms (Status Colored, Exact Reach) */
   const cells = g.cells || {};
   const fence = cells.kuka_1_sorter && cells.kuka_1_sorter.safety_fence;
   if (fence && Array.isArray(fence.rect_xy)) {
     const f = fence.rect_xy;
     ctx.save();
-    ctx.strokeStyle = '#eab308'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 3]);
+    ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.4; ctx.setLineDash([5, 3]);
     ctx.strokeRect(...rectW(f[0], f[1], f[2], f[3]));
     ctx.restore();
-    /* Light-curtain beams at Load A / Load B south openings */
     for (const op of (fence.openings || [])) {
       if (op.kind === 'light_curtain' && op.side === 'south') {
-        ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2;
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.8;
         ctx.beginPath(); ctx.moveTo(tx(op.from), ty(f[1])); ctx.lineTo(tx(op.to), ty(f[1])); ctx.stroke();
       }
     }
     for (const bxy of (fence.bollards_xy || [])) {
       const [bx, by] = pt(bxy[0], bxy[1]);
-      ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(bx, by, Math.max(2, scale * 0.14), 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#94a3b8'; ctx.beginPath(); ctx.arc(bx, by, Math.max(2, scale * 0.14), 0, Math.PI * 2); ctx.fill();
     }
   }
 
   const pZones = g.pallet_zones || {};
+  const stagingPalMap = lay.staging_pallets || {};
   for (const [dk, dv] of Object.entries(pZones)) {
     if ((dk !== 'load_a' && dk !== 'load_b') || !dv || !Array.isArray(dv.center_xy)) continue;
     const [dx, dy] = pt(dv.center_xy[0], dv.center_xy[1]);
     const hp = Math.max(4.5, scale * 0.68);
-    _drawPalletFrame(ctx, dx, dy, hp, dk === 'load_a' ? '#eab308' : '#38bdf8');
+    _drawPalletFrame(ctx, dx, dy, hp, '#64748b');
+    const dKey = 'dock:' + dk;
+    const dn = dk === 'load_a' ? 'Load A' : 'Load B';
+    const armSt = ((st.robots && st.robots.pipeline_jobs && st.robots.pipeline_jobs.kuka_sorter) || {}).state;
+    const armBusy = armSt && !['IDLE','STANDBY','READY','NONE','DONE'].includes(String(armSt).toUpperCase());
+    const palSer = stagingPalMap[dk] || (dk === 'load_a' ? 'PLT-2026008' : 'PLT-2026009');
+    _mapHitTargets.push({
+      type: 'rect', x: dx - hp - 2, y: dy - hp - 2, w: (hp + 2) * 2, h: (hp + 2) * 2,
+      selection: {
+        kind: 'dock', key: dKey, dock_id: dk,
+        label: `${dn} 팔레트`,
+        palletSerial: palSer,
+        statusText: armBusy ? '적재중' : '대기중',
+        gradeLabel: dk === 'load_a' ? '저준위 (A)' : '중준위 (B)',
+      }
+    });
+    if (_mapSelection && _mapSelection.key === dKey) {
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.2;
+      ctx.strokeRect(dx - hp - 3, dy - hp - 3, (hp + 3) * 2, (hp + 3) * 2);
+    }
     if (showDetail) {
-      const dn = dk === 'load_a' ? 'Load A' : 'Load B';
       ctx.fillStyle = colMuted; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(dn, dx, dy + hp + 10); ctx.textAlign = 'left';
     }
@@ -2055,6 +2417,7 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   const pipeJobs = (st.robots && st.robots.pipeline_jobs) || {};
   const liveYaws = (st.robots && st.robots.yaws_rad) || {};
   const armJobKeys = { kuka_1_sorter: 'kuka_sorter', kuka_2_overpack: 'kuka_overpack', kawasaki_3_lid_sealer: 'decon_arm' };
+  const armDefaultReach = { kuka_1_sorter: 2.55, kuka_2_overpack: 2.45, kawasaki_3_lid_sealer: 2.03 };
   for (const [ck, lbl] of [['kuka_1_sorter', 'ARM #1'], ['kuka_2_overpack', 'ARM #2'], ['kawasaki_3_lid_sealer', 'ARM #3']]) {
     const cObj = cells[ck];
     if (!cObj || !Array.isArray(cObj.base_xyz)) continue;
@@ -2064,7 +2427,19 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     const armCol = _robotStateColor(jobState, '#94a3b8');
     const yawRad = liveYaws[ck] != null ? liveYaws[ck] : (liveYaws[jKey] != null ? liveYaws[jKey] : null);
     const yawDeg = yawRad != null ? (Number(yawRad) * 180 / Math.PI) : (cObj.yaw_deg || 0);
-    _drawRobotArmIcon(ctx, ax, ay, scale, yawDeg, lbl, showMid, armCol);
+    const reachM = Number(cObj.reach_m != null ? cObj.reach_m : armDefaultReach[ck]);
+    _drawRobotArmIcon(ctx, ax, ay, scale, yawDeg, lbl, showMid, showDetail, armCol, reachM);
+    const armPopKey = 'arm:' + ck;
+    const armHitR = Math.max(14, scale * 0.95);
+    _mapHitTargets.push({
+      type: 'circle', x: ax, y: ay, r: armHitR,
+      popover: { key: armPopKey, kind: 'arm', jobKey: jKey, title: lbl, anchorX: ax, anchorY: ay }
+    });
+    if (_mapPopover && _mapPopover.key === armPopKey) {
+      _mapPopover.anchorX = ax; _mapPopover.anchorY = ay;
+      ctx.beginPath(); ctx.arc(ax, ay, Math.max(10, scale * 0.72), 0, Math.PI * 2);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.0; ctx.stroke();
+    }
   }
 
   /* 7. Reinforced Concrete Outer Walls, Central Shielding Wall & Clean/Quarantine Divider */
@@ -2095,15 +2470,14 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     drawWallBar(cwX, swY, xMax, swY, 0.72);
   }
 
-  /* 8. Automated Doors (sliding leaves) & Patrol Airlock */
+  /* 8. Monochrome Automated Doors & Patrol Airlock */
   for (const [gKey, gSpec] of [['clean_auto_door', cDoor], ['quarantine_auto_door', qDoor]]) {
     const state = _doorIsOpen(liveDoors, gKey, autoGates[gKey === 'clean_auto_door' ? 'central_rpm_gate' : 'isolation_gate']);
     const [gx, gy] = gSpec.center_xy;
     const hw = gSpec.width_m * 0.5;
-    ctx.strokeStyle = state === 'OPEN' ? colGateOpen : colGateClosed;
+    ctx.strokeStyle = state === 'OPEN' ? '#cbd5e1' : '#64748b';
     ctx.lineWidth = Math.max(3, scale * 0.28);
     if (state === 'OPEN') {
-      /* Split open leaves */
       ctx.beginPath();
       ctx.moveTo(tx(gx), ty(gy + hw)); ctx.lineTo(tx(gx), ty(gy + hw * 0.72));
       ctx.moveTo(tx(gx), ty(gy - hw)); ctx.lineTo(tx(gx), ty(gy - hw * 0.72));
@@ -2118,24 +2492,24 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     const sState = _doorIsOpen(liveDoors, 'patrol_airlock_south', 'CLOSED');
     const deconOn = (nState === 'DECON' || sState === 'DECON');
     const rAl = rectW(alRect[0], alRect[1], alRect[2], alRect[3]);
-    ctx.fillStyle = deconOn ? 'rgba(56,189,248,0.36)' : 'rgba(56,189,248,0.16)';
+    ctx.fillStyle = deconOn ? 'rgba(148,163,184,0.30)' : 'rgba(148,163,184,0.14)';
     ctx.fillRect(...rAl);
-    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.8; ctx.strokeRect(...rAl);
+    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.6; ctx.strokeRect(...rAl);
     const nDoor = gGates.patrol_airlock_north || { center_xy: [29.2, alRect[3]], width_m: 2.0 };
     const sDoor = gGates.patrol_airlock_south || { center_xy: [29.2, alRect[1]], width_m: 2.0 };
     ctx.lineWidth = Math.max(3, scale * 0.22);
-    ctx.strokeStyle = nState === 'OPEN' ? colGateOpen : (nState === 'DECON' ? '#38bdf8' : colGateClosed);
+    ctx.strokeStyle = nState === 'OPEN' ? '#cbd5e1' : '#64748b';
     ctx.beginPath(); ctx.moveTo(tx(nDoor.center_xy[0] - nDoor.width_m * 0.5), ty(nDoor.center_xy[1])); ctx.lineTo(tx(nDoor.center_xy[0] + nDoor.width_m * 0.5), ty(nDoor.center_xy[1])); ctx.stroke();
-    ctx.strokeStyle = sState === 'OPEN' ? colGateOpen : (sState === 'DECON' ? '#38bdf8' : colGateClosed);
+    ctx.strokeStyle = sState === 'OPEN' ? '#cbd5e1' : '#64748b';
     ctx.beginPath(); ctx.moveTo(tx(sDoor.center_xy[0] - sDoor.width_m * 0.5), ty(sDoor.center_xy[1])); ctx.lineTo(tx(sDoor.center_xy[0] + sDoor.width_m * 0.5), ty(sDoor.center_xy[1])); ctx.stroke();
     if (showMid) {
-      ctx.fillStyle = '#bae6fd'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillStyle = '#cbd5e1'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(deconOn ? '제염 중' : '에어록', rAl[0] + rAl[2] * 0.5, rAl[1] + rAl[3] * 0.5 + 3);
       ctx.textAlign = 'left';
     }
   }
 
-  /* 9. 16 Storage Floor Slots — Corner-Bracket Floor Tape + Detailed 2x2 Drums / 320L Overpacks */
+  /* 9. 16 Storage Floor Slots — Monochrome Drums/Overpacks (only Anomaly Alarm stays Red) */
   const bays = lay.storage_bays || {};
   const slotHalfM = 0.72;
   const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 260);
@@ -2144,23 +2518,32 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     if (!slots.length) continue;
     const isQ = zid.startsWith('Q'), isA = zid === 'A';
     const xs = slots.map(s => s.xy[0]), ys = slots.map(s => s.xy[1]);
-    /* Minimal bay tag above bay (중/저 for A/B, omit Q1/Q2) */
     if (!isQ) {
-      const bayTag = zid === 'A' ? '중' : (zid === 'B' ? '저' : (zid === 'C' ? '극저' : zid));
-      ctx.fillStyle = isA ? '#fde047' : '#7dd3fc';
+      const bayTag = zid === 'A' ? '저' : (zid === 'B' ? '중' : (zid === 'C' ? '극저' : zid));
+      ctx.fillStyle = '#cbd5e1';
       ctx.font = 'bold 10.5px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(bayTag, tx(0.5 * (Math.min(...xs) + Math.max(...xs))), ty(Math.max(...ys) + 1.25));
       ctx.textAlign = 'left';
     }
+    const zGrade = isQ ? `격리 (${zid})` : (zid === 'A' ? '저준위 (A)' : (zid === 'B' ? '중준위 (B)' : '극저준위 (C)'));
 
     for (const sl of slots) {
       const [sx, sy] = pt(sl.xy[0], sl.xy[1]);
       const hp = Math.max(5.5, slotHalfM * scale);
       const hasSerialAlarm = (sl.serials || []).some(ser => bySerial[ser] && bySerial[ser].alarm);
       const hasAlarm = hasSerialAlarm || (sl.occupied && byZone[zid] && !byZone[zid].serial);
+      const slKey = 'slot:' + sl.slot_id;
+      _mapHitTargets.push({
+        type: 'rect', x: sx - hp - 2, y: sy - hp - 2, w: (hp + 2) * 2, h: (hp + 2) * 2,
+        selection: {
+          kind: 'slot', key: slKey, slot_id: sl.slot_id, zone: zid,
+          label: sl.is_overpack ? `${sl.slot_id} 오버팩` : `${sl.slot_id} 팔레트`,
+          statusText: sl.occupied ? '적재됨' : '대기중',
+          gradeLabel: zGrade,
+        }
+      });
 
       if (!sl.occupied) {
-        /* Crisp floor-tape corner brackets (clean, minimal) */
         const cl = Math.max(3, hp * 0.34);
         ctx.strokeStyle = isLight ? '#94a3b8' : '#475569'; ctx.lineWidth = 1.3;
         ctx.beginPath();
@@ -2174,7 +2557,6 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
           ctx.fillText(sl.slot_id, sx, sy + 3); ctx.textAlign = 'left';
         }
       } else {
-        /* Occupied pallet / overpack */
         if (hasAlarm) {
           ctx.fillStyle = `rgba(239,68,68,${0.25 + 0.25 * pulse})`;
           ctx.fillRect(sx - hp - 3, sy - hp - 3, (hp + 3) * 2, (hp + 3) * 2);
@@ -2184,75 +2566,75 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
         if (sl.is_overpack) {
           const r = Math.max(4.5, hp * 0.72);
           ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2);
-          ctx.fillStyle = '#b45309'; ctx.fill();
-          ctx.strokeStyle = '#fcd34d'; ctx.lineWidth = 1.6; ctx.stroke();
-          /* Bolted inner lid ring */
+          ctx.fillStyle = '#64748b'; ctx.fill();
+          ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.5; ctx.stroke();
           ctx.beginPath(); ctx.arc(sx, sy, r * 0.56, 0, Math.PI * 2);
-          ctx.strokeStyle = '#fef3c7'; ctx.lineWidth = 1; ctx.stroke();
+          ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1; ctx.stroke();
         } else {
-          _drawPalletFrame(ctx, sx, sy, hp, hasAlarm ? colAlert : (isA ? '#ca8a04' : '#0284c7'));
+          _drawPalletFrame(ctx, sx, sy, hp, hasAlarm ? colAlert : '#64748b');
           const dr = Math.max(2.3, hp * 0.34);
           const off = hp * 0.44;
           for (const [ox, oy] of [[-off,-off],[off,-off],[-off,off],[off,off]]) {
             ctx.beginPath(); ctx.arc(sx + ox, sy + oy, dr, 0, Math.PI * 2);
-            ctx.fillStyle = isA ? '#facc15' : '#38bdf8'; ctx.fill();
+            ctx.fillStyle = isA ? '#94a3b8' : '#cbd5e1'; ctx.fill();
             ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 0.9; ctx.stroke();
             if (dr >= 4) {
               ctx.beginPath(); ctx.arc(sx + ox - dr * 0.25, sy + oy - dr * 0.25, dr * 0.28, 0, Math.PI * 2);
-              ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.fill();
+              ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.fill();
             }
           }
-          /* Compact 2F/1F tier badge */
           if (sl.tiers >= 2 && hp >= 7) {
-            ctx.fillStyle = hasAlarm ? '#ef4444' : '#0f172a';
+            ctx.fillStyle = hasAlarm ? '#ef4444' : '#1e293b';
             ctx.fillRect(sx + hp - 13, sy - hp - 1, 14, 10);
             ctx.fillStyle = '#f8fafc'; ctx.font = 'bold 8px sans-serif'; ctx.textAlign = 'center';
             ctx.fillText(`${sl.tiers}F`, sx + hp - 6, sy - hp + 7); ctx.textAlign = 'left';
           }
         }
         if (showMid) {
-          ctx.fillStyle = hasAlarm ? '#fecaca' : colText; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillStyle = hasAlarm ? '#fecaca' : colMuted; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center';
           ctx.fillText(sl.slot_id, sx, sy + hp + 10); ctx.textAlign = 'left';
         }
+      }
+      if (_mapSelection && _mapSelection.key === slKey) {
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.2;
+        ctx.strokeRect(sx - hp - 3, sy - hp - 3, (hp + 3) * 2, (hp + 3) * 2);
       }
     }
   }
 
-  /* 10. Vision Cameras (compact lens icons when zoomed in) */
+  /* 10. Vision Cameras (monochrome) */
   if (showDetail) {
     for (const cObj of Object.values(g.vision_cameras || {})) {
       if (!cObj || !Array.isArray(cObj.position_xyz)) continue;
       const [cx, cy] = pt(cObj.position_xyz[0], cObj.position_xyz[1]);
-      ctx.fillStyle = '#2dd4bf';
-      ctx.beginPath(); ctx.arc(cx, cy, 3.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath(); ctx.arc(cx, cy, 3.0, 0, Math.PI * 2); ctx.fill();
     }
   }
 
-  /* 11. Patrol Home Pad */
+  /* 11. Patrol Home Pad (monochrome) */
   if (Array.isArray(lay.patrol_home_xy) && lay.patrol_home_xy.length >= 2) {
     const [hx, hy] = pt(lay.patrol_home_xy[0], lay.patrol_home_xy[1]);
-    ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(hx, hy, Math.max(5, scale * 0.45), 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = '#4ade80'; ctx.font = 'bold 8px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#cbd5e1'; ctx.font = 'bold 8px sans-serif'; ctx.textAlign = 'center';
     ctx.fillText('H', hx, hy + 3); ctx.textAlign = 'left';
   }
 
-  /* 12. Subtle Major Zone Labels (only 4 clean watermarks, zero clutter!) */
+  /* 12. Monochrome Major Zone Watermarks */
   ctx.save();
   ctx.font = 'bold 11px sans-serif';
-  ctx.fillStyle = isLight ? 'rgba(71,85,105,0.55)' : 'rgba(148,163,184,0.45)';
+  ctx.fillStyle = isLight ? 'rgba(71,85,105,0.55)' : 'rgba(148,163,184,0.48)';
   ctx.fillText('반입 · 분류', tx(1.2), ty(26.4));
-  ctx.fillText('핫셀', tx(8.0), ty(2.1));
-  ctx.fillStyle = isLight ? 'rgba(3,105,161,0.65)' : 'rgba(125,211,252,0.55)';
-  ctx.fillText('청정 저장고', tx(28.5), ty(26.4));
-  ctx.fillStyle = isLight ? 'rgba(180,83,9,0.65)' : 'rgba(252,211,77,0.55)';
+  ctx.fillText('오버팩(핫셀)', tx(8.0), ty(2.1));
+  ctx.fillText('저·중준위 저장고', tx(28.5), ty(26.4));
   ctx.fillText('격리 저장고', tx(28.5), ty(1.0));
   ctx.restore();
 
-  /* 13. Nova Carter Live Trail */
+  /* 13. Nova Carter Live Trail (monochrome dashed) */
   const trail = Array.isArray(st.patrol_trail_xy) ? st.patrol_trail_xy : [];
   if (trail.length >= 2) {
-    ctx.save(); ctx.strokeStyle = 'rgba(56,189,248,0.75)'; ctx.lineWidth = 2.2; ctx.setLineDash([4, 4]);
+    ctx.save(); ctx.strokeStyle = 'rgba(148,163,184,0.55)'; ctx.lineWidth = 2.0; ctx.setLineDash([4, 4]);
     ctx.beginPath();
     trail.forEach((pItem, idx) => { const [txp, typ] = pt(pItem[0], pItem[1]); if (idx === 0) ctx.moveTo(txp, typ); else ctx.lineTo(txp, typ); });
     ctx.stroke(); ctx.restore();
@@ -2260,13 +2642,14 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
 
   const yaws = (st.robots && st.robots.yaws_rad) || {};
 
-  /* 14. Forklift (detailed chassis + mast + twin forks + FOV cone, colored by status) */
+  /* 14. Forklift (detailed chassis + mast + twin forks + FOV cone, colored ONLY by status) */
   const fpos = (st.robots && st.robots.positions_xy && st.robots.positions_xy.forklift_b) || lay.forklift_home_xy;
   if (fpos) {
     const [fx, fy] = pt(fpos[0], fpos[1]);
     const fAng = -Number(yaws.forklift_b || 0.0);
-    const fCol = _robotStateColor((pipeJobs.forklift_b || {}).state, '#fbbf24');
-    drawFovConeCanvas(ctx, fx, fy, fAng, Math.max(26, scale * 2.1), 0.45, fCol === '#ef4444' ? 'rgba(239,68,68,ALPHA)' : (fCol === '#22c55e' ? 'rgba(34,197,94,ALPHA)' : 'rgba(245,158,11,ALPHA)'));
+    const fCol = _robotStateColor((pipeJobs.forklift_b || {}).state, '#94a3b8');
+    const fCone = fCol === '#ef4444' ? 'rgba(239,68,68,ALPHA)' : (fCol === '#22c55e' ? 'rgba(34,197,94,ALPHA)' : (fCol === '#f59e0b' ? 'rgba(245,158,11,ALPHA)' : 'rgba(148,163,184,ALPHA)'));
+    drawFovConeCanvas(ctx, fx, fy, fAng, Math.max(26, scale * 2.1), 0.45, fCone);
     ctx.save(); ctx.translate(fx, fy); ctx.rotate(fAng);
     const fw = Math.max(12, scale * 1.15), fh = Math.max(8, scale * 0.78);
     ctx.fillStyle = fCol; ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.4;
@@ -2278,18 +2661,29 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     ctx.moveTo(fw * 0.45, -fh * 0.30); ctx.lineTo(fw * 0.95, -fh * 0.30);
     ctx.moveTo(fw * 0.45, fh * 0.30); ctx.lineTo(fw * 0.95, fh * 0.30);
     ctx.stroke(); ctx.restore();
-    ctx.fillStyle = '#fde68a'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
     ctx.fillText('지게차', fx, fy + Math.max(13, scale * 0.85)); ctx.textAlign = 'left';
+    const fkKey = 'robot:forklift';
+    _mapHitTargets.push({
+      type: 'circle', x: fx, y: fy, r: Math.max(16, scale * 0.95),
+      popover: { key: fkKey, kind: 'forklift', title: '지게차', anchorX: fx, anchorY: fy }
+    });
+    if (_mapPopover && _mapPopover.key === fkKey) {
+      _mapPopover.anchorX = fx; _mapPopover.anchorY = fy;
+      ctx.beginPath(); ctx.arc(fx, fy, Math.max(12, scale * 0.85), 0, Math.PI * 2);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.0; ctx.stroke();
+    }
   }
 
-  /* 15. Nova Carter (detailed wheels + circular AMR chassis + FOV cone, colored by status) */
+  /* 15. Nova Carter (detailed wheels + circular AMR chassis + FOV cone, colored ONLY by status) */
   if (pPos) {
     const [px, py] = pt(pPos[0], pPos[1]);
     const pAng = -Number(yaws.nova_carter || 0.0);
     const isFault = pStat.estop_latched || !st.patrol_comm_ok || pStat.in_keepout;
     const isYield = String(pStat.fsm_state || '').includes('YIELD') || String(pStat.fsm_state || '').includes('REFUGE');
-    const ncStateCol = isFault ? colAlert : (isYield ? '#f59e0b' : _robotStateColor(pStat.fsm_state || (pipeJobs.nova_carter || {}).state, colRobotNormal));
-    drawFovConeCanvas(ctx, px, py, pAng, Math.max(30, scale * 2.4), 0.55, isFault ? 'rgba(239,68,68,ALPHA)' : (isYield ? 'rgba(245,158,11,ALPHA)' : (ncStateCol === '#22c55e' ? 'rgba(34,197,94,ALPHA)' : 'rgba(56,189,248,ALPHA)')));
+    const ncStateCol = isFault ? colAlert : (isYield ? '#f59e0b' : _robotStateColor(pStat.fsm_state || (pipeJobs.nova_carter || {}).state, '#94a3b8'));
+    const ncCone = ncStateCol === '#ef4444' ? 'rgba(239,68,68,ALPHA)' : (ncStateCol === '#f59e0b' ? 'rgba(245,158,11,ALPHA)' : (ncStateCol === '#22c55e' ? 'rgba(34,197,94,ALPHA)' : 'rgba(148,163,184,ALPHA)'));
+    drawFovConeCanvas(ctx, px, py, pAng, Math.max(30, scale * 2.4), 0.55, ncCone);
     const rr = Math.max(6.5, scale * 0.46);
     ctx.save(); ctx.translate(px, py); ctx.rotate(pAng);
     /* Side drive wheels */
@@ -2301,8 +2695,23 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
     ctx.fillStyle = ncStateCol; ctx.fill();
     ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.8; ctx.stroke();
     ctx.restore();
-    ctx.fillStyle = '#bae6fd'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#e2e8f0'; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
     ctx.fillText('순찰', px, py + rr + 11); ctx.textAlign = 'left';
+    const ncKey = 'robot:patrol';
+    _mapHitTargets.push({
+      type: 'circle', x: px, y: py, r: Math.max(15, rr + 6),
+      popover: { key: ncKey, kind: 'patrol', title: '순찰로봇 (Nova Carter)', anchorX: px, anchorY: py }
+    });
+    if (_mapPopover && _mapPopover.key === ncKey) {
+      _mapPopover.anchorX = px; _mapPopover.anchorY = py;
+      ctx.beginPath(); ctx.arc(px, py, rr + 4.5, 0, Math.PI * 2);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.0; ctx.stroke();
+    }
+  }
+
+  if (_mapPopover && _mapPopover.kind === 'conveyor' && Array.isArray(_mapPopover.worldXy)) {
+    const [cxp, cyp] = pt(_mapPopover.worldXy[0], _mapPopover.worldXy[1]);
+    _mapPopover.anchorX = cxp; _mapPopover.anchorY = cyp;
   }
 
   /* 16. Scale Bar (bottom-left) */
@@ -2315,6 +2724,7 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   ctx.fillStyle = colMuted; ctx.font = 'bold 9.5px sans-serif';
   ctx.fillText(`${barMeters} m`, 12 + barPx + 5, H - 7);
   _syncMapRegionBtns();
+  renderMapPopover(st);
 }
 
 function drawMap(st) {
@@ -2432,8 +2842,8 @@ function drawMap(st) {
 
   /* Storage Bays */
   const bays = [
-    {id:'A', label:'A 중준위', x:2.2, y:4.8, q:false},
-    {id:'B', label:'B 저준위', x:5.0, y:4.8, q:false},
+    {id:'A', label:'A 저준위', x:2.2, y:4.8, q:false},
+    {id:'B', label:'B 중준위', x:5.0, y:4.8, q:false},
     {id:'C', label:'C 극저준위', x:7.8, y:4.8, q:false},
     {id:'Q1', label:'Q1 격리', x:3.0, y:-5.0, q:true},
     {id:'Q2', label:'Q2 예비격리', x:6.4, y:-5.0, q:true},
@@ -2575,62 +2985,6 @@ async function pollStatus() {
 
     const bpSuffix = st.backpressure_hold ? ` · 역압 반입 대기(${st.backpressure_reason})` : '';
     document.getElementById('gateHolder').textContent = '차폐문 인터록 ' + koGateHolder(st.active_gate_holder) + bpSuffix;
-    const _zoneDisplayLabel = (xy, activeZone) => {
-      const az = String(activeZone || '').toUpperCase();
-      if (az.includes('AIRLOCK') || az.includes('DECON')) return '저장고 에어록';
-      if (az === 'A' || az === 'B' || az === 'C' || az.includes('CLEAN')) return '저·중준위 저장고';
-      if (az.startsWith('Q') || az.includes('QUARANTINE')) return '격리 저장고';
-      const px = Number((xy && xy[0]) || 0), py = Number((xy && xy[1]) || 0);
-      const cwX = Number((st.facility_layout && st.facility_layout.central_wall_x) || 27.6);
-      const swY = Number((st.facility_layout && st.facility_layout.shielding_wall_y) || 11.52);
-      const al = st.facility_layout && st.facility_layout.patrol_airlock_rect;
-      if (Array.isArray(al) && al.length === 4 && px >= al[0] && px <= al[2] && py >= al[1] && py <= al[3]) return '저장고 에어록';
-      if (px < cwX) return '분류 구역';
-      return py >= swY ? '저·중준위 저장고' : '격리 저장고';
-    };
-    const pMini = st.robots && st.robots.patrol_status ? st.robots.patrol_status : {};
-    const pMiniPos = pMini.position_xy || (st.facility_layout && st.facility_layout.patrol_home_xy) || [0, 0];
-    const kpiPM = document.getElementById('kpiPatrolMini');
-    if (kpiPM) {
-      const fsm = String(pMini.fsm_state || '').toUpperCase();
-      const area = _zoneDisplayLabel(pMiniPos, pMini.active_zone);
-      if (fsm.includes('DECON')) kpiPM.textContent = `저장고 에어록 제염중`;
-      else if (fsm.includes('YIELD') || fsm.includes('REFUGE')) kpiPM.textContent = `${area} 양보 대기`;
-      else if (['IDLE', 'STANDBY', 'HOME', 'READY', ''].includes(fsm)) kpiPM.textContent = `${area} 대기`;
-      else kpiPM.textContent = `${area} 자율순찰중`;
-    }
-    const kpiFM = document.getElementById('kpiForkliftMini');
-    if (kpiFM) {
-      const fPosLive = (st.robots && st.robots.positions_xy && st.robots.positions_xy.forklift_b) || (st.facility_layout && st.facility_layout.forklift_home_xy) || [0, 0];
-      const fJob = (st.robots && st.robots.pipeline_jobs && st.robots.pipeline_jobs.forklift_b) || {};
-      const fSt = String(fJob.state || '').toUpperCase();
-      const fArea = _zoneDisplayLabel(fPosLive, '');
-      if (['IDLE', 'STANDBY', 'HOME', 'READY', ''].includes(fSt)) kpiFM.textContent = `${fArea} 대기`;
-      else if (['INTERLOCK_WAIT', 'YIELDING', 'HOLD', 'WAIT'].includes(fSt)) kpiFM.textContent = `${fArea} 인터록 대기`;
-      else kpiFM.textContent = `${fArea} 이송중`;
-    }
-    const pDoseLive = Number(pMini.latest_dose_msvh || 0);
-    const pUpperLive = Number(pMini.upper_dose_msvh || 0);
-    document.getElementById('kpiAlara').textContent = `(하) ${pDoseLive.toFixed(3)} (상) ${pUpperLive.toFixed(3)}`;
-    const sbays = (st.facility_layout && st.facility_layout.storage_bays) || {};
-    const occTotal = Object.values(sbays).reduce((acc, b) => acc + Number(b.occupied_slots || 0), 0);
-    const capTotal = Object.values(sbays).reduce((acc, b) => acc + Number(b.capacity_slots || 0), 0);
-    document.getElementById('kpiDrums').textContent = `${occTotal}/${capTotal}칸 적재 · 검사 ${st.stats.processed}건`;
-    document.getElementById('kpiConv').textContent = `${st.conveyor.weight_kg.toFixed(1)} kg / ${st.conveyor.dose_msvh.toFixed(2)} mSv/h`;
-    document.getElementById('kpiBlocked').textContent = st.blocked_lanes.length ? st.blocked_lanes.map(koZone).join(', ') : '없음';
-
-    const p = st.robots.patrol_status;
-    document.getElementById('pFsm').textContent = `${FSM_KO[p.fsm_state] || p.fsm_state} · ${Number(p.speed_limit_mps||0).toFixed(2)} m/s`;
-    document.getElementById('pBat').textContent = `${Number(p.battery_pct||0).toFixed(1)}% · (${(p.position_xy||[0,0]).map(v=>Number(v).toFixed(2)).join(', ')})`;
-    document.getElementById('pDose').textContent = `${Number(p.latest_dose_msvh||0).toFixed(4)} mSv/h`;
-    document.getElementById('pCum').textContent = `${Number(p.cumulative_msv||0).toFixed(6)} mSv`;
-    document.getElementById('patrolBadges').innerHTML = [
-      `<span class="badge ${st.patrol_comm_ok?'':'b-bad'}">통신 ${st.patrol_comm_ok?'정상':'두절'}</span>`,
-      `<span class="badge ${p.estop_latched?'b-bad':''}">비상정지 ${p.estop_latched?'작동':'해제'}</span>`,
-      `<span class="badge ${p.lidar_ok?'':'b-bad'}">라이다 ${p.lidar_ok?'정상':'이상'}</span>`,
-      `<span class="badge ${p.amcl_ok?'':'b-bad'}">위치추정 ${p.amcl_ok?'정상':'이상'}</span>`,
-      `<span class="badge ${p.in_keepout?'b-bad':''}">방호경계 ${p.in_keepout?'이탈':'안전'}</span>`,
-    ].join('');
 
     const feedEl = document.getElementById('alertFeed');
     feedEl.innerHTML = st.alerts.length ? st.alerts.map((a, idx) => {

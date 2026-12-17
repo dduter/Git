@@ -4,7 +4,7 @@ version: 1
 
 classes:
   Zone:
-    description: 보관 구역 (A 중준위, B 저준위)
+    description: 보관 구역 (A 저준위, B 중준위)
     props: {name: str}
   Pallet:
     description: 드럼을 적재한 팔레트 자리

@@ -162,12 +162,24 @@ class DrumDbStore:
         self._info(f"[DB 비움] {why}")
         self.seed_storage()
 
+    def _next_pallet_serial(self) -> str:
+        rows = self.con.execute("SELECT pallet FROM pallets WHERE pallet LIKE 'PLT-2026%'").fetchall()
+        max_seq = 0
+        for (pid,) in rows:
+            try:
+                num = int(str(pid).split("PLT-2026", 1)[1])
+                if num > max_seq:
+                    max_seq = num
+            except (IndexError, ValueError):
+                continue
+        return f"PLT-2026{max_seq + 1:03d}"
+
     def seed_storage(self) -> None:
         if not self.storage_csv.is_file():
             self._warn(f"보관소 CSV 가 없어서 건너뜀: {self.storage_csv}")
             return
         today = self._now().strftime("%Y-%m-%d")
-        pallets: set[str] = set()
+        pallets: dict[tuple[str, int, str], str] = {}
         n_drums = n_overpacks = 0
         with self.storage_csv.open(encoding="utf-8-sig") as f:
             for r in csv.DictReader(f):
@@ -175,13 +187,15 @@ class DrumDbStore:
                 location = f"{r['zone']}-{slot}"  # 예: A-1
 
                 if r["container_type"] == "200L_DRUM":
-                    pallet = f"{r['zone']}-{slot}-{r['tier']}"  # 예: A-1-1 (구역-자리-층)
-                    if pallet not in pallets:
+                    key = (r["zone"], slot, str(r["tier"]))
+                    pallet = pallets.get(key)
+                    if pallet is None:
+                        pallet = self._next_pallet_serial()
                         self.con.execute(
                             "INSERT INTO pallets (pallet, level, location, time) VALUES (?, ?, ?, ?)",
                             (pallet, r["label_level"], location, today),
                         )
-                        pallets.add(pallet)
+                        pallets[key] = pallet
                     self.con.execute(
                         "INSERT INTO drums (serial, level, date, radrate, pallet) VALUES (?, ?, ?, ?, ?)",
                         (r["serial"], r["label_level"], today, float(r["surface_dose_msvh"]), pallet),
@@ -282,11 +296,10 @@ class DrumDbStore:
             self._warn(f"[팔레트] {msg.serial}: drums 표에 없는 드럼이라 팔레트에 못 담음")
             return
         level = row[0]
-        zone = "A" if level == "intermediate" else "B"
 
         row = self.con.execute(
-            "SELECT pallet FROM pallets WHERE pallet LIKE ? ORDER BY rowid DESC LIMIT 1",
-            (f"{zone}-IN-%",),
+            "SELECT pallet FROM pallets WHERE level = ? AND location IS NULL ORDER BY rowid DESC LIMIT 1",
+            (level,),
         ).fetchone()
 
         count = 4
@@ -295,13 +308,7 @@ class DrumDbStore:
             count = self.con.execute("SELECT COUNT(*) FROM drums WHERE pallet = ?", (pallet,)).fetchone()[0]
 
         if count >= 4:
-            n = (
-                self.con.execute(
-                    "SELECT COUNT(*) FROM pallets WHERE pallet LIKE ?", (f"{zone}-IN-%",)
-                ).fetchone()[0]
-                + 1
-            )
-            pallet = f"{zone}-IN-{n}"
+            pallet = self._next_pallet_serial()
             now = self._now().strftime("%Y-%m-%d %H:%M:%S")
             self.con.execute(
                 "INSERT INTO pallets (pallet, level, time) VALUES (?, ?, ?)", (pallet, level, now)
@@ -377,13 +384,13 @@ class DrumDbStore:
                     updated += cur.rowcount
                     self._info(f"[보관소 연결] 팔레트 {linked_pallet} ({len(drum_serials)}드럼) → {location}")
             else:
-                # 아직 pallet 이 안 묶인 드럼들이라면 구역-칸-층 팔레트를 만들어 연결
+                # 아직 pallet 이 안 묶인 드럼들이라면 독립 팔레트 일련번호를 만들어 연결
                 first_row = self.con.execute("SELECT level FROM drums WHERE serial = ?", (drum_serials[0],)).fetchone()
                 if not first_row:
                     continue
-                pallet_id = f"{zone}-{slot}-{level_idx}"
+                pallet_id = self._next_pallet_serial()
                 self.con.execute(
-                    "INSERT OR IGNORE INTO pallets (pallet, level, location, time) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO pallets (pallet, level, location, time) VALUES (?, ?, ?, ?)",
                     (pallet_id, first_row[0], location, now),
                 )
                 for ser in drum_serials:

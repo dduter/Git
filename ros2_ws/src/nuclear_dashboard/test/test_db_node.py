@@ -49,11 +49,13 @@ def test_schema_triggers_enforce_capacity_and_level(tmp_path):
     db_path = init_test_db(tmp_path / "triggers.db")
     store = DrumDbStore(db_path=db_path, storage_csv=default_storage_csv(), clear_on_start=True)
     try:
-        # 1) 이미 4개가 찬 A-2-1에 5번째 드럼 추가 거부
+        # 1) 이미 4개가 찬 A-2 팔레트(저준위)에 5번째 드럼 추가 거부
+        full_pallet = store.con.execute("SELECT pallet FROM pallets WHERE location='A-2' LIMIT 1").fetchone()[0]
         with pytest.raises(sqlite3.IntegrityError, match="최대 4개"):
             store.con.execute(
                 "INSERT INTO drums (serial, level, date, radrate, pallet) "
-                "VALUES ('2026199991', 'intermediate', '2026-12-16', 1.0, 'A-2-1')"
+                "VALUES ('2026199991', 'low', '2026-12-16', 0.25, ?)",
+                (full_pallet,),
             )
 
         # 2) 준위 불일치(저준위 드럼을 중준위 팔레트에 적재) 거부
@@ -92,7 +94,7 @@ def test_seed_storage_and_intake_flow(tmp_path):
         rows = store.con.execute("SELECT * FROM drum_location").fetchall()
         assert len(rows) == 22
 
-        # 2) 반입 cam1 판정 + gated + palletized (4개 채우고 5번째에 A-IN-2 생성)
+        # 2) 반입 cam1 판정 + gated + palletized (4개 채우고 5번째에 새 독립 팔레트 일련번호 PLT-2026007 생성)
         for idx in range(1, 6):
             serial = f"202619000{idx}"
             store.on_verdict(
@@ -134,9 +136,9 @@ def test_seed_storage_and_intake_flow(tmp_path):
                 "SELECT serial, pallet FROM drums WHERE serial LIKE '202619000%'"
             ).fetchall()
         )
-        assert pallets["2026190001"] == "A-IN-1"
-        assert pallets["2026190004"] == "A-IN-1"
-        assert pallets["2026190005"] == "A-IN-2"
+        assert pallets["2026190001"] == "PLT-2026006"
+        assert pallets["2026190004"] == "PLT-2026006"
+        assert pallets["2026190005"] == "PLT-2026007"
 
         # 3) 오버팩 packed
         store.on_verdict(
@@ -201,7 +203,7 @@ def test_seed_storage_and_intake_flow(tmp_path):
                 })
             )
         )
-        assert store.con.execute("SELECT location FROM pallets WHERE pallet='A-IN-1'").fetchone()[0] == "A-3"
+        assert store.con.execute("SELECT location FROM pallets WHERE pallet='PLT-2026006'").fetchone()[0] == "A-3"
         assert store.con.execute(
             "SELECT o.location FROM drums d JOIN overpacks o ON d.overpack = o.overpack WHERE d.serial='2026290001'"
         ).fetchone()[0] == "Q1-1"

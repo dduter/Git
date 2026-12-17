@@ -11,14 +11,14 @@ import numpy as np
 
 
 BAND_COLOR_TO_GRADE = {
-    "red": "A",     # intermediate_level (ILW)
-    "yellow": "B",  # low_level (LLW)
+    "yellow": "A",  # low_level (LLW)
+    "red": "B",     # intermediate_level (ILW)
     "green": "C",   # very_low_level (VLLW)
 }
 
 GRADE_NAME_TO_CODE = {
-    "intermediate_level": "A",
-    "low_level": "B",
+    "low_level": "A",
+    "intermediate_level": "B",
     "very_low_level": "C",
 }
 
@@ -179,11 +179,11 @@ def evaluate_storage_compliance(
 
     # 3. Grade mismatch between CV label (or dose range) and assigned storage bay
     if expected_grade is not None and detected_grade is not None and detected_grade != expected_grade:
-        if detected_grade == "A":
-            action = "RELOCATE_TO_BAY_A"
-            sev = "HIGH"
-        elif detected_grade == "B":
+        if detected_grade == "B":
             action = "RELOCATE_TO_BAY_B"
+            sev = "HIGH"
+        elif detected_grade == "A":
+            action = "RELOCATE_TO_BAY_A"
             sev = "MEDIUM"
         else:
             action = "RELOCATE_TO_BAY_C"
@@ -204,10 +204,10 @@ def evaluate_storage_compliance(
             ),
         )
 
-    # Fallback: dose in Bay B (low_level) already matches ILW (>= 0.5 mSv/h) even if label unreadable
+    # Fallback: dose in Bay A (low_level) already matches ILW (>= 0.5 mSv/h) even if label unreadable
     grades_cfg = drum_specs.get("radiation_grades", {})
-    ilw_min = float(grades_cfg.get("A", {}).get("dose_msvh_min", 0.5))
-    if expected_grade == "B" and dose >= ilw_min:
+    ilw_min = float(grades_cfg.get("B", {}).get("dose_msvh_min", 0.5))
+    if expected_grade == "A" and dose >= ilw_min:
         return StorageInspectionResult(
             zone_id=z_clean,
             detected_grade=detected_grade,
@@ -217,8 +217,8 @@ def evaluate_storage_compliance(
             alert_type="GRADE_MISMATCH",
             severity="HIGH",
             alarm_active=True,
-            recommended_action="RELOCATE_TO_BAY_A",
-            summary=f"Bay {z_clean} (low_level): dose {dose:.2f} mSv/h >= {ilw_min:.2f} mSv/h -> RELOCATE_TO_BAY_A",
+            recommended_action="RELOCATE_TO_BAY_B",
+            summary=f"Bay {z_clean} (low_level): dose {dose:.2f} mSv/h >= {ilw_min:.2f} mSv/h -> RELOCATE_TO_BAY_B",
         )
 
     return StorageInspectionResult(

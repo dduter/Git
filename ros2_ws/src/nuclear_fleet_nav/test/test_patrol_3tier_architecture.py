@@ -103,9 +103,9 @@ def test_inspector_engine_two_tier_2channel_dose_and_hot_drum_localization(tmp_p
     centers, strengths = collect_facility_radiation_sources(DEMO, include_storage_background=True)
     walls = extract_shielding_walls(DEMO)
     views = {v.vid: v for v in build_viewpoints(DEMO)}
-    b1 = views["B1_FRONT"]
+    a1 = views["A1_FRONT"]
 
-    current_xy = [b1.stand_xy[0], b1.stand_xy[1]]
+    current_xy = [a1.stand_xy[0], a1.stand_xy[1]]
 
     def live_dose():
         lo = evaluate_dose_msvh_at_xy(current_xy, centers, strengths, sensor_z_m=STORAGE_SENSOR_Z_M, shielding_walls=walls)
@@ -133,29 +133,29 @@ def test_inspector_engine_two_tier_2channel_dose_and_hot_drum_localization(tmp_p
         DEMO, SPECS, tmp_path, capture_fn=capture_fn, live_dose_fn=live_dose, read_fn=read_fn
     )
     step = engine.step_viewpoint(
-        session_id="S_B1",
-        viewpoint_id="B1_FRONT",
+        session_id="S_A1",
+        viewpoint_id="A1_FRONT",
         offset_m=0.0,
         max_shots_per_tier=1,
-        robot_pose_map=(b1.stand_xy[0], b1.stand_xy[1], 3.14159),
+        robot_pose_map=(a1.stand_xy[0], a1.stand_xy[1], 3.14159),
         docking={"ok": True, "mid_dist_m": 1.16},
     )
     assert step["complete"] is True and step["photos"] == 2
 
     # 1차 finalize: 선량 이상 감지 -> 좌·우(-0.34, +0.34 m) 추가 선량 샘플 요청 반환
-    fin1 = engine.finalize_viewpoint(session_id="S_B1", viewpoint_id="B1_FRONT", allow_dose_localize_request=True)
+    fin1 = engine.finalize_viewpoint(session_id="S_A1", viewpoint_id="A1_FRONT", allow_dose_localize_request=True)
     assert fin1["need_dose_localize"] is True
 
     for dx in fin1["offsets_m"]:
-        current_xy = [b1.stand_xy[0] + dx, b1.stand_xy[1]]
-        engine.record_dose_sample(session_id="S_B1", viewpoint_id="B1_FRONT", offset_m=dx, robot_pose_map=(*current_xy, 3.14159))
+        current_xy = [a1.stand_xy[0] + dx, a1.stand_xy[1]]
+        engine.record_dose_sample(session_id="S_A1", viewpoint_id="A1_FRONT", offset_m=dx, robot_pose_map=(*current_xy, 3.14159))
 
-    # 2차 finalize: 단일 이상 드럼 2026200011 (2단) 정확히 특정
-    fin2 = engine.finalize_viewpoint(session_id="S_B1", viewpoint_id="B1_FRONT", allow_dose_localize_request=False)
+    # 2차 finalize: 단일 이상 드럼 2026100011 (2단) 정확히 특정
+    fin2 = engine.finalize_viewpoint(session_id="S_A1", viewpoint_id="A1_FRONT", allow_dose_localize_request=False)
     assert fin2["need_dose_localize"] is False and fin2["alarm"] == 1
     rep = fin2["report"]
     assert rep["verdict"] == "GRADE_MISMATCH"
-    assert rep["localized_drum"]["serial"] == "2026200011"
+    assert rep["localized_drum"]["serial"] == "2026100011"
     assert rep["localized_drum"]["tier"] == 2
     assert (tmp_path / "inspections.jsonl").is_file()
 

@@ -41,8 +41,8 @@ ISAACSIM_DIR = SCENE_DIR.parent
 CONFIG = FEATURE_DIR / "config" / "diverter.yaml"
 FACILITY_CONFIG = SCENE_DIR / "facility" / "config" / "facility_zones.yaml"
 
-GRADES = ("A", "B")                         # A = 중준위 (Load A), B = 저준위 (Load B)
-GRADE_OF_LABEL = {"intermediate": "A", "low": "B"}
+GRADES = ("A", "B")                         # A = 저준위 (Load A), B = 중준위 (Load B)
+GRADE_OF_LABEL = {"low": "A", "intermediate": "B"}
 SLOTS = 4                                   # 팔레트 한 장에 2x2
 CARRY_PHASES = ("TEST_LIFT_ASCENT", "TEST_LIFT_VERIFY", "ASCEND_PICK_CLEAR", "SWING_TRANSFER", "SWING_TRANSFER_ARC_1",
                 "SWING_TRANSFER_ARC_2", "DESCEND_PLACE_ZERO_DROP")

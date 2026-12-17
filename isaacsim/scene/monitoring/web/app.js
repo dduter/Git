@@ -22,7 +22,7 @@ const ROUTE = {
   divert: ["critical", "✕", "우회 터널"],
 };
 const STATE = { on_belt: "투입됨", inspecting: "검사 중", judged: "게이트 판정", done: "라인 통과" };
-const LANES = ["intermediate", "low", "unknown"];
+const LANES = ["low", "intermediate", "unknown"];
 const METER_MAX = 2.0;      // 배율 막대의 오른쪽 끝 (임계값의 2 배)
 
 const S = { drums: new Map(), summary: null, run: null, feed: null, live: new Map(), pinned: null, mode: "map",
@@ -113,8 +113,8 @@ function renderTiles() {
   const dot = (lane) => `<span class="kdot k-${lane}" aria-hidden="true"></span>`;
   document.getElementById("tiles").innerHTML = [
     tile("검사한 드럼", s.drums),
-    tile("중준위", s.lanes.intermediate || 0, "", dot("intermediate")),
     tile("저준위", s.lanes.low || 0, "", dot("low")),
+    tile("중준위", s.lanes.intermediate || 0, "", dot("intermediate")),
     tile("판독 실패 · 대기", s.lanes.unknown || 0, `PASS 아닌 판독 ${s.label_other || 0}`, dot("unknown")),
     tile("외형 이상", s.damaged || 0, `겉면 오염 ${s.contaminated || 0}`),
     tile("직진", (s.routes || {}).straight || 0, "로봇 픽업"),
@@ -419,7 +419,7 @@ function whySection(d, stage) {
   if (stage === "pallet") {
     const pics = labelEvidence(d);
     return `<section><h3>왜 적재로 왔나 · 어느 팔레트인가</h3>${gateReasons(d)}
-      <p class="hint">팔레트 등급은 라벨 판독 종류로 정합니다 (중준위 → Load A, 저준위 → Load B). 읽지 못하면 투입 정보의 등급을 씁니다.</p>
+      <p class="hint">팔레트 등급은 라벨 판독 종류로 정합니다 (저준위 → Load A, 중준위 → Load B). 읽지 못하면 투입 정보의 등급을 씁니다.</p>
       ${pics ? `<div class="photos">${pics}</div>` : ""}</section>`;
   }
   const views = worstViews(d, 2).map((v) => {
@@ -519,8 +519,8 @@ function renderYard() {               // Load A · B 팔레트의 자리 (2 x 2)
         : `<div class="slot"><span class="slot-no">${s}</span>빈 자리</div>`);
     }
     const n = Object.keys(occ[g] || {}).length;
-    return `<div class="pallet"><h3><span class="kdot k-${g === "A" ? "intermediate" : "low"}" aria-hidden="true"></span>Load ${g}
-      <span class="muted">${g === "A" ? "중준위" : "저준위"} · ${n}/${slots} · 교체 ${(y.exchanges || {})[g] || 0} 번</span></h3>
+    return `<div class="pallet"><h3><span class="kdot k-${g === "A" ? "low" : "intermediate"}" aria-hidden="true"></span>Load ${g}
+      <span class="muted">${g === "A" ? "저준위" : "중준위"} · ${n}/${slots} · 교체 ${(y.exchanges || {})[g] || 0} 번</span></h3>
       <div class="slots">${cells.join("")}</div></div>`;
   };
   const stored = (y.storage || []).slice().reverse().map((p) => `<li>저장 구역 ${esc(p.zone)} 칸 ${esc(p.slot)}: ${

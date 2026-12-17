@@ -666,8 +666,8 @@ def test_random_waste_drum_intake_covers_low_intermediate_and_damaged():
 
     rng = random.Random(42)
     samples = [generate_random_intake_drum(i + 1, rng) for i in range(60)]
-    assert any((not s.damaged) and s.legal_grade == "B" and s.label_variant == "low" for s in samples)
-    assert any((not s.damaged) and s.legal_grade == "A" and s.label_variant == "intermediate" for s in samples)
+    assert any((not s.damaged) and s.legal_grade == "A" and s.label_variant == "low" for s in samples)
+    assert any((not s.damaged) and s.legal_grade == "B" and s.label_variant == "intermediate" for s in samples)
     assert any(s.damaged and s.dent_seed > 0 for s in samples)
     assert all(100.0 <= s.mass_kg <= 380.0 for s in samples)
 

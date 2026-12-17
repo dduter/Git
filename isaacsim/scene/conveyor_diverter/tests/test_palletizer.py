@@ -90,7 +90,8 @@ def test_pallet_book_fills_in_order_and_exchanges():
 def test_grade_comes_from_the_label_reading_when_there_is_one():
     info = SimpleNamespace(grade="A")
     assert pz.grade_of(info, None) == "A"
-    assert pz.grade_of(info, dict(label=dict(kind="low"))) == "B"
+    assert pz.grade_of(info, dict(label=dict(kind="intermediate"))) == "B"
+    assert pz.grade_of(info, dict(label=dict(kind="low"))) == "A"
     assert pz.grade_of(info, dict(label=dict(kind="unknown"))) == "A"       # 못 읽었으면 드럼에 정해 둔 등급
     assert pz.grade_of(info, dict(label=None)) == "A"
 

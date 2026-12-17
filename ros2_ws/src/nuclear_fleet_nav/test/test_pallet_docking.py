@@ -123,31 +123,31 @@ def test_storage_drum_radiation_catches_demo_anomaly_without_neighbor_false_alar
         dose_check = estimate_viewpoint_dose(view, ambient, CFG, SPECS, mid_dist_m=mid_dist, upper_dose_msvh=upper)
         good_labels = [{"status": "PASS", "serial": d.serial} for d in view.drums]
         report = evaluate(view, good_labels, dose_check=dose_check)
-        if vid == "B1_FRONT":
-            # 시연용 이상 드럼(2026200011 = 1.25 mSv/h): 라벨은 저준위 PASS 여도 방사선량으로 등급 불일치 검출
+        if vid == "A1_FRONT":
+            # 시연용 이상 드럼(2026100011 = 1.25 mSv/h): 라벨은 저준위 PASS 여도 방사선량으로 등급 불일치 검출
             assert not dose_check["ok"]
             assert dose_check["alert_type"] == "GRADE_MISMATCH"
-            assert dose_check["recommended_action"] == "RELOCATE_TO_BAY_A"
+            assert dose_check["recommended_action"] == "RELOCATE_TO_BAY_B"
             assert dose_check["estimated_surface_dose_msvh"] >= 0.50
             assert report["status"] == "ALARM"
         else:
-            # 옆 팔레트와 A 구역 정상 팔레트는 모두 정상(오경보 없음)
+            # 옆 팔레트와 B 구역 정상 팔레트는 모두 정상(오경보 없음)
             assert dose_check["ok"], f"unexpected alarm on {vid}: {dose_check}"
             assert report["status"] == "OK"
 
-    # A 구역 드럼이 2.0 mSv/h 를 넘는 경우 QUARANTINE_TRANSFER_REQUIRED 경보, 옆 팔레트(A2_FRONT)는 정상 유지
+    # B 구역 드럼이 2.0 mSv/h 를 넘는 경우 QUARANTINE_TRANSFER_REQUIRED 경보, A2_FRONT는 정상 유지
     cfg_high = copy.deepcopy(CFG)
-    cfg_high["storage_zones"]["A"]["drum_dose_overrides_msvh"] = {"2026100001": 3.80}
+    cfg_high["storage_zones"]["B"]["drum_dose_overrides_msvh"] = {"2026200001": 3.80}
     c_hi, s_hi = collect_facility_radiation_sources(cfg_high, include_storage_background=True)
-    amb_a1 = evaluate_dose_msvh_at_xy(views["A1_FRONT"].stand_xy, c_hi, s_hi, shielding_walls=walls)
-    amb_a1_up = evaluate_dose_msvh_at_xy(views["A1_FRONT"].stand_xy, c_hi, s_hi, sensor_z_m=1.58, shielding_walls=walls)
+    amb_b1 = evaluate_dose_msvh_at_xy(views["B1_FRONT"].stand_xy, c_hi, s_hi, shielding_walls=walls)
+    amb_b1_up = evaluate_dose_msvh_at_xy(views["B1_FRONT"].stand_xy, c_hi, s_hi, sensor_z_m=1.58, shielding_walls=walls)
     amb_a2 = evaluate_dose_msvh_at_xy(views["A2_FRONT"].stand_xy, c_hi, s_hi, shielding_walls=walls)
-    chk_a1 = estimate_viewpoint_dose(
-        views["A1_FRONT"], amb_a1, cfg_high, SPECS, sensor_xy=views["A1_FRONT"].stand_xy, upper_dose_msvh=amb_a1_up
+    chk_b1 = estimate_viewpoint_dose(
+        views["B1_FRONT"], amb_b1, cfg_high, SPECS, sensor_xy=views["B1_FRONT"].stand_xy, upper_dose_msvh=amb_b1_up
     )
     chk_a2 = estimate_viewpoint_dose(views["A2_FRONT"], amb_a2, cfg_high, SPECS, sensor_xy=views["A2_FRONT"].stand_xy)
-    assert not chk_a1["ok"] and chk_a1["alert_type"] == "QUARANTINE_TRANSFER_REQUIRED"
-    assert chk_a1["recommended_action"] == "RELOCATE_TO_QUARANTINE"
+    assert not chk_b1["ok"] and chk_b1["alert_type"] == "QUARANTINE_TRANSFER_REQUIRED"
+    assert chk_b1["recommended_action"] == "RELOCATE_TO_QUARANTINE"
     assert chk_a2["ok"]
 
     # 격리 구역 Q2 320L 오버팩 차폐 정상 확인 및 차폐 손상 시 경보 확인

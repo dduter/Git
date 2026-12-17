@@ -793,15 +793,15 @@ class FacilitySafetyEngine:
         """
         storage_zones = self.facility_zones.get("storage_zones", {})
         grade_meta = {
-            "A": ("중준위 (A)", "intermediate_level", 2.0, 0.50),
-            "B": ("저준위 (B)", "low_level", 0.50, 0.0),
+            "A": ("저준위 (A)", "low_level", 0.50, 0.0),
+            "B": ("중준위 (B)", "intermediate_level", 2.0, 0.50),
             "C": ("극저준위 (C)", "very_low_level", 0.10, 0.0),
             "Q1": ("격리 1구역 (320L)", "quarantine_primary", 2.0, 0.0),
             "Q2": ("격리 2구역 (320L)", "quarantine_backup", 2.0, 0.0),
         }
         default_doses = {
-            "A": (0.90, 1.05, 1.15, 1.30),
-            "B": (0.20, 0.24, 0.28, 0.32),
+            "A": (0.20, 0.24, 0.28, 0.32),
+            "B": (0.90, 1.05, 1.15, 1.30),
             "C": (0.04, 0.05, 0.06, 0.07),
             "Q1": (0.48,),
             "Q2": (0.46, 0.50),
@@ -810,6 +810,7 @@ class FacilitySafetyEngine:
         drum_offset_m = 0.34
         bays_out: Dict[str, Dict] = {}
         db_drums: List[Dict] = []
+        pallet_seq = 0
 
         for zid, zcfg in storage_zones.items():
             if not isinstance(zcfg, dict):
@@ -849,11 +850,13 @@ class FacilitySafetyEngine:
                 if occ_i is not None:
                     if is_q:
                         tiers = 1
+                        pallet_seq += 1
+                        pallet_serial = f"PLT-2026{pallet_seq:03d}"
                         serial = f"{zid}_{occ_i + 1}"
                         nom_dose = float(nominals[occ_i % len(nominals)])
                         rec = {
                             "serial": serial,
-                            "pallet_serial": "-",
+                            "pallet_serial": pallet_serial,
                             "zone": zid,
                             "slot_id": slot_id,
                             "pallet_slot_index": occ_i,
@@ -880,12 +883,14 @@ class FacilitySafetyEngine:
                             (drum_offset_m, -sign * drum_offset_m),
                         )
                         for tier in range(1, tiers + 1):
+                            pallet_seq += 1
+                            pallet_serial = f"PLT-2026{pallet_seq:03d}"
                             for k, (dx, dy) in enumerate(offsets):
                                 serial = f"2026{z_num}{occ_i:02d}{(tier - 1) * 10 + k:03d}"
                                 nom_dose = float(nominals[(occ_i + k + tier - 1) % len(nominals)])
                                 rec = {
                                     "serial": serial,
-                                    "pallet_serial": f"PLT-{slot_id}-{tier}",
+                                    "pallet_serial": pallet_serial,
                                     "zone": zid,
                                     "slot_id": slot_id,
                                     "pallet_slot_index": occ_i,
@@ -958,6 +963,17 @@ class FacilitySafetyEngine:
                 }
 
         storage_bays, storage_db_drums = self._build_storage_bays_and_db()
+        used_pallet_count = len({
+            d.get("pallet_serial")
+            for d in storage_db_drums
+            if d.get("pallet_serial") and d.get("pallet_serial") != "-"
+        })
+        staging_pallets = {
+            "load_a": f"PLT-2026{used_pallet_count + 1:03d}",
+            "load_b": f"PLT-2026{used_pallet_count + 2:03d}",
+            "hotcell_overpack": f"PLT-2026{used_pallet_count + 3:03d}",
+            "hotcell_exit": f"PLT-2026{used_pallet_count + 4:03d}",
+        }
         pc_cfg = robots_cfg.get("patrol_carter", {})
         fb_cfg = robots_cfg.get("forklift_b", {})
         patrol_home = pc_cfg.get("home_safe_xy") or pc_cfg.get("spawn_xyz", [0.0, 0.0])[:2]
@@ -965,7 +981,7 @@ class FacilitySafetyEngine:
 
         return {
             "geometry": {key: self.facility_zones.get(key, {}) for key in
-                         ("facility", "gates", "conveyors", "enclosures", "cells", "pallet_zones", "storage_zones", "vision_cameras")},
+                         ("facility", "gates", "conveyors", "pallet_lanes", "enclosures", "cells", "pallet_zones", "storage_zones", "vision_cameras")},
             "x_min": float(custom.get("x_min", x_min)),
             "x_max": float(custom.get("x_max", x_max)),
             "y_min": float(custom.get("y_min", y_min)),
@@ -983,6 +999,7 @@ class FacilitySafetyEngine:
             "forklift_home_xy": [float(forklift_home[0]), float(forklift_home[1])],
             "storage_bays": storage_bays,
             "storage_db_drums": storage_db_drums,
+            "staging_pallets": staging_pallets,
         }
 
     def compute_automated_gate_commands(self) -> Dict[str, str]:

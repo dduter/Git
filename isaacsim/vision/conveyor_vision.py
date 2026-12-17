@@ -33,14 +33,14 @@ def _dose_to_grade(dose_msvh: float) -> str:
     if d > 2.0:
         return "OUT_OF_RANGE"
     if d >= 0.5:
-        return "A"
-    return "B"
+        return "B"
+    return "A"
 
 
 @dataclass
 class ConveyorVisionVerdict:
     drum_id: str
-    legal_grade: str                     # "A" (ILW / drum_intermediate) | "B" (LLW / drum_low)
+    legal_grade: str                     # "A" (LLW / drum_low) | "B" (ILW / drum_intermediate)
     kind_class: str                      # "drum_intermediate" | "drum_low"
     kind_confidence: float               # 0.0..1.0
     damaged: bool
@@ -121,7 +121,7 @@ class ConveyorVisionPipeline:
         damaged = bool(getattr(drum_spec, "damaged", False))
         dose = float(getattr(drum_spec, "dose_msvh", 0.5))
         surface = float(getattr(drum_spec, "surface_bq_cm2", 0.3))
-        kind_cls = "drum_intermediate" if grade == "A" else "drum_low"
+        kind_cls = "drum_low" if grade == "A" else "drum_intermediate"
         defect_cls = "drum_dented_corroded" if damaged else "drum_normal"
         conf = self._deterministic_conf(drum_id)
         return ConveyorVisionVerdict(

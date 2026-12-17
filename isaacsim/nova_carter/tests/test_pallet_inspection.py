@@ -150,12 +150,12 @@ def test_pallet_inspector_records_surface_dose_and_flags_anomaly(tmp_path):
         inspector.record_dose(v, amb, v.stand_xy, upper_dose_msvh=amb_up)
         inspector._report(v, [{"status": "PASS", "serial": d.serial} for d in v.drums])
 
-    assert inspector.poll("A1_FRONT")["status"] == "OK"
+    a1 = inspector.poll("A1_FRONT")
+    assert a1["status"] == "ALARM"
+    assert a1["dose"]["alert_type"] == "GRADE_MISMATCH"
+    assert a1["dose"]["recommended_action"] == "RELOCATE_TO_BAY_B"
     assert inspector.poll("A2_FRONT")["status"] == "OK"
-    b1 = inspector.poll("B1_FRONT")
-    assert b1["status"] == "ALARM"
-    assert b1["dose"]["alert_type"] == "GRADE_MISMATCH"
-    assert b1["dose"]["recommended_action"] == "RELOCATE_TO_BAY_A"
+    assert inspector.poll("B1_FRONT")["status"] == "OK"
     rows = [json.loads(line) for line in (tmp_path / "inspections.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 3 and "dose" in rows[-1]
 

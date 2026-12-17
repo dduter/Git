@@ -296,7 +296,7 @@ pallet_zones:
   pallet_size_m: [1.36, 1.36]
   floor_z_m: 0.0
   load_a:
-    display_name: "Load A (7시 · 중준위 2×2 L자가이드+안착센서)"
+    display_name: "Load A (7시 · 저준위 2×2 L자가이드+안착센서)"
     center_xy: [13.60, 22.45]
     floor_z_m: 0.0
     grade: "A"
@@ -305,7 +305,7 @@ pallet_zones:
     refill_approach_dir: "+y"
     refill_approach_xy: [13.60, 19.99]
   load_b:
-    display_name: "Load B (5시 · 저준위 2×2 L자가이드+안착센서)"
+    display_name: "Load B (5시 · 중준위 2×2 L자가이드+안착센서)"
     center_xy: [15.60, 22.45]
     floor_z_m: 0.0
     grade: "B"
@@ -397,7 +397,7 @@ cells:
     model: "Kawasaki_RS080N"
     base_xyz: [13.15, 6.45, 0.35]
     yaw_deg: 180.0
-    reach_m: 2.10
+    reach_m: 2.03
     payload_rated_kg: 80.0
     role: "overpack_vband_lever_fastening_only"   # ARM #2 places the lid; ARM #3 only verifies (wrist cam) & locks the V-band
     fastening_mode: "LEVER_LOCK_BAND"       # Compact cam-roller closer folds the V-band over-center toggle lever (matches overpack_320L.usd band)
@@ -419,29 +419,29 @@ min_storage_slots: 4
 
 storage_zones:
   A:
-    grade: "intermediate_level"
+    grade: "low_level"
     lane: "CLEAN"
     entry_xy: [33.85, 14.82]
-    nominal_drum_doses_msvh: [0.90, 1.05, 1.15, 1.30]
+    nominal_drum_doses_msvh: [0.20, 0.24, 0.28, 0.32]
+    drum_dose_overrides_msvh:
+      "2026100011": 1.25                    # 시연 케이스 1+3 (A1_FRONT 2단 우측): 저준위 구역 중준위 표면선량(1.25 >= 0.50 mSv/h) -> GRADE_MISMATCH + 단일 드럼 특정
     slots_xy:
       - [32.50, 24.65]
       - [35.20, 24.65]
-    slot_tiers: [2, 1]                      # 서쪽(A): 팔레트 2개 중 1개(A1)만 2단 적재
+    slot_tiers: [2, 1]                      # 서쪽(A, 저준위): 팔레트 2개 중 1개(A1)만 2단 적재
     floor_slot_markers_xy:                  # 1단 팔레트 배치 구획선 (Bay A 4칸)
       - [32.50, 24.65]
       - [35.20, 24.65]
       - [32.50, 21.85]
       - [35.20, 21.85]
   B:
-    grade: "low_level"
+    grade: "intermediate_level"
     lane: "CLEAN"
     entry_xy: [40.20, 14.82]
-    nominal_drum_doses_msvh: [0.20, 0.24, 0.28, 0.32]
-    drum_dose_overrides_msvh:
-      "2026200011": 1.25                    # 시연 케이스 1+3 (B1_FRONT 2단 우측): 저준위 구역 중준위 표면선량(1.25 >= 0.50 mSv/h) -> GRADE_MISMATCH + 단일 드럼 특정
+    nominal_drum_doses_msvh: [0.90, 1.05, 1.15, 1.30]
     slots_xy:
       - [40.20, 24.65]
-    slot_tiers: [2]                         # 동쪽(B): 팔레트 1개에 2단 적재 (동쪽 이동)
+    slot_tiers: [2]                         # 동쪽(B, 중준위): 팔레트 1개에 2단 적재 (동쪽 이동)
     floor_slot_markers_xy:                  # 1단 팔레트 배치 구획선 (Bay B 4칸 -> 청정 총 8칸)
       - [37.50, 24.65]
       - [40.20, 24.65]

@@ -177,8 +177,8 @@ def test_state_snapshot_persistence_and_restore(safety_setup):
     drum_specs = engine.drum_specs
     facility_zones = engine.facility_zones
 
-    out1 = validator.evaluate(InspectionInput("PERSIST_A1", "drum_normal", "A", 150.0, 1.2), reserve=True)
-    engine.record_drum_decision("PERSIST_A1", out1.result, out1.target_lane, out1.target_zone, out1.decision_note, 1.2)
+    out1 = validator.evaluate(InspectionInput("PERSIST_A1", "drum_normal", "A", 150.0, 0.25), reserve=True)
+    engine.record_drum_decision("PERSIST_A1", out1.result, out1.target_lane, out1.target_zone, out1.decision_note, 0.25)
     outq = validator.evaluate(InspectionInput("PERSIST_Q1", "drum_leaking", "A", 155.0, 1.6), reserve=True)
     engine.record_drum_decision("PERSIST_Q1", outq.result, outq.target_lane, outq.target_zone, outq.decision_note, 1.6)
 

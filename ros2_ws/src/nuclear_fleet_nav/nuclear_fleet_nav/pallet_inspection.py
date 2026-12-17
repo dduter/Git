@@ -35,8 +35,8 @@ STORAGE_UPPER_SENSOR_Z_M = 1.58
 STORAGE_BG_DOSE_MSVH = 0.02
 STORAGE_MIN_RADIUS_M = 0.35
 _DEFAULT_ZONE_DRUM_DOSES = {
-    "A": (0.90, 1.05, 1.15, 1.30),
-    "B": (0.20, 0.24, 0.28, 0.32),
+    "A": (0.20, 0.24, 0.28, 0.32),
+    "B": (0.90, 1.05, 1.15, 1.30),
     "Q1": (0.48, 0.52),
     "Q2": (0.46, 0.50),
 }
@@ -582,7 +582,7 @@ def build_viewpoints(cfg: Dict, manifest: Optional[SlotManifestProvider] = None)
         layout_slots = [tuple(map(float, s)) for s in zcfg.get("slots_xy", [])] or slots
         # 좌표가 조금씩 어긋나도 앞줄·뒷줄이 갈리도록 두 줄의 중간선으로 나눕니다
         row_split = row_split_y(layout_slots)
-        level = "intermediate" if zone == "A" else "low"
+        level = "low" if zone == "A" else "intermediate"
         nominals = tuple(float(v) for v in (zcfg.get("nominal_drum_doses_msvh") or _DEFAULT_ZONE_DRUM_DOSES[zone]))
         overrides = {str(k): float(v) for k, v in (zcfg.get("drum_dose_overrides_msvh") or {}).items()}
         single_row = row_split > max(y for _, y in layout_slots)
@@ -660,7 +660,7 @@ def database(viewpoints: Sequence[Viewpoint]) -> Dict[str, str]:
 def _policy_thresholds(drum_specs: Optional[Dict]) -> Tuple[float, float]:
     specs = drum_specs or {}
     quarantine_limit = float(specs.get("radiation_policy", {}).get("korad_surface_dose_limit_msvh", 2.0))
-    ilw_min = float(specs.get("radiation_grades", {}).get("A", {}).get("dose_msvh_min", 0.5))
+    ilw_min = float(specs.get("radiation_grades", {}).get("B", {}).get("dose_msvh_min", 0.5))
     return quarantine_limit, ilw_min
 
 
@@ -752,7 +752,7 @@ def estimate_viewpoint_dose(
     est_peak = max(est_surface, 2.0 * est_surface - zone_nom)
 
     quarantine_limit, ilw_min = _policy_thresholds(drum_specs)
-    zone_limit = quarantine_limit if viewpoint.zone == "A" else ilw_min
+    zone_limit = quarantine_limit if viewpoint.zone == "B" else ilw_min
 
     if est_surface > quarantine_limit:
         ok = False
@@ -764,15 +764,15 @@ def estimate_viewpoint_dose(
             f"(단일 드럼 최대 {est_peak:.2f} mSv/h, 주변 {meas:.3f} mSv/h) > 청정 한도 {quarantine_limit:.2f} mSv/h "
             f"-> 320L 오버팩 밀봉 및 격리 이송 필요 ({action})"
         )
-    elif viewpoint.zone == "B" and est_surface >= ilw_min:
+    elif viewpoint.zone == "A" and est_surface >= ilw_min:
         ok = False
         alert_type = "GRADE_MISMATCH"
         severity = "HIGH"
-        action = "RELOCATE_TO_BAY_A"
+        action = "RELOCATE_TO_BAY_B"
         summary = (
-            f"{viewpoint.vid} (Bay B 저준위): 추정 표면 선량 {est_surface:.2f} mSv/h "
+            f"{viewpoint.vid} (Bay A 저준위): 추정 표면 선량 {est_surface:.2f} mSv/h "
             f"(단일 드럼 최대 {est_peak:.2f} mSv/h, 주변 {meas:.3f} mSv/h) >= 저준위 상한 {ilw_min:.2f} mSv/h "
-            f"-> 중준위 A 구역 재배치 필요 ({action})"
+            f"-> 중준위 B 구역 재배치 필요 ({action})"
         )
     elif baseline_dose_msvh is not None and (est_surface - float(baseline_dose_msvh)) >= float(drift_threshold_msvh):
         ok = False

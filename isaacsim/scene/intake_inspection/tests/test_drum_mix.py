@@ -80,7 +80,7 @@ def test_shares_follow_the_configured_probabilities(mix, drums):
 
 def test_grade_label_mass_and_serial(mix, drums):
     for d in drums[:400]:
-        assert (d.label, d.grade) in (("intermediate", "A"), ("low", "B"))
+        assert (d.label, d.grade) in (("low", "A"), ("intermediate", "B"))
         lo, hi = mix.mass_kg[d.label]
         assert lo <= d.mass_kg <= hi and 100.0 <= d.mass_kg <= 380.0       # 드럼 에셋의 질량 범위 안
         assert len(d.serial) == 10 and d.serial.isdigit()

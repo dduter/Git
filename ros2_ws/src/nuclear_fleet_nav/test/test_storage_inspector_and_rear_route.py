@@ -20,19 +20,19 @@ def _load_configs():
 
 
 def test_detect_drum_label_colors_and_tilt():
-    # Horizontal red band -> grade A (ILW), aligned
+    # Horizontal red band -> grade B (ILW), aligned
     img_red = np.zeros((120, 160, 3), dtype=np.uint8)
     img_red[55:65, 30:130] = (220, 30, 30)
     grade, color, misaligned = detect_drum_label_from_image(img_red)
-    assert grade == "A"
+    assert grade == "B"
     assert color == "red"
     assert misaligned is False
 
-    # Horizontal yellow band -> grade B (LLW), aligned
+    # Horizontal yellow band -> grade A (LLW), aligned
     img_yellow = np.zeros((120, 160, 3), dtype=np.uint8)
     img_yellow[55:65, 30:130] = (230, 210, 30)
     grade_y, color_y, misaligned_y = detect_drum_label_from_image(img_yellow)
-    assert grade_y == "B"
+    assert grade_y == "A"
     assert color_y == "yellow"
     assert misaligned_y is False
 
@@ -47,25 +47,25 @@ def test_detect_drum_label_colors_and_tilt():
 def test_storage_compliance_triggers_quarantine_and_grade_mismatch_alarms():
     zones, specs = _load_configs()
 
-    # 1. Matching Bay B yellow label + low dose -> OK
-    img_b = np.zeros((120, 160, 3), dtype=np.uint8)
-    img_b[55:65, 30:130] = (230, 210, 30)
-    ok_res = inspect_storage_snapshot(img_b, "B", 0.25, zones, specs)
+    # 1. Matching Bay A yellow label + low dose -> OK
+    img_a = np.zeros((120, 160, 3), dtype=np.uint8)
+    img_a[55:65, 30:130] = (230, 210, 30)
+    ok_res = inspect_storage_snapshot(img_a, "A", 0.25, zones, specs)
     assert ok_res.alarm_active is False
 
-    # 2. Bay B has red (ILW) label -> GRADE_MISMATCH alarm -> RELOCATE_TO_BAY_A
-    img_a = np.zeros((120, 160, 3), dtype=np.uint8)
-    img_a[55:65, 30:130] = (220, 30, 30)
-    mismatch_res = inspect_storage_snapshot(img_a, "B", 0.75, zones, specs)
+    # 2. Bay A has red (ILW) label -> GRADE_MISMATCH alarm -> RELOCATE_TO_BAY_B
+    img_b = np.zeros((120, 160, 3), dtype=np.uint8)
+    img_b[55:65, 30:130] = (220, 30, 30)
+    mismatch_res = inspect_storage_snapshot(img_b, "A", 0.75, zones, specs)
     assert mismatch_res.alarm_active is True
     assert mismatch_res.alert_type == "GRADE_MISMATCH"
-    assert mismatch_res.recommended_action == "RELOCATE_TO_BAY_A"
+    assert mismatch_res.recommended_action == "RELOCATE_TO_BAY_B"
     assert mismatch_res.severity == "HIGH"
 
-    # 3. Clean Bay A has dose > 2.0 mSv/h -> QUARANTINE_TRANSFER_REQUIRED
+    # 3. Clean Bay B has dose > 2.0 mSv/h -> QUARANTINE_TRANSFER_REQUIRED
     quar_res = evaluate_storage_compliance(
-        "A",
-        detected_grade="A",
+        "B",
+        detected_grade="B",
         detected_band_color="red",
         misaligned=False,
         dose_msvh=2.65,

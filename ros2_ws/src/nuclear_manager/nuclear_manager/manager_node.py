@@ -955,12 +955,12 @@ class NuclearManagerNode(Node):
             seq = self._mock_drum_seq
 
         presets = {
-            "PASS_A": (f"DEMO_A_{seq:03d}", "drum_normal", "A", 160.0, 1.2, 10, 0.2),
-            "PASS_B": (f"DEMO_B_{seq:03d}", "drum_normal", "B", 145.0, 0.25, 20, 0.1),
-            "RECLASS": (f"DEMO_RC_{seq:03d}", "drum_normal", "B", 150.0, 1.35, 11, 0.2),
-            "DECON_CONTAM": (f"DEMO_DC_{seq:03d}", "drum_contaminated", "B", 150.0, 0.35, 22, 18.5),
-            "FAIL_LEAK": (f"DEMO_Q_{seq:03d}", "drum_leaking", "A", 155.0, 1.6, 12, 22.0),
-            "OVERLOAD": (f"DEMO_OV_{seq:03d}", "drum_normal", "B", 195.0, 0.3, 21, 0.1),
+            "PASS_A": (f"DEMO_A_{seq:03d}", "drum_normal", "A", 145.0, 0.25, 10, 0.1),
+            "PASS_B": (f"DEMO_B_{seq:03d}", "drum_normal", "B", 160.0, 1.2, 20, 0.2),
+            "RECLASS": (f"DEMO_RC_{seq:03d}", "drum_normal", "A", 150.0, 1.35, 21, 0.2),
+            "DECON_CONTAM": (f"DEMO_DC_{seq:03d}", "drum_contaminated", "A", 150.0, 0.35, 11, 18.5),
+            "FAIL_LEAK": (f"DEMO_Q_{seq:03d}", "drum_leaking", "B", 155.0, 1.6, 22, 22.0),
+            "OVERLOAD": (f"DEMO_OV_{seq:03d}", "drum_normal", "A", 195.0, 0.3, 10, 0.1),
         }
         drum_id, defect, label, weight, dose, tag, surf_bq = presets.get(preset, presets["PASS_A"])
         inp = InspectionInput(

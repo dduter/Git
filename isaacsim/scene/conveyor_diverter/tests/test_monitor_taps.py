@@ -42,13 +42,13 @@ def _drum(index, grade, kind):
 def test_pallet_grade_place_and_stand_in_exchange():
     monitor, pz = _Monitor(), _palletizer()
     taps = StageTaps(monitor, palletizer=pz)
-    taps.update(1.0, [_drum(7, "B", "intermediate")])          # 투입 정보는 B 지만 라벨은 중준위 -> A
+    taps.update(1.0, [_drum(7, "B", "low")])                   # 투입 정보는 B 지만 라벨은 저준위 -> A
     pz.job = dict(index=7, grade="A", slot=2, mass_kg=250.0)
     taps.update(2.0)
     taps.update(3.0)                                            # 같은 작업은 한 번만
     grade = [s for s in monitor.steps if s["step"] == "grade"]
     assert len(grade) == 1 and grade[0]["ok"] is True and grade[0]["stage_status"] == "picking"
-    assert grade[0]["checks"][0]["value"] == "중준위" and "Load A" in grade[0]["summary"]
+    assert grade[0]["checks"][0]["value"] == "저준위" and "Load A" in grade[0]["summary"]
     pz.job = None
     pz.records.append(dict(index=7, grade="A", slot=2, attempt=1, lift_m=0.05, grasped=True, max_carry_tilt_deg=1.2, placed=True,
                            place_error_m=0.004, place_height_error_m=0.002, place_tilt_deg=0.5, started_at=10.0, finished_at=30.0))

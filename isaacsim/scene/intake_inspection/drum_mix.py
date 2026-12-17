@@ -26,7 +26,7 @@ SCENE_DIR = FEATURE_DIR.parent
 CONFIG = FEATURE_DIR / "config" / "drum_mix.yaml"
 DRUM_SPECS = SCENE_DIR / "facility" / "config" / "drum_specs.yaml"
 
-GRADE_OF_LABEL = {"intermediate": "A", "low": "B"}      # 라벨 종류 -> 법정 등급 (drum_specs.yaml 의 radiation_grades 키)
+GRADE_OF_LABEL = {"low": "A", "intermediate": "B"}      # 라벨 종류 -> 법정 등급 (drum_specs.yaml 의 radiation_grades 키)
 # 게이트가 정하는 경로. BYPASS 는 첫 분기(우회 터널), DECON 은 둘째 분기(제염 부스 쪽). 값은 conveyor_diverter 와 같습니다.
 STRAIGHT, BYPASS, DECON = "straight", "divert", "decon"
 ROUTES = (STRAIGHT, BYPASS, DECON)

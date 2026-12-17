@@ -52,8 +52,8 @@ class DrumSpecInput:
 
     @property
     def label_variant(self) -> str:
-        """Return `assets_drums_packs.usd` variant (`'low'` for LLW B, `'intermediate'` for ILW A)."""
-        return "low" if str(self.legal_grade).upper() == "B" else "intermediate"
+        """Return `assets_drums_packs.usd` variant (`'low'` for LLW A, `'intermediate'` for ILW B)."""
+        return "low" if str(self.legal_grade).upper() == "A" else "intermediate"
 
 
 def generate_random_intake_drum(seq: int, rng: Optional[random.Random] = None, serial_base: int = 2026000000) -> DrumSpecInput:
@@ -63,8 +63,8 @@ def generate_random_intake_drum(seq: int, rng: Optional[random.Random] = None, s
     roll = r.random()
     if roll < 0.25:
         # 1) Damaged / Dented Drum (~25%): random LLW or ILW label + Code128 serial + `drum_dent.dent_drum` -> Bypass to Hot Cell
-        grade = "B" if r.random() < 0.5 else "A"
-        dose = round(r.uniform(0.12, 0.48) if grade == "B" else r.uniform(0.60, 1.85), 2)
+        grade = "A" if r.random() < 0.5 else "B"
+        dose = round(r.uniform(0.12, 0.48) if grade == "A" else r.uniform(0.60, 1.85), 2)
         return DrumSpecInput(
             drum_id=f"DRUM_RND_{seq:04d}_DMG",
             legal_grade=grade,
@@ -76,13 +76,13 @@ def generate_random_intake_drum(seq: int, rng: Optional[random.Random] = None, s
             serial=serial_str,
         )
     if roll < 0.65:
-        # 2) Low-Level Drum (LLW Grade B, `label="low"` + Code128 serial, ~40%)
+        # 2) Low-Level Drum (LLW Grade A, `label="low"` + Code128 serial, ~40%)
         contam = r.random() < 0.22
         surf = round(r.uniform(6.0, 14.0), 2) if contam else round(r.uniform(0.2, 1.4), 2)
         post = round(r.uniform(0.8, 2.5) if r.random() < 0.8 else r.uniform(5.2, 8.5), 2)
         return DrumSpecInput(
             drum_id=f"DRUM_RND_{seq:04d}_LLW",
-            legal_grade="B",
+            legal_grade="A",
             dose_msvh=round(r.uniform(0.06, 0.46), 2),
             surface_bq_cm2=surf,
             damaged=False,
@@ -90,7 +90,7 @@ def generate_random_intake_drum(seq: int, rng: Optional[random.Random] = None, s
             mass_kg=round(r.uniform(110.0, 260.0), 1),
             serial=serial_str,
         )
-    # 3) Intermediate-Level Drum (ILW Grade A, `label="intermediate"` + Code128 serial, ~35%)
+    # 3) Intermediate-Level Drum (ILW Grade B, `label="intermediate"` + Code128 serial, ~35%)
     high_dose = r.random() < 0.20
     dose = round(r.uniform(2.25, 3.80) if high_dose else r.uniform(0.58, 1.92), 2)
     contam = (not high_dose) and (r.random() < 0.20)
@@ -98,7 +98,7 @@ def generate_random_intake_drum(seq: int, rng: Optional[random.Random] = None, s
     post = round(r.uniform(0.9, 2.6), 2)
     return DrumSpecInput(
         drum_id=f"DRUM_RND_{seq:04d}_ILW",
-        legal_grade="A",
+        legal_grade="B",
         dose_msvh=dose,
         surface_bq_cm2=surf,
         damaged=False,

@@ -95,8 +95,8 @@ class StandalonePatrolPlanner:
             clean.extend(stop(v) for v in front)
         if not clean:
             clean = [
-                PatrolStageSpec("PATROL_BAY_B_LOW", tuple(map(float, sz["B"]["entry_xy"])), 0.55, dwell_sec=0.80),
-                PatrolStageSpec("PATROL_BAY_A_MID", tuple(map(float, sz["A"]["entry_xy"])), 0.55, dwell_sec=0.90),
+                PatrolStageSpec("PATROL_BAY_B_MID", tuple(map(float, sz["B"]["entry_xy"])), 0.55, dwell_sec=0.80),
+                PatrolStageSpec("PATROL_BAY_A_LOW", tuple(map(float, sz["A"]["entry_xy"])), 0.55, dwell_sec=0.90),
             ]
 
         q1_slots = [tuple(map(float, s)) for s in sz.get("Q1", {}).get("slots_xy", [])]

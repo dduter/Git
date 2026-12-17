@@ -31,7 +31,7 @@ import sys
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 KIND = {"intermediate": "중준위", "low": "저준위"}
-GRADE_OF_LABEL = {"intermediate": "A", "low": "B"}         # palletizer.GRADE_OF_LABEL 과 같음
+GRADE_OF_LABEL = {"low": "A", "intermediate": "B"}         # palletizer.GRADE_OF_LABEL 과 같음
 GRADES = ("A", "B")
 SLOTS = 4
 PLACE_TILT_DEG = 3.0                                       # palletizer._watch 의 놓은 기울기 한도
@@ -207,7 +207,7 @@ class StageTaps:
         attempt = (getattr(self.pz, "attempts", None) or {}).get(index, 1)
         filled = len(self._occupancy[grade])
         pick = job.get("pick_source")
-        checks = [_check("라벨 판독 종류", KIND.get(kind, "판독 결과 없음"), "중준위 -> A, 저준위 -> B", ok),
+        checks = [_check("라벨 판독 종류", KIND.get(kind, "판독 결과 없음"), "저준위 -> A, 중준위 -> B", ok),
                   _check("올릴 팔레트", f"Load {grade}"),
                   _check("자리", f"{slot} 번 (이미 {filled}/{SLOTS} 참)", note="ARM #1 의 J1 회전이 큰 자리부터 채움"),
                   _check("집는 자리", "Cam2 깊이 영상으로 잰 드럼 윗면 중심" if pick == "cam2" else "드럼이 멈춘 자리 (시뮬레이터 자세)"),

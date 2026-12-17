@@ -295,7 +295,7 @@ def spawn_mockup_2x2_pallet(
                 "/Drum200L",
                 (dx, dy, hz),
                 -90.0 if dy < 0 else 90.0,
-                {"label": "intermediate" if grade_label == "A" else "low"},
+                {"label": "low" if grade_label == "A" else "intermediate"},
             )
         else:
             _create_cylinder(

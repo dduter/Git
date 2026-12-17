@@ -192,8 +192,8 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
             ax.text(tx0, ty0 - 0.72, "제염 탱크·배관\n(T1/T2→펌프→노즐)", ha="center", va="top", fontsize=6.6, color="#0369A1", zorder=6)
 
     pw, ph = [float(v) for v in pz["pallet_size_m"]]
-    _draw_floor_marking_pad(ax, *pz["load_a"]["center_xy"], pw, ph, "Load A (7시)\n중준위 2×2\nL자가이드+센서", "#1D4ED8", "#DBEAFE", "#1E3A8A", muted=muted)
-    _draw_floor_marking_pad(ax, *pz["load_b"]["center_xy"], pw, ph, "Load B (5시)\n저준위 2×2\nL자가이드+센서", "#1D4ED8", "#DBEAFE", "#1E3A8A", muted=muted)
+    _draw_floor_marking_pad(ax, *pz["load_a"]["center_xy"], pw, ph, "Load A (7시)\n저준위 2×2\nL자가이드+센서", "#1D4ED8", "#DBEAFE", "#1E3A8A", muted=muted)
+    _draw_floor_marking_pad(ax, *pz["load_b"]["center_xy"], pw, ph, "Load B (5시)\n중준위 2×2\nL자가이드+센서", "#1D4ED8", "#DBEAFE", "#1E3A8A", muted=muted)
     _draw_floor_marking_pad(ax, *pz["buffer_b"]["center_xy"], pw, ph, "임시 거치 B\n(직선 후진\n0.70m)", "#0F766E", "#CCFBF1", "#134E4A", muted=muted)
     _draw_floor_marking_pad(ax, *pz["empty_pallet_stack"]["center_xy"], pw, ph, "빈 팔레트\n보충 스택\n(Empty)", "#B45309", "#FEF3C7", "#78350F", muted=muted)
 
@@ -252,8 +252,8 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
     n_a, n_b = len(zones["A"]["slots_xy"]), len(zones["B"]["slots_xy"])
     n_q1, n_q2 = len(zones["Q1"]["slots_xy"]), len(zones["Q2"]["slots_xy"])
     zone_styles = {
-        "A": (f"Bay A (중준위 {n_a}팔레트 · {n_a * 4}드럼)", "#BBF7D0", "#15803D", "#14532D"),
-        "B": (f"Bay B (저준위 {n_b}팔레트 · {n_b * 4}드럼)", "#DCFCE7", "#16A34A", "#14532D"),
+        "A": (f"Bay A (저준위 {n_a}팔레트 · {n_a * 4}드럼)", "#DCFCE7", "#16A34A", "#14532D"),
+        "B": (f"Bay B (중준위 {n_b}팔레트 · {n_b * 4}드럼)", "#BBF7D0", "#15803D", "#14532D"),
         "Q1": (f"Q1 (1차 격리 · 320L {n_q1}기)", "#FECACA", "#DC2626", "#7F1D1D"),
         "Q2": (f"Q2 (예비 격리 · 320L {n_q2}기)", "#FED7AA", "#EA580C", "#7C2D12"),
     }

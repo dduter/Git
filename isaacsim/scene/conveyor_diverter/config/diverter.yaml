@@ -115,8 +115,8 @@ palletizer:
   robot_path: "/World/Robots/ARM1_Fanuc700E"
   gripper_path: "/World/Robots/ARM1_RadialGripper"
   pallets:                        # 등급 -> 시설의 팔레트. 그 위의 모형 드럼은 이 USD 에서 끄고 윗면에 충돌체를 둡니다
-    A: "/World/Facility/Pallets/ActiveLoadA"      # 중준위
-    B: "/World/Facility/Pallets/ActiveLoadB"      # 저준위
+    A: "/World/Facility/Pallets/ActiveLoadA"      # 저준위
+    B: "/World/Facility/Pallets/ActiveLoadB"      # 중준위
   deck_top_z_m: 0.16              # 팔레트 윗면 (바닥 0.01 + 팔레트 0.15)
   deck_size_m: [1.36, 1.36, 0.15]
   settle_s: 0.6                   # 드럼이 멈춘 뒤 집기 시작까지

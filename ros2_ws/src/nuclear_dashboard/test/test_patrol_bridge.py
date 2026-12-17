@@ -112,13 +112,13 @@ def test_extract_db_moves_replays_into_patrol_kg(tmp_path):
     )
     # 2026100000이 A-2 2층(A-2-2, 위치 A-2 → KG A2)으로 이동 완료되었다고 DB 갱신
     store.con.execute(
-        "INSERT INTO pallets (pallet, level, location, time) VALUES ('A-2-2', 'intermediate', 'A-2', '2026-12-16 10:00:00')"
+        "INSERT INTO pallets (pallet, level, location, time) VALUES ('A-2-2', 'low', 'A-2', '2026-12-16 10:00:00')"
     )
     store.con.execute("UPDATE drums SET pallet = 'A-2-2' WHERE serial = '2026100000'")
     # 미배치 라인 팔레트(location NULL)에 담긴 드럼도 1개 추가
-    store.con.execute("INSERT INTO pallets (pallet, level, time) VALUES ('A-IN-1', 'intermediate', '2026-12-16 10:05:00')")
+    store.con.execute("INSERT INTO pallets (pallet, level, time) VALUES ('A-IN-1', 'low', '2026-12-16 10:05:00')")
     store.con.execute(
-        "INSERT INTO drums (serial, level, date, radrate, pallet) VALUES ('2026190001', 'intermediate', '2026-12-16', 0.9, 'A-IN-1')"
+        "INSERT INTO drums (serial, level, date, radrate, pallet) VALUES ('2026190001', 'low', '2026-12-16', 0.25, 'A-IN-1')"
     )
     store.con.commit()
     store.close()

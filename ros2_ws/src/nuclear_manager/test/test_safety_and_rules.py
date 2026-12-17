@@ -25,9 +25,9 @@ def test_clean_2x2_batch_dispatch_on_fourth_drum(configs):
     guard = SafetyGuard(drum_specs)
     val = RuleValidator(drum_specs, zones, guard)
 
-    # First 3 grade-A drums (0.5~2.0 mSv/h, 105~180kg) stage onto Clean pallet A without dispatching forklift
+    # First 3 grade-A drums (0.1~0.5 mSv/h, 105~180kg) stage onto Clean pallet A without dispatching forklift
     for i in range(3):
-        r = val.evaluate(InspectionInput(f"A_{i}", "drum_normal", "A", 160.0, 1.2))
+        r = val.evaluate(InspectionInput(f"A_{i}", "drum_normal", "A", 160.0, 0.25))
         assert r.result == "PASS"
         assert r.target_lane == "CLEAN"
         assert r.target_zone == "A"
@@ -42,7 +42,7 @@ def test_clean_2x2_batch_dispatch_on_fourth_drum(configs):
     assert rc.dispatch_forklift_now is False
 
     # 4th grade-A drum completes 2x2 batch -> dispatches Forklift with all 4 drums
-    r4 = val.evaluate(InspectionInput("A_3", "drum_normal", "A", 170.0, 1.5))
+    r4 = val.evaluate(InspectionInput("A_3", "drum_normal", "A", 170.0, 0.30))
     assert r4.result == "PASS"
     assert r4.pallet_slot_index == 3
     assert r4.dispatch_forklift_now is True
@@ -56,22 +56,22 @@ def test_label_dose_mismatch_reclassifies_bidirectionally_by_measured_dose(confi
     guard = SafetyGuard(drum_specs)
     val = RuleValidator(drum_specs, zones, guard)
 
-    # 1) Labeled Low-Level (B) but measured Intermediate-Level (A: 1.4 mSv/h <= 2.0) -> reclassify to Bay A (no overpack)
-    res_up = val.evaluate(InspectionInput("D_UP", "drum_normal", "B", 150.0, 1.4))
+    # 1) Labeled Low-Level (A) but measured Intermediate-Level (B: 1.4 mSv/h <= 2.0) -> reclassify to Bay B (no overpack)
+    res_up = val.evaluate(InspectionInput("D_UP", "drum_normal", "A", 150.0, 1.4))
     assert res_up.result == "RECLASSIFIED_PASS"
-    assert "LABEL_MISMATCH_RECLASSIFIED:B->A" in res_up.fail_reasons
+    assert "LABEL_MISMATCH_RECLASSIFIED:A->B" in res_up.fail_reasons
     assert res_up.target_lane == "CLEAN"
-    assert res_up.target_zone == "A"
+    assert res_up.target_zone == "B"
     assert res_up.pallet_slot_index == 0
     assert res_up.dispatch_forklift_now is False
     assert res_up.safety_guard_approved is True
 
-    # 2) Labeled Intermediate-Level (A) but measured Low-Level (B: 0.3 mSv/h) -> reclassify to Bay B (no overpack)
-    res_down = val.evaluate(InspectionInput("D_DOWN", "drum_normal", "A", 145.0, 0.3))
+    # 2) Labeled Intermediate-Level (B) but measured Low-Level (A: 0.3 mSv/h) -> reclassify to Bay A (no overpack)
+    res_down = val.evaluate(InspectionInput("D_DOWN", "drum_normal", "B", 145.0, 0.3))
     assert res_down.result == "RECLASSIFIED_PASS"
-    assert "LABEL_MISMATCH_RECLASSIFIED:A->B" in res_down.fail_reasons
+    assert "LABEL_MISMATCH_RECLASSIFIED:B->A" in res_down.fail_reasons
     assert res_down.target_lane == "CLEAN"
-    assert res_down.target_zone == "B"
+    assert res_down.target_zone == "A"
     assert res_down.pallet_slot_index == 0
     assert res_down.dispatch_forklift_now is False
     assert res_down.safety_guard_approved is True
@@ -82,10 +82,10 @@ def test_dose_exceeds_korad_2msvh_limit_routes_to_overpack(configs):
     guard = SafetyGuard(drum_specs)
     val = RuleValidator(drum_specs, zones, guard)
 
-    # High-dose ILW filter (AprilTag 12 -> 5.0e6 Bq/g = ILW A, but surface dose 4.5 mSv/h > 2.0 mSv/h)
-    # Classified as ILW A via NSSC 2025-11 Bq/g, yet immediately routed to 320L shielded overpack Quarantine
-    res = val.evaluate(InspectionInput("D_HOT", "drum_normal", "A", 150.0, 4.5, apriltag_id=12))
-    assert res.dose_grade == "A"
+    # High-dose ILW filter (AprilTag 22 -> 5.0e6 Bq/g = ILW B, but surface dose 4.5 mSv/h > 2.0 mSv/h)
+    # Classified as ILW B via NSSC 2025-11 Bq/g, yet immediately routed to 320L shielded overpack Quarantine
+    res = val.evaluate(InspectionInput("D_HOT", "drum_normal", "B", 150.0, 4.5, apriltag_id=22))
+    assert res.dose_grade == "B"
     assert res.result == "FAIL"
     assert "DOSE_EXCEEDS_2MSVH_LIMIT" in res.fail_reasons
     assert res.target_lane == "QUARANTINE"
@@ -98,27 +98,27 @@ def test_nssc_2025_11_activity_classification_via_apriltag_manifest(configs):
     guard = SafetyGuard(drum_specs)
     val = RuleValidator(drum_specs, zones, guard)
 
-    # Exact NSSC Notice No. 2025-11 Cs-137 Bq/g boundaries: <0.1 CLEARANCE, 0.1~10 C, 10~1.11e6 B, >=1.11e6 A
+    # Exact NSSC Notice No. 2025-11 Cs-137 Bq/g boundaries: <0.1 CLEARANCE, 0.1~10 C, 10~1.11e6 A, >=1.11e6 B
     assert val.classify_activity_grade(0.05) == "CLEARANCE"
     assert val.classify_activity_grade(0.1) == "C"
     assert val.classify_activity_grade(9.99) == "C"
-    assert val.classify_activity_grade(10.0) == "B"
-    assert val.classify_activity_grade(1_109_999.0) == "B"
-    assert val.classify_activity_grade(1_110_000.0) == "A"
+    assert val.classify_activity_grade(10.0) == "A"
+    assert val.classify_activity_grade(1_109_999.0) == "A"
+    assert val.classify_activity_grade(1_110_000.0) == "B"
 
-    # Low-gamma ILW drum (beta/alpha-dominant: AprilTag 10 -> 2.5e6 Bq/g = A, surface dose only 0.2 mSv/h <= 2.0)
-    # Even though surface dose is low (0.2 mSv/h), authoritative legal classification puts it into Bay A (ILW)
-    res_ilw = val.evaluate(InspectionInput("D_ILW_LOW_GAMMA", "drum_normal", "A", 150.0, 0.2, apriltag_id=10))
+    # Low-gamma ILW drum (beta/alpha-dominant: AprilTag 20 -> 2.5e6 Bq/g = B, surface dose only 0.2 mSv/h <= 2.0)
+    # Even though surface dose is low (0.2 mSv/h), authoritative legal classification puts it into Bay B (ILW)
+    res_ilw = val.evaluate(InspectionInput("D_ILW_LOW_GAMMA", "drum_normal", "B", 150.0, 0.2, apriltag_id=20))
     assert res_ilw.result == "PASS"
-    assert res_ilw.dose_grade == "A"
+    assert res_ilw.dose_grade == "B"
     assert res_ilw.target_lane == "CLEAN"
-    assert res_ilw.target_zone == "A"
+    assert res_ilw.target_zone == "B"
 
-    # Painted yellow (B) but AprilTag 11 manifest is ILW (1.5e6 Bq/g) & <= 2.0 mSv/h -> RECLASSIFIED_PASS to Bay A
-    res_mis = val.evaluate(InspectionInput("D_MIS_MANIFEST", "drum_normal", "B", 140.0, 0.4, apriltag_id=11))
+    # Painted yellow (A) but AprilTag 21 manifest is ILW (1.5e6 Bq/g) & <= 2.0 mSv/h -> RECLASSIFIED_PASS to Bay B
+    res_mis = val.evaluate(InspectionInput("D_MIS_MANIFEST", "drum_normal", "A", 140.0, 0.4, apriltag_id=21))
     assert res_mis.result == "RECLASSIFIED_PASS"
-    assert "LABEL_MISMATCH_RECLASSIFIED:B->A" in res_mis.fail_reasons
-    assert res_mis.target_zone == "A"
+    assert "LABEL_MISMATCH_RECLASSIFIED:A->B" in res_mis.fail_reasons
+    assert res_mis.target_zone == "B"
 
     # VLLW drum (AprilTag 30 -> 2.5 Bq/g, ultra-low surface dose 0.004 mSv/h) -> PASS to Bay C
     res_vllw = val.evaluate(InspectionInput("D_VLLW", "drum_normal", "C", 120.0, 0.004, apriltag_id=30))
