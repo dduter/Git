@@ -127,7 +127,7 @@ class NuclearManagerNode(Node):
         self.declare_parameter("dock_interlock_wait_sec", 30.0)
         self.declare_parameter("restore_state", False)
         self.declare_parameter("enable_dashboard", True)
-        self.declare_parameter("dashboard_host", "127.0.0.1")
+        self.declare_parameter("dashboard_host", "0.0.0.0")
         self.declare_parameter("dashboard_port", 8090)
         self.declare_parameter("camera_topic", "/nova_carter/front_stereo_camera/left/image_raw")
         self.declare_parameter("camera_max_fps", 5.0)

@@ -61,7 +61,7 @@ def _sim(context):
 def generate_launch_description():
     nodes = Path(get_package_share_directory("nuclear_intake")) / "launch" / "intake.launch.py"
     passed = {name: LaunchConfiguration(name)
-              for name in ("auto_start", "interval_s", "count", "manager", "manager_dashboard", "manager_startup_latch", "cameras", "gate_cameras", "weights_dir", "label_textures",
+              for name in ("auto_start", "interval_s", "count", "manager", "manager_dashboard", "manager_dashboard_host", "manager_startup_latch", "cameras", "gate_cameras", "weights_dir", "label_textures",
                            "arms", "bolts", "monitor_bridge", "monitor_web", "monitor_web_host", "planner", "planner_ik", "forklift", "forklift_controller", "patrol",
                            "patrol_auto_start", "repo")}
     return LaunchDescription([
@@ -79,6 +79,8 @@ def generate_launch_description():
                               description="중앙 nuclear_manager (컨베이어 · 웹 브리지 · AMR · 지게차 관리) 를 띄움"),
         DeclareLaunchArgument("manager_startup_latch", default_value="false",
                               description="nuclear_manager 를 시설 비상정지로 시작 (운전원 리셋 전까지 라인 · 순찰이 서 있음)"),
+        DeclareLaunchArgument("manager_dashboard_host", default_value="0.0.0.0",
+                              description="관제 HTTP 주소 (기본 LAN 접속, 로컬 전용은 127.0.0.1)"),
         DeclareLaunchArgument("manager_dashboard", default_value="true",
                               description="nuclear_manager 의 SCADA 웹 대시보드 (http://127.0.0.1:8090)"),
         DeclareLaunchArgument("cameras", default_value="true", description="카메라 노드를 띄움"),
@@ -92,8 +94,8 @@ def generate_launch_description():
                               description="웹 브리지 (검사 모니터 브리지 nuclear_intake_monitor_bridge) 를 띄움: manager 가 넘긴 것을 검사 모니터로"),
         DeclareLaunchArgument("monitor_web", default_value="true",
                               description="검사 모니터 웹 화면 (monitor_server.py, http://127.0.0.1:47615) 도 띄움. 이미 떠 있으면 그것을 씀"),
-        DeclareLaunchArgument("monitor_web_host", default_value="",
-                              description="검사 모니터 화면 주소 (비우면 127.0.0.1, 다른 PC 에서 보려면 0.0.0.0)"),
+        DeclareLaunchArgument("monitor_web_host", default_value="0.0.0.0",
+                              description="검사 모니터 HTTP 주소 (기본 0.0.0.0: LAN 접속, 로컬 전용은 127.0.0.1)"),
         DeclareLaunchArgument("planner", default_value="true",
                               description="경로 계획 노드를 띄움 (planner.launch.py): ARM #1 · ARM #2 궤적 계획을 Isaac Sim 밖에서"),
         DeclareLaunchArgument("planner_ik", default_value="lula",

@@ -142,3 +142,22 @@ python3 -m pytest -q ros2_ws/src/nuclear_intake_monitor_bridge/test      # 저�
 - 모니터가 없을 때 막히지 않고 오래된 것부터 버림, 모니터가 뜨면 쌓인 것부터 차례로 보냄, 붙을 때마다 `run` 을 먼저 보냄
 
 노드 · 모니터 · Isaac Sim 사이의 실제 통신은 위 실행으로 확인합니다.
+
+
+## ROS 웹 서버와 LAN 접속
+
+`--control ros`에서는 ROS launch를 실행하는 PC가 웹 서버입니다. 기본으로 HTTP를 `0.0.0.0`에 바인딩하므로 같은 LAN의 시뮬레이션 PC와 다른 PC에서 다음 주소로 접속합니다.
+
+- 검사 모니터: `http://<ROS_PC_IP>:47615`
+- 관제 대시보드: `http://<ROS_PC_IP>:8090`
+
+`0.0.0.0`은 서버 바인딩 주소입니다. 브라우저에는 ROS PC의 실제 LAN IP를 입력합니다. 검사 모니터 feed(47614)는 ROS PC 내부의 `127.0.0.1` 연결을 사용합니다. 방화벽이 켜져 있으면 ROS PC에서 LAN의 TCP 47615·8090 접속을 허용합니다.
+
+```bash
+# ROS PC: 웹 서버와 ROS 노드 (Isaac Sim은 별도 PC에서 --control ros)
+ROS_DOMAIN_ID=129 ros2 launch nuclear_manager bringup.launch.py gate_cameras:=false
+# 이 PC 안에서만 보려면
+ROS_DOMAIN_ID=129 ros2 launch nuclear_intake intake.launch.py monitor_web_host:=127.0.0.1 manager_dashboard_host:=127.0.0.1
+```
+
+`intake_all.launch.py`도 같은 주소 옵션을 받습니다. 매니저 단독 실행(`manager.launch.py`)의 주소 옵션은 `dashboard_host`입니다. 기존 웹 서버가 실행 중이면 새 바인딩이 적용되도록 해당 ROS launch를 종료하고 다시 실행합니다. `--control ros` 실행만으로 다른 PC의 ROS launch가 시작되지는 않습니다.

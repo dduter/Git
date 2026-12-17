@@ -94,8 +94,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("monitor_web", default_value="true",
                               description="검사 모니터 웹 화면 (isaacsim/scene/monitoring/monitor_server.py) 을 함께 띄움. 이미 떠 있으면 그것을 씀"),
-        DeclareLaunchArgument("monitor_web_host", default_value="",
-                              description="검사 모니터 화면을 내줄 주소 (비우면 설정의 127.0.0.1, 다른 PC 에서 보려면 0.0.0.0)"),
+        DeclareLaunchArgument("monitor_web_host", default_value="0.0.0.0",
+                              description="검사 모니터 HTTP 주소 (기본 0.0.0.0: LAN 접속, 로컬 전용은 127.0.0.1)"),
         DeclareLaunchArgument("repo", default_value="", description="저장소 경로 (비우면 이 파일 위치 · NUCLEAR_REPO 에서 찾음)"),
         OpaqueFunction(function=_monitor_web),
         Node(package="nuclear_intake_monitor_bridge", executable="monitor_bridge", name="monitor_bridge", namespace="intake",

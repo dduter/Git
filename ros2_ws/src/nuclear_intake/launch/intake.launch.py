@@ -52,6 +52,7 @@ def _manager():
     args = {"intake_link": "true", "intake_auto_start": LaunchConfiguration("auto_start"),
             "intake_interval_s": LaunchConfiguration("interval_s"), "intake_count": LaunchConfiguration("count"),
             "enable_dashboard": LaunchConfiguration("manager_dashboard"),
+            "dashboard_host": LaunchConfiguration("manager_dashboard_host"),
             "startup_estop_latch": LaunchConfiguration("manager_startup_latch")}
     return IncludeLaunchDescription(PythonLaunchDescriptionSource(str(share / "launch" / "manager.launch.py")),
                                     launch_arguments=args.items(), condition=condition)
@@ -126,6 +127,8 @@ def generate_launch_description():
         DeclareLaunchArgument("manager_startup_latch", default_value="false",
                               description="nuclear_manager 를 시설 비상정지로 시작 (운전원 리셋 /manager/reset_all 전까지 라인 · 순찰이 "
                                           "서 있음). 기본 false: 리셋하지 않은 정지가 남았을 때만"),
+        DeclareLaunchArgument("manager_dashboard_host", default_value="0.0.0.0",
+                              description="관제 HTTP 주소 (기본 LAN 접속, 로컬 전용은 127.0.0.1)"),
         DeclareLaunchArgument("manager_dashboard", default_value="true",
                               description="nuclear_manager 의 SCADA 웹 대시보드 (http://127.0.0.1:8090)"),
         DeclareLaunchArgument("cameras", default_value="true", description="카메라 노드 (cam1 · entrance · cam2) 를 띄움"),
@@ -139,8 +142,8 @@ def generate_launch_description():
                               description="웹 브리지 (monitor_bridge) 를 띄움: manager 가 넘긴 판정 · 이벤트를 검사 모니터로"),
         DeclareLaunchArgument("monitor_web", default_value="true",
                               description="검사 모니터 웹 화면 (monitor_server.py, http://127.0.0.1:47615) 도 띄움. 이미 떠 있으면 그것을 씀"),
-        DeclareLaunchArgument("monitor_web_host", default_value="",
-                              description="검사 모니터 화면 주소 (비우면 127.0.0.1, 다른 PC 에서 보려면 0.0.0.0)"),
+        DeclareLaunchArgument("monitor_web_host", default_value="0.0.0.0",
+                              description="검사 모니터 HTTP 주소 (기본 0.0.0.0: LAN 접속, 로컬 전용은 127.0.0.1)"),
         DeclareLaunchArgument("planner", default_value="true", description="경로 계획 노드 (plan_node) 를 띄움"),
         DeclareLaunchArgument("planner_ik", default_value="lula",
                               description="경로 계획 노드의 IK: lula (Isaac Sim 의 Lula) | auto | numeric (Isaac Sim 없이)"),

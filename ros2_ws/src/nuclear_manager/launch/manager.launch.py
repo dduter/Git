@@ -30,7 +30,7 @@ def generate_launch_description():
             DeclareLaunchArgument("auto_orchestrate", default_value="true"),
             DeclareLaunchArgument("restore_state", default_value="false"),
             DeclareLaunchArgument("enable_dashboard", default_value="true"),
-            DeclareLaunchArgument("dashboard_host", default_value="127.0.0.1"),
+            DeclareLaunchArgument("dashboard_host", default_value="0.0.0.0"),
             DeclareLaunchArgument("dashboard_port", default_value="8090"),
             DeclareLaunchArgument("camera_topic", default_value="/nova_carter/front_stereo_camera/left/image_raw"),
             DeclareLaunchArgument("startup_estop_latch", default_value="true",

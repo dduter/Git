@@ -236,3 +236,22 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_fleet_nav patrol_nav2.launch.py use_sim_ti
 | `ros2_ws/src/drum_vision/drum_vision/anomaly` (코드), `isaacsim/scene/intake_inspection/models` (다시 내보냄 · 라이선스 사본) | AnomalyDINO · SubspaceAD (Apache-2.0), CFM (연구 · 교육 전용, 상업적 이용 금지)의 검출 핵심을 옮긴 것. 라이선스는 `anomaly/licenses/`, `anomaly/cfm/LICENSE.txt` (`models/` 에도 사본) |
 
 원본 브랜치에 있던 ROBOTIS K1 + HX5, Doosan M0609, 수업 예제, 실행 기록은 이 프로젝트에서 쓰지 않아 가져오지 않았습니다.
+
+
+## ROS 웹 서버와 LAN 접속
+
+`--control ros`에서는 ROS launch를 실행하는 PC가 웹 서버입니다. 기본으로 HTTP를 `0.0.0.0`에 바인딩하므로 같은 LAN의 시뮬레이션 PC와 다른 PC에서 다음 주소로 접속합니다.
+
+- 검사 모니터: `http://<ROS_PC_IP>:47615`
+- 관제 대시보드: `http://<ROS_PC_IP>:8090`
+
+`0.0.0.0`은 서버 바인딩 주소입니다. 브라우저에는 ROS PC의 실제 LAN IP를 입력합니다. 검사 모니터 feed(47614)는 ROS PC 내부의 `127.0.0.1` 연결을 사용합니다. 방화벽이 켜져 있으면 ROS PC에서 LAN의 TCP 47615·8090 접속을 허용합니다.
+
+```bash
+# ROS PC: 웹 서버와 ROS 노드 (Isaac Sim은 별도 PC에서 --control ros)
+ROS_DOMAIN_ID=129 ros2 launch nuclear_manager bringup.launch.py gate_cameras:=false
+# 이 PC 안에서만 보려면
+ROS_DOMAIN_ID=129 ros2 launch nuclear_intake intake.launch.py monitor_web_host:=127.0.0.1 manager_dashboard_host:=127.0.0.1
+```
+
+`intake_all.launch.py`도 같은 주소 옵션을 받습니다. 매니저 단독 실행(`manager.launch.py`)의 주소 옵션은 `dashboard_host`입니다. 기존 웹 서버가 실행 중이면 새 바인딩이 적용되도록 해당 ROS launch를 종료하고 다시 실행합니다. `--control ros` 실행만으로 다른 PC의 ROS launch가 시작되지는 않습니다.
