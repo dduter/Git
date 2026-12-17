@@ -299,6 +299,16 @@ class NuclearManagerNode(Node):
         self.create_subscription(
             PoseWithCovarianceStamped, "/nova_carter/amcl_pose", self._on_patrol_amcl, 10, callback_group=self.cb_group
         )
+        self.create_subscription(
+            String, "/patrol/sim/gates/state", self._on_patrol_sim_gates_state, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            String, "/patrol/sim/state", self._on_patrol_sim_state, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            String, "/forklift_b/state", self._on_forklift_state, 10, callback_group=self.cb_group
+        )
+        self._last_amcl_mono: float = 0.0
         if self.camera_topic:
             self.create_subscription(
                 Image,
@@ -630,8 +640,47 @@ class NuclearManagerNode(Node):
             data = json.loads(msg.data)
             with self._state_lock:
                 self._facility_gate_state = data
+                self.safety_engine.update_live_doors(data)
         except Exception:
             pass
+
+    def _on_patrol_sim_gates_state(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            with self._state_lock:
+                self.safety_engine.update_live_doors(data)
+        except Exception:
+            pass
+
+    def _on_patrol_sim_state(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        xy = data.get("xy")
+        if isinstance(xy, (list, tuple)) and len(xy) >= 2:
+            now_m = time.monotonic()
+            with self._state_lock:
+                if (now_m - self._last_amcl_mono) > 2.0:
+                    self.safety_engine.update_robot_position("nova_carter", float(xy[0]), float(xy[1]))
+
+    def _on_forklift_state(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        st_name = str(data.get("mission") or data.get("state") or "IDLE")
+        busy = bool(data.get("busy", False))
+        with self._state_lock:
+            self.safety_engine.pipeline_jobs["forklift_b"] = {
+                "state": "RUNNING" if busy else "IDLE",
+                "drum_id": "",
+                "detail": st_name,
+            }
 
     def _on_facility_conveyor_state(self, msg: String) -> None:
         try:
@@ -1347,7 +1396,7 @@ class NuclearManagerNode(Node):
         if not isinstance(verdict, dict):
             return
         with self._state_lock:
-            self.safety_engine.patrol_status["latest_inspection"] = verdict
+            self.safety_engine.record_patrol_inspection(verdict)
 
     def _on_collision_event(self, msg: String) -> None:
         try:
@@ -1450,6 +1499,7 @@ class NuclearManagerNode(Node):
     def _on_patrol_amcl(self, msg: PoseWithCovarianceStamped) -> None:
         yaw = _quat_to_yaw(msg.pose.pose.orientation)
         with self._state_lock:
+            self._last_amcl_mono = time.monotonic()
             self.safety_engine.update_robot_position(
                 "nova_carter", float(msg.pose.pose.position.x), float(msg.pose.pose.position.y), yaw_rad=yaw
             )

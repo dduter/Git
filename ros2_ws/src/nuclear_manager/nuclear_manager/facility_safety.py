@@ -231,6 +231,9 @@ class FacilitySafetyEngine:
         }
         self.recent_decisions: Deque[Dict] = deque(maxlen=25)
         self.alerts: Deque[AlertRecord] = deque(maxlen=100)
+        self.patrol_trail_xy: Deque[List[float]] = deque(maxlen=240)
+        self.patrol_inspection_history: Deque[Dict] = deque(maxlen=40)
+        self.live_doors_state: Dict[str, Dict] = {}
         self.total_drums_processed: int = 0
         self.total_pass: int = 0
         self.total_reclassified: int = 0
@@ -781,6 +784,150 @@ class FacilitySafetyEngine:
             return True, " · ".join(reasons)
         return False, ""
 
+    def _build_storage_bays_and_db(self) -> Tuple[Dict[str, Dict], List[Dict]]:
+        """Build exact physical floor-slot occupancy and baseline drum DB from facility_zones.yaml.
+
+        Matches each occupied slot coordinate in ``slots_xy`` against ``floor_slot_markers_xy``
+        by distance (<0.35 m) so physical slot labels (e.g. Bay B ``B-1`` empty vs ``B-2`` occupied
+        at [40.20, 24.65]) always agree with the 3D Isaac Sim scene.
+        """
+        storage_zones = self.facility_zones.get("storage_zones", {})
+        grade_meta = {
+            "A": ("중준위 (A)", "intermediate_level", 2.0, 0.50),
+            "B": ("저준위 (B)", "low_level", 0.50, 0.0),
+            "C": ("극저준위 (C)", "very_low_level", 0.10, 0.0),
+            "Q1": ("격리 1구역 (320L)", "quarantine_primary", 2.0, 0.0),
+            "Q2": ("격리 2구역 (320L)", "quarantine_backup", 2.0, 0.0),
+        }
+        default_doses = {
+            "A": (0.90, 1.05, 1.15, 1.30),
+            "B": (0.20, 0.24, 0.28, 0.32),
+            "C": (0.04, 0.05, 0.06, 0.07),
+            "Q1": (0.48,),
+            "Q2": (0.46, 0.50),
+        }
+        clean_z_index = {"A": 1, "B": 2, "C": 3}
+        drum_offset_m = 0.34
+        bays_out: Dict[str, Dict] = {}
+        db_drums: List[Dict] = []
+
+        for zid, zcfg in storage_zones.items():
+            if not isinstance(zcfg, dict):
+                continue
+            occ_xy = [tuple(map(float, s)) for s in (zcfg.get("slots_xy") or ())]
+            markers_xy = [tuple(map(float, s)) for s in (zcfg.get("floor_slot_markers_xy") or occ_xy)]
+            slot_tiers_cfg = list(zcfg.get("slot_tiers") or [])
+            nominals = tuple(float(v) for v in (zcfg.get("nominal_drum_doses_msvh") or default_doses.get(zid, (0.25,))))
+            g_label, _, dose_max, dose_min = grade_meta.get(zid, (zid, str(zcfg.get("grade", "")), 2.0, 0.0))
+            is_q = zid.startswith("Q")
+
+            marker_to_occ_idx: Dict[int, int] = {}
+            for occ_i, (ox, oy) in enumerate(occ_xy):
+                best_m = -1
+                best_d = 0.35
+                for m_i, (mx, my) in enumerate(markers_xy):
+                    d = math.hypot(mx - ox, my - oy)
+                    if d < best_d:
+                        best_d = d
+                        best_m = m_i
+                if best_m >= 0:
+                    marker_to_occ_idx[best_m] = occ_i
+
+            ys = sorted({round(p[1], 2) for p in occ_xy})
+            row_split = 0.5 * (ys[0] + ys[-1]) if len(ys) >= 2 else (ys[0] - 1.0 if ys else 0.0)
+
+            floor_slots: List[Dict] = []
+            for m_i, (mx, my) in enumerate(markers_xy):
+                slot_id = f"{zid}-{m_i + 1}"
+                occ_i = marker_to_occ_idx.get(m_i)
+                runtime_occ = None
+                if zid in self.validator.zone_slots and m_i < len(self.validator.zone_slots[zid]):
+                    runtime_occ = self.validator.zone_slots[zid][m_i]
+
+                tiers = 0
+                slot_drums: List[Dict] = []
+                if occ_i is not None:
+                    if is_q:
+                        tiers = 1
+                        serial = f"{zid}_{occ_i + 1}"
+                        nom_dose = float(nominals[occ_i % len(nominals)])
+                        rec = {
+                            "serial": serial,
+                            "pallet_serial": "-",
+                            "zone": zid,
+                            "slot_id": slot_id,
+                            "pallet_slot_index": occ_i,
+                            "tier": 1,
+                            "container_type": "320L_OVERPACK",
+                            "grade": zid,
+                            "grade_label": g_label,
+                            "nominal_dose_msvh": round(nom_dose, 3),
+                            "dose_limit_msvh": dose_max,
+                            "dose_min_msvh": dose_min,
+                            "xy": [round(mx, 2), round(my, 2)],
+                        }
+                        slot_drums.append(rec)
+                        db_drums.append(rec)
+                    else:
+                        tiers = max(1, int(slot_tiers_cfg[occ_i]) if occ_i < len(slot_tiers_cfg) else 1)
+                        z_num = clean_z_index.get(zid, 9)
+                        px, py = occ_xy[occ_i]
+                        sign = -1.0 if py < row_split else 1.0
+                        offsets = (
+                            (-drum_offset_m, sign * drum_offset_m),
+                            (drum_offset_m, sign * drum_offset_m),
+                            (-drum_offset_m, -sign * drum_offset_m),
+                            (drum_offset_m, -sign * drum_offset_m),
+                        )
+                        for tier in range(1, tiers + 1):
+                            for k, (dx, dy) in enumerate(offsets):
+                                serial = f"2026{z_num}{occ_i:02d}{(tier - 1) * 10 + k:03d}"
+                                nom_dose = float(nominals[(occ_i + k + tier - 1) % len(nominals)])
+                                rec = {
+                                    "serial": serial,
+                                    "pallet_serial": f"PLT-{slot_id}-{tier}",
+                                    "zone": zid,
+                                    "slot_id": slot_id,
+                                    "pallet_slot_index": occ_i,
+                                    "tier": tier,
+                                    "container_type": "200L_DRUM",
+                                    "grade": zid,
+                                    "grade_label": g_label,
+                                    "nominal_dose_msvh": round(nom_dose, 3),
+                                    "dose_limit_msvh": dose_max,
+                                    "dose_min_msvh": dose_min,
+                                    "xy": [round(px + dx, 2), round(py + dy, 2)],
+                                }
+                                slot_drums.append(rec)
+                                db_drums.append(rec)
+                elif runtime_occ:
+                    tiers = 1
+
+                floor_slots.append({
+                    "slot_id": slot_id,
+                    "marker_index": m_i,
+                    "occ_index": occ_i,
+                    "xy": [round(mx, 2), round(my, 2)],
+                    "occupied": (occ_i is not None) or bool(runtime_occ),
+                    "tiers": tiers,
+                    "drum_count": len(slot_drums) if slot_drums else (1 if (runtime_occ and is_q) else (4 if runtime_occ else 0)),
+                    "is_overpack": is_q,
+                    "runtime_tag": runtime_occ or "",
+                    "serials": [d["serial"] for d in slot_drums],
+                })
+
+            bays_out[zid] = {
+                "zone": zid,
+                "grade": str(zcfg.get("grade", "")),
+                "grade_label": g_label,
+                "lane": str(zcfg.get("lane", "QUARANTINE" if is_q else "CLEAN")),
+                "entry_xy": list(map(float, zcfg.get("entry_xy", [0.0, 0.0]))),
+                "occupied_slots": sum(1 for s in floor_slots if s["occupied"]),
+                "capacity_slots": len(floor_slots),
+                "floor_slots": floor_slots,
+            }
+        return bays_out, db_drums
+
     def build_facility_layout_spec(self) -> Dict:
         """Export YAML-driven facility geometry so scene updates sync the HMI automatically."""
         fac = self.facility_zones.get("facility", {})
@@ -791,10 +938,31 @@ class FacilitySafetyEngine:
         y_min = float(fac_bounds.get("y_min", bounds.get("y_min_m", -6.5)))
         y_max = float(fac_bounds.get("y_max", bounds.get("y_max_m", 6.5)))
         custom = self.facility_zones.get("layout_v2", {})
-        decon_cell = self.facility_zones.get("cells", {}).get("decon_booth", {})
+        cells = self.facility_zones.get("cells", {})
+        decon_cell = cells.get("decon_booth", {})
         enclosures = self.facility_zones.get("enclosures", {})
-        default_decon_rect = decon_cell.get("booth_rect_xy", [-6.6, -5.4, -3.6, -1.8])
+        gates_cfg = self.facility_zones.get("gates", {})
+        robots_cfg = self.facility_zones.get("robots", {})
+        default_decon_rect = decon_cell.get("booth_rect_xy", enclosures.get("decon_booth", {}).get("rect_xy", [-6.6, -5.4, -3.6, -1.8]))
         default_overpack_rect = enclosures.get("overpack_hot_cell", {}).get("rect_xy", [-3.0, -5.4, -0.5, -1.8])
+        patrol_airlock_rect = list(enclosures.get("patrol_airlock", {}).get("rect_xy", []))
+
+        gates_spec = {}
+        for gname in ("clean_auto_door", "quarantine_auto_door", "patrol_airlock_north", "patrol_airlock_south", "hotcell_exit_airlock"):
+            g = gates_cfg.get(gname)
+            if isinstance(g, dict) and g.get("center_xy"):
+                gates_spec[gname] = {
+                    "center_xy": [float(g["center_xy"][0]), float(g["center_xy"][1])],
+                    "width_m": float(g.get("width_m", 2.0)),
+                    "axis": str(g.get("axis", "y")),
+                }
+
+        storage_bays, storage_db_drums = self._build_storage_bays_and_db()
+        pc_cfg = robots_cfg.get("patrol_carter", {})
+        fb_cfg = robots_cfg.get("forklift_b", {})
+        patrol_home = pc_cfg.get("home_safe_xy") or pc_cfg.get("spawn_xyz", [0.0, 0.0])[:2]
+        forklift_home = fb_cfg.get("home_xy") or fb_cfg.get("spawn_xyz", [0.0, 0.0])[:2]
+
         return {
             "geometry": {key: self.facility_zones.get(key, {}) for key in
                          ("facility", "gates", "conveyors", "enclosures", "cells", "pallet_zones", "storage_zones", "vision_cameras")},
@@ -809,6 +977,12 @@ class FacilitySafetyEngine:
             "isolation_gate_x": float(custom.get("isolation_gate_x", 5.8)),
             "decon_booth_rect": list(custom.get("decon_booth_rect", default_decon_rect)),
             "overpack_cell_rect": list(custom.get("overpack_cell_rect", default_overpack_rect)),
+            "patrol_airlock_rect": patrol_airlock_rect,
+            "gates": gates_spec,
+            "patrol_home_xy": [float(patrol_home[0]), float(patrol_home[1])],
+            "forklift_home_xy": [float(forklift_home[0]), float(forklift_home[1])],
+            "storage_bays": storage_bays,
+            "storage_db_drums": storage_db_drums,
         }
 
     def compute_automated_gate_commands(self) -> Dict[str, str]:
@@ -885,6 +1059,24 @@ class FacilitySafetyEngine:
                 return True
         return False
 
+    def record_patrol_inspection(self, verdict: dict) -> None:
+        """Record a patrol pallet/slot inspection verdict for live dashboard DB comparison."""
+        entry = dict(verdict)
+        entry.setdefault("received_utc", self._utc_now())
+        self.patrol_status["latest_inspection"] = entry
+        self.patrol_inspection_history.appendleft(entry)
+
+    def update_live_doors(self, payload: dict) -> None:
+        """Merge live door/airlock telemetry from `/patrol/sim/gates/state` or `/facility/gate/state`."""
+        if not isinstance(payload, dict):
+            return
+        doors = payload.get("doors") if isinstance(payload.get("doors"), dict) else payload
+        for k, v in doors.items():
+            if isinstance(v, dict):
+                self.live_doors_state[str(k)] = dict(v)
+            elif isinstance(v, str):
+                self.live_doors_state[str(k)] = {"status": v}
+
     def update_robot_position(
         self, robot_id: str, x: float, y: float, yaw_rad: Optional[float] = None
     ) -> None:
@@ -897,6 +1089,10 @@ class FacilitySafetyEngine:
         elif prev is not None and math.hypot(fx - prev[0], fy - prev[1]) > 0.05:
             # Infer heading from displacement when only XY telemetry (e.g. safety_status) is available
             self.robot_yaws_rad[robot_id] = math.atan2(fy - prev[1], fx - prev[0])
+        if robot_id == "nova_carter":
+            self.patrol_status["position_xy"] = [round(fx, 3), round(fy, 3)]
+            if not self.patrol_trail_xy or math.hypot(fx - self.patrol_trail_xy[-1][0], fy - self.patrol_trail_xy[-1][1]) >= 0.20:
+                self.patrol_trail_xy.append([round(fx, 2), round(fy, 2)])
 
         # 1. Shielded Gate Zone Locks
         for gate_name, (gx, gy) in (
@@ -1075,4 +1271,7 @@ class FacilitySafetyEngine:
             },
             "recent_decisions": list(self.recent_decisions)[:15],
             "alerts": [a.to_dict() for a in list(self.alerts)[:30]],
+            "patrol_trail_xy": list(self.patrol_trail_xy),
+            "patrol_inspections": list(self.patrol_inspection_history)[:25],
+            "live_doors": dict(self.live_doors_state),
         }
