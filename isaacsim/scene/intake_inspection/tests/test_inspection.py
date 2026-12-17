@@ -161,7 +161,7 @@ def test_adopted_reference_settings():
     # 형상 채널 일반화 실험 (2026-12-15) 에서 채택한 기준: 흔들어 모은 영상, Cam1 은 잔차 · 입구는 깊이 회색, 간격 임계값
     plan = ins.load_plan()
     assert plan.shape_options["input"] == "residual" and plan.shape_options["threshold"] == "gap"
-    assert plan.shape_options["noise_copies"] == 1 and plan.shape_options["input_by_view"] == {"entrance_045": "depth"}
+    assert plan.shape_options["noise_copies"] == 3 and plan.shape_options["input_by_view"] == {"entrance_045": "depth"}
     assert plan.calibration["jitter"] == {"capture_m": 0.005, "lateral_m": 0.005, "yaw_deg": 3.0}
     assert "variants" not in yaml.safe_load(ins.CONFIG.read_text(encoding="utf-8"))
     assert ins.CALIBRATION_DIR.name == "calibration" and ins.WEIGHTS_DIR.name == "inspection" and ins.LIVE_DIR.name == "live"
