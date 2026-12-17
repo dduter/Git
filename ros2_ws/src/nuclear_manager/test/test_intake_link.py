@@ -169,3 +169,15 @@ def test_relayed_topics_are_what_the_web_bridge_subscribes():
         assert relay[name] == (direct[name], want[name])
     for cam in p["intake_monitor_cameras"]:
         assert relay[f"reply:{cam}"] == (direct["replies"][cam], want["replies"][cam])
+
+
+def test_overpack_request_becomes_a_quarantine_mission():
+    d = ForkliftDispatch()
+    q = [[33.2, 9.0], [35.6, 9.0]]
+    req = dict(kind="overpack", id="REQ-1", run="r1", unit=4, dock_xy=[16.95, 5.2], zone="Q1", slots=q, occupied=[0])
+    assert d.on_request(req) == []
+    (m,) = d.poll()
+    assert m["kind"] == "overpack" and m["zone"] == "Q1" and m["slot"] == 1 and m["slot_xy"] == q[1]
+    assert m["dock_xy"] == [16.95, 5.2] and m["unit"] == 4 and m["id"] == "OVERPACK_Q1-1"
+    with pytest.raises(ValueError):
+        ForkliftDispatch().on_request(dict(req, slots=[]))

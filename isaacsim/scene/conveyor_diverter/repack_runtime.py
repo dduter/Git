@@ -481,6 +481,7 @@ class OverpackCell:
         self._spawn_unit(cell.load_xy, 0.0)         # 처음 오버팩은 적재 지점에 놓고 시작합니다 (이송대는 선 채로)
         self.lane.start_holding(0.0)
         self.link = None                            # set_remote(): ROS 2 제어 (repack)
+        self.forklift = None                        # 출구 도크의 봉인된 오버팩을 격리 저장으로 옮기는 지게차 (forklift_cell.ForkliftCell)
         self.estop = False
         self._next_state = 0.0
         self._locates: List[Dict] = []              # ROS 2 제어: 재는 중인 locate_drum · locate_overpack (카메라 · 커튼을 켜는 동안)
@@ -676,6 +677,35 @@ class OverpackCell:
         self.units.append(unit)
         return unit
 
+    def _forklift_takes(self, unit: Dict, time: float) -> bool:
+        """도크에 선 오버팩을 지게차 (Forklift C) 가 격리 저장으로 옮기면 True (그 사이 이 셀은 그 팔레트를 건드리지 않음).
+        지게차가 들면 레인에서 빼고 shipped 를 알립니다. 지게차가 없거나 못 쓰게 되면 False: 예전처럼 대역이 치움."""
+        fk = self.forklift
+        job = unit.get("forklift")
+        if job is None:
+            if fk is None or not fk.takes_overpacks():
+                return False
+            pose = self.pose(unit["pallet"])
+            xy = (pose[0][0], pose[0][1]) if pose is not None else tuple(self.cell.exit_xy)
+            job = unit["forklift"] = dict(index=unit["index"], drum_index=unit["drum_index"], path=unit["path"],
+                                          pallet=unit["pallet"], drum=unit["drum"], dock_xy=[float(xy[0]), float(xy[1])])
+            fk.request_overpack(job)
+            self.notify(f"[intake] t={time:6.1f}s 오버팩 셀: 오버팩 #{unit['index']} (드럼 #{unit['drum_index']}) "
+                        f"-> 지게차를 기다림 (격리 저장)")
+            return True
+        if job.get("failed") and job.get("picked_at") is None:
+            unit.pop("forklift", None)
+            self.notify(f"[intake] t={time:6.1f}s 오버팩 셀: 지게차를 쓰지 못해 ({job['failed']}) 오버팩 #{unit['index']} 은 대역이 치웁니다")
+            return False
+        if job.get("picked_at") is not None:
+            self.shipped.append(dict(unit=unit["index"], drum=unit["drum_index"], at_load=unit["at_load"],
+                                     filled_at=unit["filled_at"], shipped_at=unit["shipped_at"], docked_at=unit["docked_at"],
+                                     left_at=round(time, 3), by="forklift"))
+            self.notify(f"[intake] t={time:6.1f}s 오버팩 셀: 오버팩 #{unit['index']} (드럼 #{unit['drum_index']}) 지게차가 들고 감")
+            self._unit_event("shipped", unit, time)
+            self.units.remove(unit)                 # 묶음 prim 은 지게차가 옮김 (닫을 때 Units 째 지움)
+        return True
+
     def _kinematic(self, path: str, on: bool) -> None:
         from pxr import UsdPhysics
 
@@ -828,6 +858,8 @@ class OverpackCell:
                 self._unit_event("docked", unit, time)
                 self.notify(f"[intake] t={time:6.1f}s 오버팩 셀: 오버팩 #{unit['index']} 출구 도크 도착 "
                             f"(도크에서 {(b - cell.exit_b) * 1000.0:+.0f} mm)")
+            elif unit["state"] == "docked" and time - unit["docked_at"] >= cell.dock_dwell and self._forklift_takes(unit, time):
+                continue                                # 지게차가 가져가는 중 (도크에 있는 동안 레인은 다음 오버팩을 내보내지 않음)
             elif unit["state"] == "docked" and time - unit["docked_at"] >= cell.dock_dwell:
                 drum = self.pose(unit["drum"]) if unit["drum"] else None
                 inside = None

@@ -78,6 +78,8 @@ def mission_name(mission: Dict) -> str:
         return f"EXCHANGE_{str(mission['grade']).upper()}"
     if kind == "restock":
         return "RESTOCK_ARM1_PALLET_STACK"
+    if kind == "overpack":
+        return f"OVERPACK_TO_{str(mission.get('zone', 'Q1')).upper()}"
     raise ValueError(f"모르는 지게차 임무 {kind!r}")
 
 
@@ -133,7 +135,8 @@ class ForkliftDriver:
 
     # ---------------- 임무 ----------------
     def add(self, mission: Dict) -> str:
-        """{"kind": "exchange", "grade", "slot", "slot_xy", "dock_xy", "id"} | {"kind": "restock", "id"}. 임무 이름을 돌려줌.
+        """{"kind": "exchange", "grade", "slot", "slot_xy", "dock_xy", "id"} | {"kind": "restock", "id"}
+        | {"kind": "overpack", "slot", "slot_xy", "dock_xy", "zone", "id"}. 임무 이름을 돌려줌.
         id 는 이벤트에 그대로 실려 돌아옵니다."""
         name = mission_name(mission)
         mid = str(mission.get("id") or name)
@@ -141,6 +144,10 @@ class ForkliftDriver:
             grade, slot = str(mission["grade"]).upper(), int(mission["slot"])
             self.runner.add(name, self.missions.exchange(grade, tuple(mission["dock_xy"]), slot, tuple(mission["slot_xy"])),
                             grade=grade, slot=slot, id=mid)
+        elif mission["kind"] == "overpack":
+            slot, zone = int(mission["slot"]), str(mission.get("zone", "Q1")).upper()
+            self.runner.add(name, self.missions.overpack(tuple(mission["dock_xy"]), slot, tuple(mission["slot_xy"]), zone=zone),
+                            grade="Q", slot=slot, id=mid)
         else:
             self.runner.add(name, self.missions.restock(), id=mid)
         return name
@@ -298,8 +305,8 @@ class RemoteDriver:
         return name
 
     def request(self, kind: str, t: float, **fields) -> str:
-        """nuclear_manager 에게 임무를 청합니다 (exchange: grade · indices · job, restock). 요청 id 를 돌려줌."""
-        if kind not in ("exchange", "restock"):
+        """nuclear_manager 에게 임무를 청합니다 (exchange: grade · indices · job, restock, overpack: dock_xy · slots). 요청 id 를 돌려줌."""
+        if kind not in ("exchange", "restock", "overpack"):
             raise ValueError(f"모르는 지게차 임무 요청 {kind!r}")
         self._request_seq += 1
         rid = f"REQ-{self._request_seq}"

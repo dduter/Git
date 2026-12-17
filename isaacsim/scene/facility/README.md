@@ -76,7 +76,7 @@ env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
 
 뮤팅 판정 (`MutingLightCurtain`, 순수 파이썬): 이웃 센서가 `t_seq_min_s` ~ `t_seq_max_s` 차이로 차례로 가려지면 뮤팅, 센서가 모두 풀리면 끝, `max_mute_s` 초과 또는 뮤팅 없이 커튼이 가려지면 보호정지 (커튼이 빈 뒤 `reset_after_clear_s` 에 리셋 = 시뮬레이션 대역). 반입 라인에서는 커튼 A · B 중 하나라도 감지하면 ARM #1 이 멈춥니다 (`conveyor_diverter/README.md` 의 "인터록"). 시설 실행기(`sim_runner.py`)의 Forklift B 에는 커튼을 아직 잇지 않았습니다.
 
-정적 부품 병합: `_add_merged_parts` 는 같은 재질의 정적 상자 · 원기둥을 Mesh 하나로 만듭니다 (문틀 · 볼라드 · RPM 모니터, 셔터 레일 · 롤 후드, 컨베이어 다리 · 롤러, 펜스 기둥 · 센서 · 레이저). 충돌이 있는 펜스 기둥 · 볼라드는 삼각형 메시 충돌(정적 전용)입니다.
+정적 부품 병합: `_add_merged_parts` 는 같은 재질의 정적 상자 · 원기둥을 Mesh 하나로 만듭니다 (문틀 · 볼라드 · RPM 모니터, 셔터 레일 · 롤 후드, 컨베이어 다리 · 롤러, 펜스 기둥 · 센서 · 레이저). 펜스 기둥 · 볼라드의 합친 Mesh 는 보이기만 하고, 충돌은 기둥 · 볼라드마다 보이지 않는 상자 (`PostColliders/Post_NN`, `BollardColliders/Bollard_N`) 입니다. 합친 Mesh 에 충돌을 붙이면 지게차 계획 격자 (`forklift_nav.stage_map.collider_boxes`: 충돌체마다 AABB 하나) 가 펜스 사각형 전체와 두 볼라드 사이 출입구 앞을 막습니다 (2026-12-16 반입 라인에서 Load A 교체 실패).
 
 ## ROS 2 통합 실행
 

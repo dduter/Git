@@ -325,3 +325,21 @@ def test_driver_yields_to_a_robot_on_its_path():
     out = drv.step(st, (*origin_from_ref(m.model, st.x, st.y, st.heading), st.heading), 0.0, False, t, 0.05, False)
     assert any("다시 갑니다" in n for n in notes + out.notes) and drv._blocked_since is None
     drv.close()
+
+
+def test_overpack_request_and_mission_name():
+    """오버팩: Isaac Sim 이 출구 도크 · Q1 칸 목록을 실어 청하고, 주행 계산은 overpack 임무를 Missions.overpack 으로 돕니다."""
+    link = ManagerLink(answer=False)
+    drv = fd.RemoteDriver(link, [], dt=0.05)
+    slots = [[33.2, 9.0], [35.6, 9.0]]
+    rid = drv.request("overpack", 0.0, unit=3, dock_xy=[16.95, 5.2], zone="Q1", slots=slots, occupied=[])
+    sent = link.sent["forklift/request"][0]
+    assert sent["id"] == rid and sent["kind"] == "overpack" and sent["slots"] == slots
+    assert fd.mission_name(dict(kind="overpack", zone="Q1")) == "OVERPACK_TO_Q1"
+    spec, zones = fc.load_spec(), fc.load_facility()
+    local = fd.ForkliftDriver(spec, zones, [], dt=0.05, log=lambda *a: None, threaded=False, controller="lqi")
+    try:
+        name = local.add(dict(kind="overpack", zone="Q1", slot=0, slot_xy=slots[0], dock_xy=[16.95, 5.2], id="OVERPACK_Q1-1"))
+        assert name == "OVERPACK_TO_Q1" and local.mission_ids() == ["OVERPACK_Q1-1"]
+    finally:
+        local.close()

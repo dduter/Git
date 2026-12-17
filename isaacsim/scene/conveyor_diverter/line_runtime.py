@@ -201,6 +201,11 @@ class IntakeLineRuntime:
 
                 self.repack = RepackCell(stage, self._bypass, notify=self.notify, pose=self._pose)
                 self.notify("[intake] 재포장 라인: 우회 터널 드럼을 굽이 · 핫셀 받침까지 보냅니다")
+                # 출구 도크의 봉인된 오버팩: 팔레트 교체 지게차 (Forklift C) 가 격리 저장 Q1 으로 (없으면 예전처럼 대역)
+                overpack_cell = getattr(self.repack, "cell", None)
+                forklift = getattr(self.palletizer, "cell", None) if self.palletizer is not None else None
+                if overpack_cell is not None and forklift is not None:
+                    overpack_cell.forklift = forklift
         # ROS 2 제어 (INTAKE_CONTROL): 본선의 판단을 ROS 2 노드가 하고, 이 실행부는 빔 값을 보내고 받은 명령을 씁니다
         self.control_parts: tuple = ()
         self.link = None

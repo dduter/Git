@@ -169,8 +169,8 @@ class ForkliftDispatch:
     def on_request(self, data: Dict) -> List[Dict]:
         """요청을 받아 둡니다. 이미 답한 요청이면 그 임무를 다시 보내도록 돌려줍니다 (Isaac Sim 이 못 받은 경우)."""
         run, rid, kind = str(data.get("run") or ""), str(data.get("id") or ""), data.get("kind")
-        if not run or not rid or kind not in ("exchange", "restock"):
-            raise ValueError(f"forklift/request 에는 run · id · kind (exchange | restock) 가 있어야 합니다: {data}")
+        if not run or not rid or kind not in ("exchange", "restock", "overpack"):
+            raise ValueError(f"forklift/request 에는 run · id · kind (exchange | restock | overpack) 가 있어야 합니다: {data}")
         if run != self.run:
             self._new_run(run)
         if rid in self.answered:
@@ -182,8 +182,12 @@ class ForkliftDispatch:
             grade = str(data.get("grade", "")).upper()
             if grade not in GRADES or not data.get("slots") or data.get("dock_xy") is None:
                 raise ValueError(f"교체 요청에는 grade (A | B) · dock_xy · slots 가 있어야 합니다: {data}")
+        if kind == "overpack" and (not data.get("slots") or data.get("dock_xy") is None):
+            raise ValueError(f"오버팩 요청에는 dock_xy · slots 가 있어야 합니다: {data}")
         self.queue.append(dict(data))
-        self.log(f"[intake] 지게차 요청 {rid}: {'Load ' + str(data.get('grade')).upper() + ' 교체' if kind == 'exchange' else '보충'}")
+        what = {"exchange": f"Load {str(data.get('grade')).upper()} 교체", "restock": "보충",
+                "overpack": f"오버팩 #{data.get('unit')} -> 격리 저장"}[kind]
+        self.log(f"[intake] 지게차 요청 {rid}: {what}")
         return []
 
     def on_event(self, data: Dict) -> None:
@@ -218,6 +222,8 @@ class ForkliftDispatch:
         for req in self.queue:
             if req["kind"] == "exchange":
                 out.append(self._exchange(req))
+            elif req["kind"] == "overpack":
+                out.append(self._overpack(req))
             elif not self.outstanding and not out:
                 out.append(self._restock(req))
             else:
@@ -242,6 +248,17 @@ class ForkliftDispatch:
         mission = self._send(req, dict(kind="exchange", grade=grade, slot=slot, slot_xy=slots[slot],
                                        dock_xy=[float(v) for v in req["dock_xy"]], id=f"EXCHANGE_{grade}"))
         self.log(f"[intake] 지게차 임무 {mission['id']}: Load {grade} -> 저장 구역 {grade} 칸 {slot}")
+        return mission
+
+    def _overpack(self, req: Dict) -> Dict:
+        zone = str(req.get("zone") or "Q1").upper()
+        slots = [list(map(float, s)) for s in req["slots"]]
+        cursor = self.cursor.get(zone, 0)
+        slot = choose_slot(slots, req.get("occupied") or [], cursor)
+        self.cursor[zone] = slot + 1
+        mission = self._send(req, dict(kind="overpack", zone=zone, slot=slot, slot_xy=slots[slot],
+                                       dock_xy=[float(v) for v in req["dock_xy"]], unit=req.get("unit"), id=f"OVERPACK_{zone}"))
+        self.log(f"[intake] 지게차 임무 {mission['id']}: 오버팩 #{req.get('unit')} -> 격리 저장 {zone} 칸 {slot}")
         return mission
 
     def _restock(self, req: Dict) -> Dict:

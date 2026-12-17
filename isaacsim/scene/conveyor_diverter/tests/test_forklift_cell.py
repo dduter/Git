@@ -106,8 +106,8 @@ def test_spec_uses_forklift_c():
     assert spec.usd_cache.endswith("ForkliftC/forklift_c.usd") and spec.usd_url.startswith("https://")
     zones = fc.load_facility()
     cfg = fc.nav_config(spec, zones)
-    assert cfg["scene"]["open_doors"] == ["clean_auto_door"]
-    assert "quarantine_auto_door" in cfg["extra_obstacles"]["closed_doors"]
+    assert cfg["scene"]["open_doors"] == ["clean_auto_door", "quarantine_auto_door"]   # 오버팩을 격리 저장으로
+    assert "quarantine_auto_door" not in cfg["extra_obstacles"]["closed_doors"]   # 지나가며 엶 (닫힌 문으로 막지 않음)
     assert cfg["extra_obstacles"]["pallet_stacks"] == []      # 보충 자리는 놓인 대로 다시 그림, 먼 빈 팔레트 더미는 없음
     hx, hy, deg = fc.home_pose(spec, zones)
     assert (hx, hy) == tuple(map(float, zones["robots"]["forklift_b"]["home_xy"])) and deg == 90.0
@@ -230,3 +230,98 @@ def test_forklift_c_exchange_and_restock_on_the_facility_grid():
         t += dt
     assert runner.completed == ["EXCHANGE_A"], runner.failed
     assert events.count(DONE) == 1 and "DROP_AT_STORAGE" in events
+
+def test_overpack_mission_steps():
+    """오버팩: 도크 앞 -> 알림 (굳히기 · 막음판 끔) -> 포크를 입구 높이로 -> 넣기 -> 들기 -> 곧게 후진 -> Q1 칸 -> 내리기 -> 빼기 -> 대기."""
+    spec, zones = fc.load_spec(), fc.load_facility()
+    m = fc.Missions(spec, zones)
+    ov = spec.nav["overpack"]
+    slots = fc.overpack_slots(spec, zones)
+    assert slots == [tuple(map(float, s)) for s in ov["slots_xy"]] and len(slots) >= 1
+    dock = tuple(map(float, zones["pallet_lanes"]["south_overpack_lane"]["exit_dock_xy"]))
+    steps = m.overpack(dock, 1, slots[1])
+    po = m.po
+    assert [s.kind for s in steps] == [po.GOTO, po.EMIT, po.LIFT, po.CREEP, po.EMIT, po.LIFT, po.CREEP, po.GOTO, po.LIFT,
+                                       po.EMIT, po.CREEP, po.GOTO]
+    assert [s.event for s in steps if s.kind == po.EMIT] == ["OVERPACK_READY", "PICK_OVERPACK", "DROP_OVERPACK"]
+    assert steps[2].height == pytest.approx(ov["entry_lift_m"]) and steps[5].height == pytest.approx(ov["carry_lift_m"])
+    assert 0.0 < ov["entry_lift_m"] < ov["carry_lift_m"]
+    assert steps[6].distance == pytest.approx(-ov["dock_exit_m"]) and steps[6].loaded
+    assert steps[9].payload["zone"] == fc.OVERPACK_ZONE and steps[9].payload["slot_index"] == 1
+    assert steps[9].payload["drop_xy"] == list(steps[7].dest.target_xy)
+    assert "quarantine_auto_door" in spec.nav["open_doors"] and str(ov["end_stop"]).endswith("/ExitEnd")
+
+
+def test_forklift_c_carries_overpacks_to_quarantine_on_the_facility_grid():
+    """기구학 모델로: 출구 도크 (롤러 받침 · 레인 벨트 · 옆 가이드가 장애물, 막음판은 끔) 의 오버팩 둘을 Q1 칸으로."""
+    import math
+
+    from forklift_c.goal_nav.forklift_c_model import origin_from_ref
+    from forklift_c.goal_nav.goal_navigator import GoalNavigator
+    from forklift_c.goal_nav.pallet_ops import MissionRunner
+    from forklift_nav import nav_task as nt
+    from forklift_nav.occupancy import rasterize_boxes
+    from forklift_nav.run_cpu import PidKinematicPlant
+    from forklift_nav.speed_pid import pid_from_config
+    from forklift_b.path_tracking.vehicle_model import KinematicForklift, VehicleState
+    from conveyor_diverter import overpack_cell as oc
+
+    spec, zones, m, grid = _facility_world()
+    cell = oc.load_cell()
+    lanes = zones["pallet_lanes"]
+    half = float(lanes["lane_width_m"]) / 2.0
+    lx = float(lanes["south_overpack_lane"]["load_xy"][0])
+    dock = tuple(map(float, lanes["south_overpack_lane"]["exit_dock_xy"]))
+    boxes = [(lx + half, dock[1] - half, dock[0] + 0.36, dock[1] + half)]      # facility_builder 의 HotCell_ExitDock 충돌체
+    for b in [b for b, _ in cell.lane_belts().values()] + [b for b in cell.lane_guides() if b.name != "ExitEnd"]:
+        (cx, cy, _), (sx, sy, _) = b.center, b.size
+        boxes.append((cx - sx / 2.0, cy - sy / 2.0, cx + sx / 2.0, cy + sy / 2.0))
+    grid.merge(rasterize_boxes(grid, boxes))
+    base = grid.occ.copy()
+    placed, carried, rel = {}, None, None
+
+    def sync():
+        grid.occ[...] = base
+        for key, xy in placed.items():
+            if key != carried:
+                _pallet(grid, xy)
+        grid._dist = None
+
+    sync()
+    dt = 0.05
+    geom = nt.geometry(m.cfg)
+    navs = {lo: GoalNavigator(m.cfg, grid=grid, amr=grid, footprint=fp, geom=geom, destinations={}, controller="lqi", dt=dt,
+                              threaded=False, log=lambda *a, **k: None) for lo, fp in ((False, m.fp), (True, m.fp_loaded))}
+    runner = MissionRunner(navs, m.handling, m.ref_ahead, geom.steer_limit_rad, log=lambda *a, **k: None)
+    hx, hy, deg = fc.home_pose(spec, zones)
+    plant = PidKinematicPlant(KinematicForklift(geom, VehicleState(hx, hy, math.radians(deg), 0.0, 0.0)), dt, pid_from_config(m.cfg))
+    slots = fc.overpack_slots(spec, zones)
+    for k in range(2):
+        runner.add(f"OVERPACK_{k}", m.overpack(dock, k, slots[k]), slot=k)
+    t, dirty, drops = 0.0, False, []
+    while runner.busy and t < 900.0:
+        if dirty and not runner.planning:
+            sync()
+            dirty = False
+        st = plant.state()
+        out = runner.step(st, t, runner.lift_cmd, dt)
+        plant.apply(out.v_cmd, out.steer_cmd)
+        plant.advance()
+        ox, oy = origin_from_ref(m.model, st.x, st.y, st.heading)
+        c, s = math.cos(st.heading), math.sin(st.heading)
+        if carried is not None:
+            placed[carried] = (ox + rel[0] * c - rel[1] * s, oy + rel[0] * s + rel[1] * c)
+        for ev in runner.pop_events():
+            if ev["event"] == "PICK_OVERPACK":
+                carried = f"op{len(drops)}"
+                dx, dy = dock[0] - ox, dock[1] - oy
+                rel = (dx * c + dy * s, -dx * s + dy * c)
+                assert abs(rel[0] - m.handling.hold_x_m) < 0.08 and abs(rel[1]) < 0.08
+            elif ev["event"] == "DROP_OVERPACK":
+                assert math.hypot(placed[carried][0] - ev["drop_xy"][0], placed[carried][1] - ev["drop_xy"][1]) < 0.25
+                drops.append(ev["slot_index"])
+                carried = None
+            dirty = True
+        t += dt
+    assert runner.completed == ["OVERPACK_0", "OVERPACK_1"], runner.failed
+    assert drops == [0, 1]

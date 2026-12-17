@@ -921,17 +921,26 @@ def _build_arm1_safety_fence(stage, root_path: str, cfg: Dict, mats: Dict) -> in
             # 출입구마다 따로 둬서 뮤팅 중에만 켭니다 (forklift_cell 이 보이기를 바꿈)
             lamp = _add_merged_parts(stage, f"{root}/MutingLamp_{oname}", mats["safety_amber"], boxes=lamp_boxes)
             UsdGeom.Imageable(lamp.GetPrim()).CreateVisibilityAttr().Set("invisible")
-    # [한글] 기둥 전부 = Mesh 하나 (정적 삼각형 메시 충돌), 라이트 커튼 투광 · 수광 기둥 = Mesh 하나 (충돌 없음)
-    _add_merged_parts(stage, f"{root}/Posts", post_mat, boxes=posts, collide=True)
+    # [한글] 기둥 전부 = 보이는 Mesh 하나 (충돌 없음) + 기둥마다 보이지 않는 상자 충돌체. 합친 Mesh 에 충돌을 붙이면
+    # 지게차 격자 (forklift_nav.stage_map.collider_boxes: 충돌체마다 AABB 하나) 가 펜스 사각형 전체를 막아
+    # Load A/B 로 들어가지 못함 (2026-12-16 실행: "목적지 자세에서 차체 둘레 여유 0.00 m"). 라이트 커튼 기둥 = Mesh 하나 (충돌 없음)
+    _add_merged_parts(stage, f"{root}/Posts", post_mat, boxes=posts)
+    UsdGeom.Xform.Define(stage, f"{root}/PostColliders")
+    for i, (pos, size) in enumerate(posts):
+        _add_guide_collider(stage, f"{root}/PostColliders/Post_{i:02d}", pos, size)
     if curtains:
         _add_merged_parts(stage, f"{root}/LightCurtains", mats["safety_red"], boxes=curtains)
         _add_merged_parts(stage, f"{root}/MutingSensors", mats["rubber_dark"], boxes=sensors)
         _add_merged_parts(stage, f"{root}/MutingSensorBrackets", post_mat, boxes=brackets)
-    # [한글] 지게차 충돌 방지 볼라드 (펜스 앞): 노란 기둥 Mesh 하나 (정적 충돌)
+    # [한글] 지게차 충돌 방지 볼라드 (펜스 앞): 노란 기둥 Mesh 하나 (보이기만) + 볼라드마다 상자 충돌체 (기둥과 같은 까닭:
+    # 합친 Mesh 의 AABB 는 두 볼라드 사이 남쪽 출입구 앞을 통째로 막음)
     bollards = [(float(x), float(y)) for x, y in fence.get("bollards_xy") or ()]
     if bollards:
         _add_merged_parts(stage, f"{root}/Bollards", mats["scanner_yellow"],
-                          cyls=[((x, y, 0.60), 0.10, 1.20, "Z") for x, y in bollards], collide=True)
+                          cyls=[((x, y, 0.60), 0.10, 1.20, "Z") for x, y in bollards])
+        UsdGeom.Xform.Define(stage, f"{root}/BollardColliders")
+        for i, (x, y) in enumerate(bollards):
+            _add_guide_collider(stage, f"{root}/BollardColliders/Bollard_{i}", (x, y, 0.60), (0.20, 0.20, 1.20))
     return n
 
 

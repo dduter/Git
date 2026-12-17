@@ -50,7 +50,19 @@ forklift:
   nav:
     # home: [19.20, 10.20, 90.0]     # 대기 자리 (P x, y, 포크 방향 도). 없으면 facility_zones 의 robots.forklift_b
     control_dt_s: 0.0333             # 조향 제어기 (MPC) · 속도 PID 주기 (화면 갱신마다 쌓아서 이 주기로 돌림)
-    open_doors: ["clean_auto_door"]  # 지게차가 지나는 자동문: 격자에 넣지 않고, 가까이 오면 엶 (문짝 충돌체는 USD 에서 끔)
+    open_doors: ["clean_auto_door", "quarantine_auto_door"]  # 지게차가 지나는 자동문: 격자에 넣지 않고, 가까이 오면 엶 (문짝 충돌체는 USD 에서 끔)
+    # 오버팩 셀 출구 도크 (롤러 윗면 0.25 m, 팔레트 1.14 x 1.14 x 0.15 m) 의 봉인된 오버팩 -> 격리 저장 Q1 (forklift_cell.Missions.overpack)
+    overpack:
+      fork: "-x"                     # 도크에 동쪽에서 서쪽으로 포크를 넣음 (도크 서쪽은 핫셀 출구 에어록)
+      storage_fork: "+y"             # 격리 통로 (y 3.0) 에서 북쪽으로 Q1 칸에 내려놓음
+      storage_run_in_m: 1.0          # Q1 칸에 곧게 들어가는 거리 (기본 2.5 m 면 접근 자세의 차체 뒤가 건물 남벽 y 0.8 에 닿음)
+      # 내려놓는 Q1 칸 (차례대로, 다 차면 처음 칸부터 반출 대역 뒤 다시). 뒷줄 (y 9.0) 만 씀: 앞줄 (y 6.2) 에 놓으면 포크를 뺀 자리가
+      # 놓은 팔레트와 남벽 (y 0.8) 사이에 끼어 돌아 나오지 못함 (2026-12-16 기구학 모델 시험)
+      slots_xy: [[33.20, 9.00], [35.60, 9.00]]
+      entry_lift_m: 0.19             # 포크 판 0.29 ~ 0.33 m: 롤러 위 팔레트 (밑면 0.25, 윗면 0.40) 의 입구
+      carry_lift_m: 0.35             # 들고 다닐 높이 (팔레트가 0.16 m 들림)
+      dock_exit_m: 1.5               # 든 뒤 곧게 후진하는 거리
+      end_stop: "/World/Robots/ARM2_OverpackCell/Lane/Guides/ExitEnd"   # 레인 끝 막음판 (z 0.25 ~ 0.40: 포크 높이). 집는 동안 충돌을 끔
     amr_clear: []                    # AMR 지도에는 있지만 이 라인이 끈 것 (conveyors 이름). 팔레트 공급 컨베이어는 이 라인도 씀
     pallet_stacks: []                # 고정 장애물로 넣는 팔레트 더미 (보충 자리 · 적재 자리 · 저장 칸은 놓인 대로 다시 그림)
     load_dock_exit_m: 2.50           # Load A/B 에서 든 뒤 곧게 후진하는 거리 (펜스 · 라이트 커튼 밖으로 나온 뒤 저장 칸으로 계획)

@@ -438,6 +438,9 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
         assert f"/World/Facility/SafetyFence/ARM1/CurtainRays_{name}" in stage.prims
         assert f"/World/Facility/SafetyFence/ARM1/MutingRays_{name}" in stage.prims
     assert "/World/Facility/SafetyFence/ARM1/Bollards" in stage.prims
+    # 기둥 · 볼라드 충돌은 하나씩 (합친 Mesh 에 충돌을 붙이면 지게차 격자가 그 AABB 로 펜스 안 전체를 막음)
+    assert any(p.startswith("/World/Facility/SafetyFence/ARM1/PostColliders/Post_") for p in stage.prims)
+    assert "/World/Facility/SafetyFence/ARM1/BollardColliders/Bollard_0" in stage.prims
     assert "/World/Facility/Conveyors/Mainline_Intake_Belt" in stage.prims
     assert "/World/Facility/Conveyors/Bypass_South_ShieldHood" in stage.prims
 

@@ -43,7 +43,8 @@ ISAACSIM_DIR = SCENE_DIR.parent
 CONFIG = FEATURE_DIR / "config" / "forklift.yaml"
 FACILITY_CONFIG = SCENE_DIR / "facility" / "config" / "facility_zones.yaml"
 GRADES = ("A", "B")
-DOOR_GATES = ("clean_auto_door",)                      # 교체 경로에 있는 문 (지게차가 가까이 오면 엶)
+DOOR_GATES = ("clean_auto_door", "quarantine_auto_door")   # 교체 · 오버팩 경로에 있는 문 (지게차가 가까이 오면 엶)
+OVERPACK_ZONE = "Q1"                                     # 봉인된 오버팩을 내려놓는 격리 저장 구역 (storage_zones)
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,14 @@ def storage_slots(cfg: Dict, grade: str) -> List[Tuple[float, float]]:
         if all(math.hypot(front[0] - s[0], front[1] - s[1]) > 0.5 for s in slots):
             free.append(front)
     return free or slots or [entry]
+
+
+def overpack_slots(spec: "ForkliftCellSpec", cfg: Dict) -> List[Tuple[float, float]]:
+    """봉인된 오버팩을 내려놓을 격리 저장 칸 (nav.overpack.slots_xy, 없으면 OVERPACK_ZONE 의 storage_slots)."""
+    slots = (spec.nav.get("overpack") or {}).get("slots_xy")
+    if slots:
+        return [(float(x), float(y)) for x, y in slots]
+    return storage_slots(cfg, OVERPACK_ZONE)
 
 
 def slot_count(cfg: Dict, grade: str) -> int:
@@ -296,6 +305,33 @@ class Missions:
                                  pick_payload=dict(grade=grade), drop_payload=dict(grade=grade, zone=grade, slot_index=int(slot)),
                                  exit_m=float(self.spec.nav.get("load_dock_exit_m", 0.0)))
 
+    def overpack(self, dock_xy, slot: int, slot_xy, zone: str = OVERPACK_ZONE):
+        """오버팩 셀 출구 도크 (롤러 위, 높이 pallet_surface_z_m) 의 봉인된 오버팩 팔레트를 격리 저장 칸 slot (slot_xy) 으로.
+
+        도크 앞에 서면 OVERPACK_READY 를 알립니다 (부른 쪽이 오버팩 묶음을 kinematic · 충돌 끔으로, 레인 끝 막음판의 충돌을 끔).
+        포크를 팔레트 입구 높이 (nav.overpack.entry_lift_m) 로 올려 곧게 넣고, 들고, 곧게 후진한 뒤 저장 칸으로."""
+        po = self.po
+        ov = self.spec.nav.get("overpack") or {}
+        pick = self.pickup("overpack_exit", dock_xy, str(ov.get("fork", "-x")))
+        run_in = ov.get("storage_run_in_m")
+        drop = self.drop(f"storage_{zone.lower()}{slot + 1}", slot_xy, str(ov.get("storage_fork", "+y")),
+                         **({} if run_in is None else dict(run_in_m=float(run_in))))
+        payload = dict(grade="Q", zone=zone, slot_index=int(slot))
+        return [
+            po.Step(po.GOTO, dest=pick, label=f"{pick.name} 로"),
+            po.Step(po.EMIT, event="OVERPACK_READY", payload=dict(payload)),
+            po.Step(po.LIFT, height=float(ov.get("entry_lift_m", 0.19)), label="포크를 팔레트 입구 높이로"),
+            po.Step(po.CREEP, target_xy=pick.target_xy, label="포크 넣기"),
+            po.Step(po.EMIT, event="PICK_OVERPACK", payload=dict(payload)),
+            po.Step(po.LIFT, height=float(ov.get("carry_lift_m", 0.35)), label="들기"),
+            po.Step(po.CREEP, distance=-float(ov.get("dock_exit_m", 1.5)), loaded=True, label="출구 도크에서 곧게 후진"),
+            po.Step(po.GOTO, dest=drop, loaded=True, label=f"{drop.name} 로"),
+            po.Step(po.LIFT, height=0.0, label="내리기"),
+            po.Step(po.EMIT, event="DROP_OVERPACK", payload=dict(payload, drop_xy=list(drop.target_xy))),
+            po.Step(po.CREEP, distance=-self.handling.retreat_m(self.size), label="포크 빼기"),
+            po.Step(po.GOTO, dest=self.home, label=f"{self.home.name} 로"),
+        ]
+
     def restock(self):
         """빈 팔레트 패드에 묶음을 내놓고 (첫 단계 알림) 그 묶음을 보충 스택으로."""
         po = self.po
@@ -336,6 +372,9 @@ def stage_boxes(stage, spec: ForkliftCellSpec, zones: Dict, cfg: Dict) -> List[T
 
     sc = cfg.get("scene") or {}
     skip = [spec.forklift_path, spec.pallets_path, "/World/defaultGroundPlane"] + list(spec.nav.get("stage_skip") or [])
+    end_stop = (spec.nav.get("overpack") or {}).get("end_stop")
+    if end_stop:                                                # 지게차가 오버팩을 집는 동안 충돌을 끄는 레인 끝 막음판
+        skip.append(str(end_stop))
     for gate_id in spec.nav.get("open_doors", list(DOOR_GATES)):
         g = zones["gates"].get(gate_id) or {}
         if g.get("prim_path"):
@@ -448,6 +487,11 @@ class ForkliftCell:
         self.restocks = 0
         self.storage_cleared = 0
         self.stand_in_refills = 0
+        # 재포장 셀 출구 도크의 봉인된 오버팩 (repack_runtime 이 request_overpack 으로 맡김): 도크에 선 차례대로
+        self.overpacks: List[Dict] = []                         # 지게차를 기다리는 오버팩 (job)
+        self._overpack_asks: List[Dict] = []                    # 아직 임무로 청하지 않은 것
+        self.overpacks_stored = 0
+        self._end_stop_off = False                              # 레인 끝 막음판의 충돌을 끈 상태
 
     # ------------------------------------------------------------------ 준비
     def _remember(self, path: str, deck: bool) -> None:
@@ -580,7 +624,7 @@ class ForkliftCell:
         old = self.storage.get((grade, slot))
         if old is not None and self.spec.storage_clear:
             del self.storage[(grade, slot)]
-            self._stow([item["path"] for item in old["items"]], pallet=old["pallet"])
+            self._stow_bundle(old)
             self.storage_cleared += 1
             self._grid_dirty = True
             self.notify(f"[intake] 저장 구역 {grade} 칸 {slot} 의 이전 팔레트를 치웠습니다 (반출 대역)")
@@ -594,6 +638,14 @@ class ForkliftCell:
                 driver.request("exchange", self._last_t or 0.0, grade=grade, indices=req["indices"], job=req["job"],
                                dock_xy=list(self.dock_xy[grade]), slots=[list(xy) for xy in storage_slots(self.cfg, grade)],
                                occupied=sorted(slot for zone, slot in self.storage if zone == grade))
+            while self._overpack_asks:
+                job = self._overpack_asks.pop(0)
+                slots = overpack_slots(self.spec, self.cfg)
+                job["request"] = driver.request("overpack", self._last_t or 0.0, unit=job["index"], drum=job.get("drum_index"),
+                                                dock_xy=list(job["dock_xy"]), zone=OVERPACK_ZONE, slots=[list(xy) for xy in slots],
+                                                occupied=sorted(slot for zone, slot in self.storage if zone == OVERPACK_ZONE))
+                self.notify(f"[intake] 오버팩 #{job['index']} (드럼 #{job.get('drum_index')}) 출구 도크 -> nuclear_manager 에게 "
+                            f"Forklift C 임무를 청함 (격리 저장 {OVERPACK_ZONE})")
             if self.need_restock:
                 self.need_restock, self._restock_asked = False, True
                 driver.request("restock", self._last_t or 0.0, count=self.spec.restock_count)
@@ -607,6 +659,18 @@ class ForkliftCell:
             self._mission_seq += 1
             driver.add(dict(kind="exchange", grade=grade, slot=slot, slot_xy=list(slot_xy), dock_xy=list(self.dock_xy[grade]),
                             id=f"EXCHANGE_{grade}-{self._mission_seq}"))
+        while self._overpack_asks:
+            job = self._overpack_asks.pop(0)
+            slots = overpack_slots(self.spec, self.cfg)
+            slot = self.slot_cursor.get(OVERPACK_ZONE, 0) % len(slots)
+            self.slot_cursor[OVERPACK_ZONE] = slot + 1
+            self._assign_slot(OVERPACK_ZONE, slot)
+            job["slot"] = slot
+            self._mission_seq += 1
+            driver.add(dict(kind="overpack", slot=slot, slot_xy=list(slots[slot]), dock_xy=list(job["dock_xy"]),
+                            zone=OVERPACK_ZONE, id=f"OVERPACK-{self._mission_seq}"))
+            self.notify(f"[intake] 오버팩 #{job['index']} (드럼 #{job.get('drum_index')}) 출구 도크 -> Forklift C, "
+                        f"격리 저장 {OVERPACK_ZONE} 칸 {slot}")
         if self.need_restock and not driver.busy and self.carried is None:
             self.need_restock = False
             self._mission_seq += 1
@@ -629,6 +693,14 @@ class ForkliftCell:
         elif kind == "restock":
             self._restock_asked = False
             self.notify(f"[intake] t={time:6.1f}s nuclear_manager: Forklift C 보충 ({mission.get('id')})")
+        elif kind == "overpack":
+            slot = int(mission["slot"])
+            self._assign_slot(OVERPACK_ZONE, slot)
+            job = next((j for j in self.overpacks if j.get("slot") is None), None)
+            if job is not None:
+                job["slot"] = slot
+            self.notify(f"[intake] t={time:6.1f}s nuclear_manager: 오버팩 -> 격리 저장 {OVERPACK_ZONE} 칸 {slot} "
+                        f"({mission.get('id')})")
 
     # ------------------------------------------------------------------ 프레임
     def update(self, time: float, steps: int) -> None:
@@ -700,7 +772,15 @@ class ForkliftCell:
         self.requests.clear()
         if self.carried is not None:                            # 들고 있던 묶음은 반출한 것으로
             bundle, self.carried = self.carried, None
-            self._stow([item["path"] for item in bundle.get("items", [])], pallet=bundle["pallet"])
+            self._stow_bundle(bundle)
+            if bundle.get("job") is not None:
+                bundle["job"]["picked_at"] = bundle["job"].get("picked_at") or time
+        for job in self.overpacks:                              # 도크에서 기다리던 오버팩은 재포장 셀이 예전처럼 (대역)
+            job["failed"] = self.failed or "지게차를 쓰지 못함"
+            if job.get("bundle") is not None:
+                job["bundle"]["job"] = None
+        self.overpacks, self._overpack_asks = [], []
+        self._end_stop(True)
         for grade, job in list(self.pending.items()):
             dock = self.docks.get(grade)
             if dock is None or grade in self.waiting_refill:
@@ -721,7 +801,18 @@ class ForkliftCell:
         rx, ry = bundle["rel"]
         x, y = ox + rx * c - ry * s, oy + rx * s + ry * c
         h = self.rig.missions.handling
-        z = bundle["floor"] + max(0.0, self.rig.plant.lift_q - h.lift_contact_m)
+        lift = self.rig.plant.lift_q
+        if bundle.get("rigid"):                                 # 오버팩: 롤러 위에서 든 높이 -> 들고 다닐 높이 -> 바닥
+            carry = float((self.spec.nav.get("overpack") or {}).get("carry_lift_m", 0.35))
+            if not bundle.get("lifted"):
+                z = bundle["floor"] + max(0.0, lift - bundle["contact"])
+                if lift >= carry - h.lift_tol_m:
+                    bundle["lifted"], bundle["z_carry"] = True, z
+            else:                                               # 리프트 0 에서 바닥에 닿게 (리프트 높이에 비례)
+                z = bundle["z_carry"] * max(0.0, min(1.0, lift / max(carry, 1e-3)))
+            self._move(bundle, (x, y, z), math.degrees(th) + bundle["rel_yaw"])
+            return
+        z = bundle["floor"] + max(0.0, lift - h.lift_contact_m)
         self._move(bundle, (x, y, z), math.degrees(th) + bundle["rel_yaw"])
 
     def _attach(self, bundle: Dict) -> None:
@@ -748,6 +839,9 @@ class ForkliftCell:
 
     def _move(self, bundle: Dict, xyz, yaw_deg: float) -> None:
         bundle["xy"], bundle["z"], bundle["yaw"] = (float(xyz[0]), float(xyz[1])), float(xyz[2]), float(yaw_deg)
+        if bundle.get("rigid"):
+            self._move_rigid(bundle)
+            return
         if "mover" not in bundle:
             bundle["mover"] = _Mover(self.stage, bundle["pallet"])
         bundle["mover"].set(xyz, yaw_deg)
@@ -781,6 +875,9 @@ class ForkliftCell:
 
     def _on_event(self, event: Dict, time: float) -> None:
         name, grade = event["event"], str(event.get("grade", "A")).upper()
+        if name in ("OVERPACK_READY", "PICK_OVERPACK", "DROP_OVERPACK"):
+            self._on_overpack_event(name, event, time)
+            return
         if name == "PICK_DOCK_PALLET":
             bundle = self.docks.get(grade)
             if bundle is None:
@@ -834,6 +931,7 @@ class ForkliftCell:
         elif name == "MISSION_DONE":
             self.notify(f"[intake] t={time:6.1f}s Forklift C: {event.get('mission')} 끝")
         elif name == "MISSION_FAILED":
+            self._end_stop(True)
             self.failed = f"{event.get('mission')} 실패 ({event.get('step')}): {event.get('reason')}"
             self.errors.append(self.failed)
             self.notify(f"[intake] t={time:6.1f}s 경고: Forklift C {self.failed} -> 팔레트 교체는 대역이 합니다")
@@ -854,6 +952,137 @@ class ForkliftCell:
         bundle["items"] = [dict(mover=_Mover(self.stage, p), path=p, dx=0.0, dy=0.0, dz=k * self.spec.pallet.height)
                            for k, p in enumerate(paths[1:], start=1)]
         return bundle
+
+    # ------------------------------------------------------------------ 오버팩 (재포장 셀 출구 도크 -> 격리 저장)
+    def takes_overpacks(self) -> bool:
+        """출구 도크의 봉인된 오버팩을 지게차가 가져가는지 (설정 nav.overpack 이 있고 지게차가 실패하지 않음)."""
+        return self.failed is None and bool(self.spec.nav.get("overpack"))
+
+    def request_overpack(self, job: Dict) -> None:
+        """출구 도크에 선 오버팩을 지게차에 맡깁니다 (repack_runtime). job: index, drum_index, path (오버팩 묶음 prim),
+        pallet, drum (드럼 prim 또는 None), dock_xy. 지게차가 들면 job["picked_at"], 내려놓으면 job["stored"] = [구역, 칸],
+        지게차를 못 쓰게 되면 job["failed"] (부른 쪽이 예전처럼 대역으로 치움)."""
+        job.setdefault("slot", None)
+        self.overpacks.append(job)
+        self._overpack_asks.append(job)
+
+    def _on_overpack_event(self, name: str, event: Dict, time: float) -> None:
+        zone, slot = str(event.get("zone", OVERPACK_ZONE)), int(event.get("slot_index", 0))
+        if name == "OVERPACK_READY":                            # 도크 앞에 섬: 묶음을 굳히고 레인 끝 막음판의 충돌을 끔
+            job = next((j for j in self.overpacks if j.get("bundle") is None), None)
+            if job is None:
+                self.errors.append("출구 도크에 들 오버팩이 없음")
+                return
+            job["bundle"] = self._rigid_bundle(job)
+            self._end_stop(False)
+            self.notify(f"[intake] t={time:6.1f}s Forklift C: 출구 도크 앞 -> 오버팩 #{job['index']} 을 포크에 맞춰 고정 "
+                        f"(강체 {len(job['bundle']['items'])} 개 kinematic)")
+        elif name == "PICK_OVERPACK":
+            job = next((j for j in self.overpacks if j.get("bundle") is not None), None)
+            if job is None:
+                self.errors.append("출구 도크에서 들 오버팩 묶음이 없음")
+                return
+            bundle = job["bundle"]
+            self._attach(bundle)
+            bundle["contact"] = float(self.rig.plant.lift_q)
+            self.overpacks.remove(job)
+            job["picked_at"] = round(time, 3)
+            self.records.append(dict(event="overpack_picked", unit=job["index"], drum=job.get("drum_index"), t=round(time, 3)))
+            self.notify(f"[intake] t={time:6.1f}s Forklift C: 오버팩 #{job['index']} (드럼 #{job.get('drum_index')}) 을 들었습니다 "
+                        f"-> 격리 저장 {zone} 칸 {slot}")
+        elif name == "DROP_OVERPACK":
+            bundle, self.carried = self.carried, None
+            if bundle is None:
+                return
+            old = self.storage.pop((zone, slot), None)
+            if old is not None and self.spec.storage_clear:
+                self._stow_bundle(old)
+                self.storage_cleared += 1
+                self.notify(f"[intake] t={time:6.1f}s 격리 저장 {zone} 칸 {slot} 의 이전 오버팩을 치웠습니다 (반출 대역)")
+            bundle["floor"] = 0.0
+            x, y = self._place(bundle, event.get("drop_xy"))
+            self.storage[(zone, slot)] = bundle
+            self.overpacks_stored += 1
+            self._end_stop(True)
+            job = bundle.get("job")
+            if job is not None:
+                job["stored"] = [zone, slot]
+            self.records.append(dict(event="overpack_stored", unit=job and job["index"], zone=zone, slot=slot, t=round(time, 3),
+                                     xy=[round(x, 3), round(y, 3)]))
+            self.notify(f"[intake] t={time:6.1f}s Forklift C: 오버팩을 격리 저장 {zone} 칸 {slot} 에 내려놓았습니다")
+
+    def _rigid_bundle(self, job: Dict) -> Dict:
+        """오버팩 묶음 (팔레트 · 몸체 · 덮개 · 볼트 · 드럼) 의 강체를 지금 PhysX 자세 그대로 kinematic · 충돌 끔으로 굳히고,
+        팔레트 기준 상대 자세를 적어 둡니다 (포크를 따라 옮길 때 write_pose 로 세계 자세를 씀)."""
+        from pxr import Gf, Usd, UsdPhysics
+
+        roots = [job["path"]] + ([job["drum"]] if job.get("drum") else [])
+        bodies = []
+        with Usd.EditContext(self.stage, self.stage.GetRootLayer()):
+            for root_path in roots:
+                root = self.stage.GetPrimAtPath(root_path)
+                if not root:
+                    continue
+                for prim in Usd.PrimRange(root):
+                    if prim.HasAPI(UsdPhysics.CollisionAPI):
+                        UsdPhysics.CollisionAPI(prim).CreateCollisionEnabledAttr(False)
+                    if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                        UsdPhysics.RigidBodyAPI(prim).CreateKinematicEnabledAttr(True)
+                        bodies.append(prim)
+        base = self.pose(job["pallet"])
+        if base is None:
+            raise RuntimeError(f"오버팩 팔레트 자세를 읽지 못함: {job['pallet']}")
+        (bx, by, bz), (qx, qy, qz, qw) = base
+        yaw0 = math.degrees(math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz)))
+        items = []
+        for prim in bodies:
+            pose = self.pose(prim.GetPath().pathString)
+            if pose is None:
+                continue
+            (x, y, z), (px, py, pz, pw) = pose
+            q0 = Gf.Quatd(float(pw), float(px), float(py), float(pz))
+            park.write_pose(self.stage, prim, (x, y, z), (pw, px, py, pz))   # kinematic 의 목표 = 지금 자세
+            items.append(dict(prim=prim, path=prim.GetPath().pathString, dx=x - bx, dy=y - by, dz=z - bz, q0=q0))
+        return dict(rigid=True, job=job, pallet=job["pallet"], path=job["path"], drum=job.get("drum"), grade="Q",
+                    xy=(float(bx), float(by)), z=float(bz), yaw=float(yaw0), yaw0=float(yaw0), items=items)
+
+    def _move_rigid(self, bundle: Dict) -> None:
+        from pxr import Gf, Usd, UsdGeom
+
+        cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+        d = math.radians(bundle["yaw"] - bundle["yaw0"])
+        c, s = math.cos(d), math.sin(d)
+        turn = Gf.Quatd(math.cos(d / 2.0), 0.0, 0.0, math.sin(d / 2.0))
+        x0, y0 = bundle["xy"]
+        for item in bundle["items"]:
+            q = turn * item["q0"]
+            xyz = (x0 + item["dx"] * c - item["dy"] * s, y0 + item["dx"] * s + item["dy"] * c, bundle["z"] + item["dz"])
+            park.write_pose(self.stage, item["prim"], xyz, (q.GetReal(), *q.GetImaginary()), cache=cache)
+
+    def _stow_bundle(self, bundle: Dict) -> None:
+        """반출 대역: 묶음을 바닥 아래로 (오버팩 묶음이면 묶음 prim 과 드럼 전체)."""
+        if bundle.get("rigid"):
+            park.stow(self.stage, bundle["path"])
+            if bundle.get("drum"):
+                park.stow(self.stage, bundle["drum"])
+            return
+        self._stow([item["path"] for item in bundle.get("items", [])], pallet=bundle["pallet"])
+
+    def _end_stop(self, enabled: bool) -> None:
+        """오버팩 레인 끝 막음판 (z 0.25 ~ 0.40, 포크 높이) 의 충돌: 지게차가 포크를 넣고 빼는 동안 끔."""
+        path = (self.spec.nav.get("overpack") or {}).get("end_stop")
+        if not path or self._end_stop_off == (not enabled):
+            return
+        from pxr import Usd, UsdPhysics
+
+        prim = self.stage.GetPrimAtPath(str(path))
+        if not prim:
+            return
+        with Usd.EditContext(self.stage, self.stage.GetRootLayer()):
+            for sub in Usd.PrimRange(prim):
+                if sub.HasAPI(UsdPhysics.CollisionAPI):
+                    UsdPhysics.CollisionAPI(sub).CreateCollisionEnabledAttr(bool(enabled))
+        self._end_stop_off = not enabled
 
     # ------------------------------------------------------------------ ARM #1 보충
     @property
@@ -1113,6 +1342,7 @@ class ForkliftCell:
                     drive="ros" if self._link is not None else "local", **drive,
                     exchanges=dict(self.exchanges), refills=dict(self.refills), stand_in_refills=self.stand_in_refills,
                     restocks=self.restocks, storage_cleared=self.storage_cleared, stack_left=len(self.stack),
+                    overpacks_stored=self.overpacks_stored, overpacks_waiting=len(self.overpacks),
                     waiting_refill=list(self.waiting_refill), storage={f"{z}{s}": len(b["items"]) for (z, s), b in self.storage.items()},
                     curtains={c.name: c.state for c in self.curtains}, curtain_trips=self.curtain_trips,
                     curtain_events=[e for c in self.curtains for e in c.events],
