@@ -122,35 +122,52 @@ class LineControl:
 
 
 # ---------------------------------------------------------------------- 지게차 (rclpy 없이)
-def choose_slot(slots: Sequence, occupied: Sequence[int], cursor: int) -> int:
-    """cursor 부터 차례로 보아 빈 칸, 다 찼으면 cursor 칸 (Isaac Sim 이 그 칸의 이전 팔레트를 치움)."""
+def choose_slot(slots: Sequence, occupied: Sequence[int], cursor: int, fifo: Sequence[int] = ()) -> int:
+    """빈 칸을 먼저 고르고, 다 찼으면 초기 적재 제외 가장 오래된 적재 칸(fifo) 또는 cursor 칸을 고릅니다."""
     n = len(slots)
     if n <= 0:
         raise ValueError("저장 칸 목록이 비었습니다")
     taken = {int(i) for i in occupied}
+    start = 0 if fifo else int(cursor)
     for k in range(n):
-        slot = (cursor + k) % n
+        slot = (start + k) % n
         if slot not in taken:
             return slot
+    for s in (fifo or ()):
+        idx = int(s)
+        if 0 <= idx < n:
+            return idx
     return cursor % n
 
 
-def choose_position(n_slots: int, levels: int, occupied: Sequence, cursor: int) -> Tuple[int, int]:
-    """저장 순서 (칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥 ...) 에서 cursor 부터 처음 빈 (칸, 층). 다 찼으면 cursor 자리.
+def choose_position(n_slots: int, levels: int, occupied: Sequence, cursor: int,
+                    fixed: Sequence = (), fifo: Sequence = ()) -> Tuple[int, int]:
+    """저장 순서 (칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥 ...) 에서 빈 (칸, 층). 다 찼으면 fixed 제외 가장 오래된 적재(fifo) 또는 cursor 자리.
 
     occupied: (칸, 층) 들. 2 층은 그 칸 바닥이 찼거나 바로 앞 차례 (cursor 자리) 일 때만 고릅니다.
     Isaac Sim 쪽 conveyor_diverter/forklift_cell.choose_position 과 같은 규칙입니다."""
     levels = max(1, int(levels))
     total = max(1, int(n_slots)) * levels
-    taken = {(int(s), int(lv)) for s, lv in occupied}
+    fixed_set = {(int(s), int(lv)) for s, lv in (fixed or ())}
+    taken = {(int(s), int(lv)) for s, lv in (occupied or ())} | fixed_set
+    use_canonical = bool(fixed_set or fifo)
+    start = 0 if use_canonical else int(cursor)
     for k in range(total):
-        p = (int(cursor) + k) % total
+        p = (start + k) % total
         slot, level = divmod(p, levels)
         if (slot, level) in taken:
             continue
-        if level > 0 and (slot, level - 1) not in taken and k > 0:
+        if level > 0 and (slot, level - 1) not in taken and (use_canonical or k > 0):
             continue
         return slot, level
+    for item in (fifo or ()):
+        pos = (int(item[0]), int(item[1]))
+        if 0 <= pos[0] < int(n_slots) and 0 <= pos[1] < levels and pos not in fixed_set:
+            return pos
+    for k in range(total):
+        pos = divmod((int(cursor) + k) % total, levels)
+        if pos not in fixed_set:
+            return pos
     return divmod(int(cursor) % total, levels)
 
 
@@ -263,14 +280,16 @@ class ForkliftDispatch:
         slots = [list(map(float, s)) for s in req["slots"]]
         levels = max(1, int(req.get("levels") or 1))
         cursor = self.cursor.get(grade, 0)
+        fixed = req.get("fixed") or ()
+        fifo = req.get("fifo") or ()
         if levels > 1:                                  # 2 층 적재: 칸 바닥 -> 같은 칸 2 층 -> 다음 칸
             occupied = req.get("occupied_levels")
             if occupied is None:
                 occupied = [(s, 0) for s in req.get("occupied") or []]
-            slot, level = choose_position(len(slots), levels, occupied, cursor)
+            slot, level = choose_position(len(slots), levels, occupied, cursor, fixed=fixed, fifo=fifo)
             self.cursor[grade] = slot * levels + level + 1
         else:
-            slot, level = choose_slot(slots, req.get("occupied") or [], cursor), 0
+            slot, level = choose_slot(slots, req.get("occupied") or [], cursor, fifo=fifo), 0
             self.cursor[grade] = slot + 1
         mission = self._send(req, dict(kind="exchange", grade=grade, slot=slot, level=level, slot_xy=slots[slot],
                                        dock_xy=[float(v) for v in req["dock_xy"]], id=f"EXCHANGE_{grade}"))
@@ -281,7 +300,7 @@ class ForkliftDispatch:
         zone = str(req.get("zone") or "Q1").upper()
         slots = [list(map(float, s)) for s in req["slots"]]
         cursor = self.cursor.get(zone, 0)
-        slot = choose_slot(slots, req.get("occupied") or [], cursor)
+        slot = choose_slot(slots, req.get("occupied") or [], cursor, fifo=req.get("fifo") or ())
         self.cursor[zone] = slot + 1
         mission = self._send(req, dict(kind="overpack", zone=zone, slot=slot, slot_xy=slots[slot],
                                        dock_xy=[float(v) for v in req["dock_xy"]], unit=req.get("unit"), id=f"OVERPACK_{zone}"))
@@ -343,8 +362,10 @@ def patrol_slot_manifest(facility_zones: Dict, storage: Optional[Dict]) -> Dict:
         g["levels"][int(p.get("level", 0))] = p
     for (zone, idx), g in grouped.items():
         zcfg = zones[zone]
-        tiers = max(g["levels"]) + 1
-        rec = dict(zone=zone, slot_index=idx, xy=g["xy"], tiers=tiers, occupied=True, source="forklift")
+        prev = records.get((zone, idx))
+        tiers = max(int(prev["tiers"]) if prev else 0, max(g["levels"]) + 1)
+        src = "facility+forklift" if (prev and prev.get("source") == "facility") else "forklift"
+        rec = dict(zone=zone, slot_index=idx, xy=g["xy"], tiers=tiers, occupied=True, source=src)
         layout = zcfg.get("slots_xy") or []
         if zone in ("A", "B"):
             outer_sign = -1.0 if not layout or g["xy"][1] < _row_split_y(layout) else 1.0

@@ -36,6 +36,22 @@ def test_resolution_override_rejects_bad_values(monkeypatch):
         gc.load_spec("entrance")
 
 
+def test_render_override_keeps_the_judging_resolution(monkeypatch):
+    monkeypatch.setenv(gc.RESOLUTION_ENV, "cam1=800x500")
+    monkeypatch.delenv(gc.RENDER_ENV, raising=False)
+    assert gc.load_spec("cam1").render_size == (800, 500)                    # 적지 않으면 판정 해상도로 렌더
+    monkeypatch.setenv(gc.RENDER_ENV, "cam1=1280x800")
+    cam1 = gc.load_spec("cam1")
+    assert cam1.resolution == (800, 500) and cam1.render_size == (1280, 800)   # 자르기 상자 · 내부 파라미터는 800 x 500 그대로
+    assert gc.load_spec("entrance").render_size == (800, 500)
+    monkeypatch.setenv(gc.RENDER_ENV, "cam1=1280x720")                       # 가로세로 비가 다르면 거절
+    with pytest.raises(ValueError):
+        gc.load_spec("cam1")
+    monkeypatch.setenv(gc.RENDER_ENV, "cam1=640x400")                        # 판정 해상도보다 작으면 거절
+    with pytest.raises(ValueError):
+        gc.load_spec("cam1")
+
+
 def test_sensor_noise_off(monkeypatch):
     assert sensor_noise.load().enabled                                       # 설정의 기본값은 켬
     monkeypatch.setenv(sensor_noise.NOISE_ENV, "off")

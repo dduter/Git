@@ -1059,10 +1059,11 @@ class OverpackCell:
                         f"{(self.cell.hook_rim_clearance + drop_height - self.cell.drop_height) * 1000.0:+.0f} mm)")
 
     def _lean_only(self, found: Dict, unit: Dict) -> bool:
-        """윗면이 기운 것 말고는 위에서 놓을 이유가 없는 드럼 (낮게 놓음). 틈이 모자라거나 위치를 못 믿으면 아님."""
+        """윗면이 기운 것 말고는 위에서 놓을 이유가 없는 드럼 (낮게 놓음). 틈이 모자라거나 좌굴(키 줄어듦) · 위치를 못 믿으면 아님."""
         unverified = ("locator_unverified", "physx_fallback")
         return bool(found.get("leaning") and self.cell.drop_release == "auto" and not found.get("tight")
-                    and not found.get("hooks_on_damage") and found.get("source") not in unverified
+                    and not found.get("hooks_on_damage") and float(found.get("pick_lower") or 0.0) <= 0.02
+                    and found.get("source") not in unverified
                     and unit.get("op_source") not in unverified)
 
     def _drop_reason(self, found: Dict, unit: Dict) -> Optional[str]:

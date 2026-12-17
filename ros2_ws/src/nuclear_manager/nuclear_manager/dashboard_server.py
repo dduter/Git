@@ -125,7 +125,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>방사성폐기물 인수·저장시설 제어시스템</title>
+<title>방사성폐기물 처리시설 제어시스템</title>
 <style>
   :root, [data-theme="dark"] {
     --bg: #0c0d10;
@@ -238,8 +238,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     padding: 11px 20px; background: var(--header-bg); border-bottom: 1px solid var(--border);
     position: sticky; top: 0; z-index: 20; gap: 10px; flex-wrap: wrap;
   }
-  .title-block h1 { margin: 0; font-size: 16.5px; letter-spacing: -0.2px; color: var(--text); }
-  .title-block .sub { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  .header-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .title-block { display: flex; flex-direction: column; }
+  .title-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .title-block h1 { margin: 0; font-size: 16.5px; letter-spacing: -0.2px; color: var(--text); line-height: 1.25; }
+  .title-block .sub { color: #ffffff; font-size: 13.5px; font-weight: 700; margin-top: 4px; letter-spacing: 0.2px; }
+  [data-theme="light"] .title-block .sub { color: var(--text); }
   .term-sub { display: block; color: var(--muted); font-size: 10.5px; font-weight: 400; margin-top: 2px; }
   .term-inline { color: var(--muted); font-size: 11px; font-weight: 400; margin-left: 6px; }
 
@@ -511,10 +515,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: var(--slot-quarantine); border-color: var(--sig-warn);
     background-image: repeating-linear-gradient(45deg, transparent, transparent 2px, rgba(0,0,0,0.3) 2px, rgba(0,0,0,0.3) 4px);
   }
-  .db-table-wrap { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+  .db-table-wrap { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; scrollbar-width: thin; scrollbar-color: var(--border-strong) var(--panel-inner); }
+  .db-table-wrap::-webkit-scrollbar { width: 8px; height: 8px; }
+  .db-table-wrap::-webkit-scrollbar-track { background: var(--panel-inner); border-radius: 6px; }
+  .db-table-wrap::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; border: 1px solid var(--panel-inner); }
+  .db-table-wrap::-webkit-scrollbar-thumb:hover { background: var(--text-soft); }
   .db-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   .db-table th, .db-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; }
-  .db-table th { position: sticky; top: 0; background: var(--panel-inner); color: var(--text-soft); font-weight: 800; z-index: 2; }
+  .db-table th { position: sticky; top: 0; background: var(--panel-inner); color: var(--text-soft); font-weight: 800; z-index: 2; cursor: pointer; user-select: none; white-space: nowrap; }
+  .db-table th:hover { color: var(--text); }
+  .db-table th .sort-ind { margin-left: 4px; font-size: 10px; opacity: 0.7; }
   .db-table tr.db-row-alarm { background: var(--sig-crit-bg); color: var(--sig-crit-text); font-weight: 700; }
   .db-table tr.db-row-ok td:last-child { color: var(--sig-ok-text); }
   .db-pill { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 800; background: var(--btn-bg); color: var(--text-soft); }
@@ -614,7 +624,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <div id="loginOverlay" class="login-overlay">
   <form class="login-box" onsubmit="submitLogin(event)">
     <h2>중앙 관제실 출입 인증</h2>
-    <p class="login-sub">방사성폐기물 인수·저장시설 제어시스템입니다.<br/>인가된 운전원의 <strong>사번</strong>과 <strong>성명</strong> 입력 후 입장 가능합니다.</p>
+    <p class="login-sub">방사성폐기물 처리시설 제어시스템입니다.<br/>인가된 운전원의 <strong>사번</strong>과 <strong>성명</strong> 입력 후 입장 가능합니다.</p>
     <div class="login-field">
       <label for="loginEmpId">사번</label>
       <input id="loginEmpId" type="text" maxlength="5" inputmode="numeric" placeholder="숫자 5자리 사번 입력" autocomplete="off" required />
@@ -739,10 +749,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <div id="appShell" class="app-shell locked">
 <header>
   <div class="title-block">
-    <h1>방사성폐기물 인수·저장시설 제어시스템</h1>
-    <div class="sub">중·저준위 인수검사 · 임시저장 · 무인순찰 통합 감시제어 (ALARA / ISO 10218-2) · 기준시각 <span id="clock">--</span></div>
+    <div class="title-row">
+      <h1>방사성폐기물 처리시설 제어시스템</h1>
+      <div id="safetyPill" class="status-pill" title="시설 전체 안전 운전 상태">정상운전</div>
+    </div>
+    <div class="sub">기준시각 <span id="clock">--</span></div>
   </div>
-  <div id="safetyPill" class="status-pill" title="시설 전체 안전 운전 상태">정상운전</div>
   <div class="controls">
     <span class="op-badge" id="opBadge" title="현재 접속자 및 부여된 권한 등급">미인증</span>
     <select id="themeSelect" onchange="setTheme(this.value)" title="화면 표시 색상 모드 선택">
@@ -761,27 +773,25 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <div class="workspace-tabs" aria-label="반입 라인 운전">
   <span id="intakeRunState" role="status">반입 상태 확인 중</span>
   <button id="btnIntakeStart" disabled onclick="postAction('/api/intake/start', {})">반입 시작</button>
-  <button id="btnIntakeStop" disabled onclick="postAction('/api/intake/stop', {})" title="신규 드럼 투입 중지. 진행 중인 공정은 계속합니다">투입 중지</button>
+  <button id="btnIntakeStop" disabled onclick="postAction('/api/intake/stop', {})" title="신규 드럼 투입 중지. 진행 중인 공정은 계속합니다">반입 중지</button>
 </div>
 <nav class="workspace-tabs" aria-label="관제 화면">
-  <button type="button" onclick="showWorkspace('overview')">시설 관제 · 지도</button>
-  <button type="button" onclick="showWorkspace('classify')">반입 검사 · 영상</button>
-  <button type="button" onclick="showWorkspace('pallet')">팔레트 적재</button>
-  <button type="button" onclick="showWorkspace('repack')">재포장 · 체결</button>
+  <button type="button" onclick="showWorkspace('overview')">통합 관제</button>
+  <button type="button" onclick="showWorkspace('classify')">반입 라인 관제</button>
 </nav>
 <section id="inspectionWorkspace" hidden>
   <iframe id="inspectionFrame" title="반입 검사·적재·재포장 모니터" style="width:100%;height:calc(100vh - 150px);border:0"></iframe>
 </section>
 <div class="board" id="dashboardBoard">
-  <!-- 1행 좌: 시설 평면 감시도 -->
+  <!-- 1행 좌: 시설 평면도 -->
   <section class="card card-row-1" data-widget-id="map">
     <div class="card-head">
       <div class="card-title">
-        시설 평면 감시도<span class="term-inline">로봇 위치 · 진행 시야 · 차폐구역</span>
+        시설 평면도<span class="term-inline">로봇 위치 · 진행 시야 · 차폐구역</span>
       </div>
       <div class="head-right">
         <button id="btnMapFull" class="btn-size active" onclick="focusMapRegion('full')" title="시설 전체 보기 (휠 확대 · 드래그 이동)">전체</button>
-        <button id="btnMapIntake" class="btn-size" onclick="focusMapRegion('intake')" title="반입 컨베이어 · 비전 검사 · ARM #1 적재 확대">반입·분류</button>
+        <button id="btnMapIntake" class="btn-size" onclick="focusMapRegion('intake')" title="반입 컨베이어 · 비전 검사 · ARM #1 적재 확대">본선</button>
         <button id="btnMapHotcell" class="btn-size" onclick="focusMapRegion('hotcell')" title="제염부스 · 오버팩(핫셀) ARM #2/#3 확대">오버팩(핫셀)</button>
         <button id="btnMapStorage" class="btn-size" onclick="focusMapRegion('storage')" title="청정·격리 저장고 · 에어록 확대">저장고</button>
         <button id="btnMapPatrol" class="btn-size" onclick="focusMapRegion('patrol')" title="순찰로봇 현재 위치 중심 확대">순찰로봇</button>
@@ -822,21 +832,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         카메라 모니터<span class="term-inline">게이트 · 입구 · 순찰</span>
       </div>
       <div class="head-right">
-        <select id="camSourceSelect" aria-label="카메라 선택"><option value="cam1">게이트 검사 카메라</option><option value="entrance">입구 검사 카메라</option><option value="snapshot">순찰 최근 스냅샷</option><option value="patrol">순찰로봇 전방 실시간 화면</option></select>
-        <select id="camQualitySelect" onchange="changeCameraQuality(this.value)" title="실시간 중계 해상도·전송률 선택">
-          <option value="low">저화질 (240p · 절약)</option>
-          <option value="medium" selected>표준 화질 (480p)</option>
-          <option value="high">고화질 (800p)</option>
-        </select>
-        <span class="hint" id="camStateText">영상 미수신</span>
+        <select id="camSourceSelect" aria-label="카메라 선택"><option value="cam1">게이트 검사 카메라</option><option value="entrance">입구 검사 카메라</option><option value="snapshot">순찰 최근 스냅샷</option></select>
+        <span class="hint" id="camStateText">영상 대기</span>
       </div>
     </div>
     <div class="cam-wrap">
-      <span class="cam-tag" id="camTag">텔레메트리 전용 모드</span>
-      <img id="patrolCamImg" alt="순찰로봇 전방 카메라 화면" />
+      <span class="cam-tag" id="camTag">게이트 검사 카메라</span>
+      <img id="patrolCamImg" alt="검사 · 순찰 카메라 화면" />
       <div class="cam-placeholder" id="camPlaceholder">
-        <strong>전방 카메라 영상 비활성 상태 (추가 부하 0%)</strong><br/>
-        카메라 토픽 활성화 시 순찰로봇 전방 시점 화면 자동 표시
+        <strong>최근 촬영 영상 대기 중</strong><br/>
+        드럼 검사 또는 순찰 스냅샷 촬영 시 자동 표시됩니다
       </div>
     </div>
   </section>
@@ -860,16 +865,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <table class="db-table">
         <thead>
           <tr>
-            <th>드럼 일련번호</th>
-            <th>팔레트 일련번호</th>
-            <th>등록 위치</th>
-            <th>준위</th>
-            <th>선량 (0.50 ~ 2.00)</th>
-            <th>순찰 검출 비교</th>
+            <th data-sort="intake_date" onclick="toggleDbSort('intake_date')">반입일<span class="sort-ind"></span></th>
+            <th data-sort="pallet_serial" onclick="toggleDbSort('pallet_serial')">팔레트 일련번호<span class="sort-ind"></span></th>
+            <th data-sort="serial" onclick="toggleDbSort('serial')">드럼 일련번호<span class="sort-ind"></span></th>
+            <th data-sort="location" onclick="toggleDbSort('location')">위치<span class="sort-ind"></span></th>
+            <th data-sort="grade_label" onclick="toggleDbSort('grade_label')">준위<span class="sort-ind"></span></th>
+            <th data-sort="dose" onclick="toggleDbSort('dose')">선량<span class="sort-ind"></span></th>
+            <th data-sort="finding" onclick="toggleDbSort('finding')">순찰 검출 비교<span class="sort-ind"></span></th>
           </tr>
         </thead>
         <tbody id="storageDbBody">
-          <tr><td colspan="6" style="color:var(--muted);">DB 등록 목록 로딩 중...</td></tr>
+          <tr><td colspan="7" style="color:var(--muted);">DB 등록 목록 로딩 중...</td></tr>
         </tbody>
       </table>
     </div>
@@ -1075,17 +1081,20 @@ const PIPE_STATE_KO = {
 const HIDDEN_ALERT_TYPES = new Set([
   'LANE_BLOCKED', 'LANES_CLEARED', 'SENSOR_FAULT', 'LOCALIZATION_LOST',
   'SUMP_HIGH_LEVEL', 'DECON_COMPLETED_PASS', 'DECON_FAILED_OVERPACK',
-  'HANDOFF_INTERLOCK', 'PATROL_COMM_LOST', 'SLOT_ROLLBACK',
-  'SAFETY_STOP', 'KEEPOUT_VIOLATION', 'DRUM_TIPPED', 'FALLEN_DRUM',
+  'HANDOFF_INTERLOCK', 'PATROL_COMM_LOST',
+  'KEEPOUT_VIOLATION', 'FALLEN_DRUM',
 ]);
 const ALERT_TYPE_KO = {
   FACILITY_ESTOP: '전체 비상정지',
   ESTOP_TRIGGERED: '순찰로봇 비상정지',
   FACILITY_RESET: '전체 비상정지 해제',
-  GRADE_MISMATCH: '방사능 등급 불일치',
+  GRADE_MISMATCH: '방사능 보관 기준 초과',
+  QUARANTINE_OVERPACK_HIGH_DOSE: '오버팩 차폐 이상',
   LABEL_MISMATCH: '드럼 라벨 불일치',
   LABEL_CHECK: '라벨 판독불가',
+  MISSING_PALLET: '적재 팔레트 미확인',
   UNREGISTERED_PALLET: '미등록 적재물 발견',
+  FALLEN_DRUM: '드럼 전도 감지',
   INSPECTION_ALARM: '순찰 점검 이상',
   DOSE_SPIKE: '공간선량률 주의',
   HIGH_DOSE_RETREAT: '긴급 철수',
@@ -1144,11 +1153,19 @@ function koGateHolder(h) {
     .replace(/@clean_gate/g, ' 청정 차폐문 통과 중')
     .replace(/@quarantine_gate/g, ' 격리 차폐문 통과 중');
 }
-function koPipeDetail(detail) {
-  const s = String(detail || '').trim();
-  if (!s || s === 'Standby') return '운전 대기';
-  if (s === 'Waiting for inspection') return '인수검사 대기';
-  return s;
+function koEstopReason(raw) {
+  const r = String(raw || '').trim();
+  if (!r) return '';
+  if (/DASHBOARD_OPERATOR_ESTOP|OPERATOR/i.test(r)) return '운전원 비상정지';
+  if (/LOCALIZATION_LOST/i.test(r)) return '순찰로봇 위치추정 이탈';
+  if (/SENSOR_FAULT/i.test(r)) return '순찰로봇 센서 이상';
+  if (/COLLISION/i.test(r)) return '충돌 감지';
+  if (/OVERLOAD/i.test(r)) return '컨베이어 과부하';
+  if (/HIGH_DOSE/i.test(r)) return '고선량 이상 감지';
+  if (/KEEPOUT/i.test(r)) return '금지구역 진입 감지';
+  if (/DRUM_SAFETY_STOP/i.test(r)) return '반입 검사 안전 정지';
+  if (/FACILITY_ESTOP/i.test(r)) return '시설 안전 인터록';
+  return r;
 }
 function koSummary(a) {
   const s = String(a.summary || '').trim();
@@ -1211,16 +1228,31 @@ function koSummary(a) {
     return `배터리 부족 ${batPct}% 충전 스테이션 복귀`;
   }
   if (a.alert_type === 'GRADE_MISMATCH') {
-    return `${zone} 방사능 허용 기준 초과 드럼 발견`;
+    if (/RELOCATE_TO_QUARANTINE|격리/i.test(s)) {
+      return `${zone} 격리 기준 초과 드럼 발견 · 320L 오버팩 격리 이송 필요`;
+    }
+    if (/급증|DOSE_DRIFT/i.test(s)) {
+      return `${zone} 적재 기준 대비 표면 선량 급증 · 재점검 필요`;
+    }
+    return `${zone} 보관 등급 기준 초과 드럼 발견 · B구역 재배치 필요`;
+  }
+  if (a.alert_type === 'QUARANTINE_OVERPACK_HIGH_DOSE') {
+    return `${zone} 320L 오버팩 외부 선량 초과 · 차폐 뚜껑·V-밴드 점검 필요`;
   }
   if (a.alert_type === 'LABEL_MISMATCH') {
-    return `${zone} DB 불일치 라벨 드럼 발견`;
+    return `${zone} DB 등록 정보 불일치`;
   }
   if (a.alert_type === 'LABEL_CHECK') {
     return `${zone} 드럼 라벨 판독 불가 · 재확인 필요`;
   }
+  if (a.alert_type === 'MISSING_PALLET') {
+    return `${zone} 등록 위치에서 팔레트 미검출 · 적재 상태 확인 필요`;
+  }
   if (a.alert_type === 'UNREGISTERED_PALLET') {
     return `${zone} 미등록 적재물 발견`;
+  }
+  if (a.alert_type === 'FALLEN_DRUM') {
+    return `${zone} 드럼 전도 감지`;
   }
   if (a.alert_type === 'INSPECTION_ALARM') {
     return `${zone} 순찰 점검 중 이상 감지${s ? ` (${s})` : ''}`;
@@ -1403,25 +1435,6 @@ async function postAction(url, body) {
   }
 }
 
-/* =========================================================================
-   Directional Facility Map Canvas with Navigation-App Style FOV Sight Cones
-   ========================================================================= */
-function drawFovCone(ctx, px, py, yawRad, radiusPx, halfAngleRad, colorRgba) {
-  /* ROS map +Y is up, canvas +Y is down -> canvas angle = -yawRad */
-  const angle = -yawRad;
-  const grad = ctx.createRadialGradient(px, py, 6, px, py, radiusPx);
-  grad.addColorStop(0, colorRgba.replace('ALPHA', '0.42'));
-  grad.addColorStop(1, colorRgba.replace('ALPHA', '0.02'));
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(px, py);
-  ctx.arc(px, py, radiusPx, angle - halfAngleRad, angle + halfAngleRad);
-  ctx.closePath();
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.restore();
-}
-
 function toggleMapSize() {
   const card = document.querySelector('[data-widget-id="map"]');
   if (!card) return;
@@ -1435,68 +1448,12 @@ function toggleMapSize() {
   }
   if (_latestStatus) setTimeout(() => drawMap(_latestStatus), 20);
 }
-function drawFacilityMap(ctx, W, H, st) {
-  const lay = st.facility_layout, g = lay.geometry, fac = g.facility;
-  const light = document.documentElement.dataset.theme === 'light';
-  const text = light ? '#172033' : '#d8e4f0';
-  const scale = Math.min((W-48)/(lay.x_max-lay.x_min), (H-38)/(lay.y_max-lay.y_min));
-  const tx = x => (W-scale*(lay.x_max-lay.x_min))/2+(x-lay.x_min)*scale;
-  const ty = y => H-(H-scale*(lay.y_max-lay.y_min))/2-(y-lay.y_min)*scale;
-  function line(a,b,color,width=1) {
-    ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();ctx.moveTo(tx(a[0]),ty(a[1]));ctx.lineTo(tx(b[0]),ty(b[1]));ctx.stroke();
-  }
-  function label(x,y,t,color=text) {ctx.fillStyle=color;ctx.font='10px sans-serif';ctx.fillText(t,tx(x)+3,ty(y)-3);}
-  function box(r,color,fill) {
-    ctx.strokeStyle=color;ctx.lineWidth=1.2;
-    if(fill){ctx.fillStyle=fill;ctx.fillRect(tx(r[0]),ty(r[3]),(r[2]-r[0])*scale,(r[3]-r[1])*scale);}
-    ctx.strokeRect(tx(r[0]),ty(r[3]),(r[2]-r[0])*scale,(r[3]-r[1])*scale);
-  }
-  for(let x=Math.ceil(lay.x_min/2)*2;x<=lay.x_max;x+=2) line([x,lay.y_min],[x,lay.y_max],light?'#e2e8f0':'#263244');
-  for(let y=Math.ceil(lay.y_min/2)*2;y<=lay.y_max;y+=2) line([lay.x_min,y],[lay.x_max,y],light?'#e2e8f0':'#263244');
-  box([lay.x_min,lay.y_min,lay.x_max,lay.y_max],text);
-  const gates=Object.entries(g.gates||{});
-  // 주 차폐벽은 실제 문 개구부를 비워 그립니다.
-  function wall(axis,at,lo,hi) {
-    const cuts=gates.map(([id,d])=>d).filter(d=>d.axis===axis && Math.abs(d.center_xy[axis==='y'?0:1]-at)<0.05)
-      .map(d=>[d.center_xy[axis==='y'?1:0]-d.width_m/2,d.center_xy[axis==='y'?1:0]+d.width_m/2]).sort((a,b)=>a[0]-b[0]);
-    let prev=lo;for(const [a,b] of [...cuts,[hi,hi]]) { if(a>prev) line(axis==='y'?[at,prev]:[prev,at],axis==='y'?[at,Math.min(a,hi)]:[Math.min(a,hi),at],light?'#64748b':'#8593a5',Math.max(2,scale*.65));prev=Math.max(prev,b);}
-  }
-  wall('y',fac.central_wall_x_m,lay.y_min,lay.y_max);
-  wall('x',fac.storage_divider_y_m,fac.central_wall_x_m,lay.x_max);
-  const names={decon_booth:'제염 부스',overpack_hot_cell:'오버팩(핫셀)',patrol_airlock:'순찰 에어록'};
-  for(const [id,e] of Object.entries(g.enclosures||{})) if(e.rect_xy){box(e.rect_xy,'#8b93b2',light?'#e9eef5':'#202a3d');label(e.rect_xy[0],e.rect_xy[3],names[id]||id);}
-  for(const [id,z] of Object.entries(g.storage_zones||{})) {
-    const placed=z.slots_xy||[];
-    for(const p of z.floor_slot_markers_xy||placed) {
-      const occupied=placed.some(a=>Math.hypot(a[0]-p[0],a[1]-p[1])<.1);
-      box([p[0]-.68,p[1]-.68,p[0]+.68,p[1]+.68],id.startsWith('Q')?'#f59e0b':'#38bdf8',occupied?(light?'#cbd5e1':'#42536b'):null);
-    }
-    const p=(z.floor_slot_markers_xy||placed)[0];if(p)label(p[0]-.7,p[1]+1.2,id);
-  }
-  const conv=g.conveyors||{}, main=conv.intake_mainline;
-  if(main)line(main.spawn_xy,main.clean_pickup_xy,'#38bdf8',Math.max(2,scale*conv.belt_width_m));
-  for(const [id,v] of Object.entries(conv)) if(v && v.waypoints_xy) for(let i=1;i<v.waypoints_xy.length;i++)line(v.waypoints_xy[i-1],v.waypoints_xy[i],id.includes('bypass')?'#f59e0b':'#4aaab1',Math.max(2,scale*(v.belt_width_m||conv.belt_width_m)));
-  for(const [id,p] of Object.entries(g.pallet_zones||{})) if((id==='load_a'||id==='load_b') && p && p.center_xy){const [x,y]=p.center_xy;box([x-.68,y-.68,x+.68,y+.68],'#a78bfa');label(x,y,id==='load_a'?'Load A':'Load B');}
-  let arm=0;
-  for(const [id,c] of Object.entries(g.cells||{})) if(c.base_xyz){arm++;const [x,y]=c.base_xyz;ctx.fillStyle='#facc15';ctx.beginPath();ctx.arc(tx(x),ty(y),Math.max(3,.25*scale),0,Math.PI*2);ctx.fill();label(x,y,'ARM '+arm);
-    if(c.safety_fence){ctx.setLineDash([3,3]);box(c.safety_fence.rect_xy,'#d97706');ctx.setLineDash([]);}}
-  const doors=(st.facility_automation||{}).doors||{};
-  for(const [id,d] of gates){const [x,y]=d.center_xy,half=d.width_m/2;const state=doors[id]||{};const open=state.status==='OPEN'||Number(state.open_fraction)>=.95;
-    line(d.axis==='y'?[x,y-half]:[x-half,y],d.axis==='y'?[x,y+half]:[x+half,y],open?'#22c55e':'#f97316',3);}
-  for(const [id,c] of Object.entries(g.vision_cameras||{})) if(c.position_xyz){ctx.fillStyle='#2dd4bf';ctx.fillRect(tx(c.position_xyz[0])-2,ty(c.position_xyz[1])-2,4,4);}
-  const robots=st.robots||{}, positions=robots.positions_xy||{}, yaws=robots.yaws_rad||{};
-  for(const id of ['forklift_b','nova_carter']){
-    const p=id==='nova_carter'?((robots.patrol_status||{}).position_xy||positions[id]):positions[id];if(!p)continue;
-    const yaw=Number(yaws[id]||0);ctx.save();ctx.translate(tx(p[0]),ty(p[1]));ctx.rotate(-yaw);ctx.fillStyle=id==='forklift_b'?'#fbbf24':'#22d3ee';ctx.beginPath();ctx.moveTo(9,0);ctx.lineTo(-6,-5);ctx.lineTo(-6,5);ctx.closePath();ctx.fill();ctx.restore();label(p[0],p[1]+.5,id==='forklift_b'?'지게차':'순찰');
-  }
-  label(lay.x_min,lay.y_min,'시설 좌표 · 2 m 격자');
-}
 
 function updateIntakeControls() {
   const st = _latestStatus || {}, line = st.intake_line;
   const allowed = Boolean(_currentOperator && _currentOperator.permissions.can_operate);
   const blocked = st.estop_latched || (line && line.estop);
-  document.getElementById('intakeRunState').textContent = !line ? '반입 연결 없음' : blocked ? '반입 비상 정지 · 리셋 필요' : line.run ? '반입 운전 중 · 투입 ' + line.fed + '개' : '반입 정지 · 시작 필요';
+  document.getElementById('intakeRunState').textContent = !line ? '반입 연결 없음' : blocked ? '반입 비상 정지 · 리셋 필요' : line.run ? '반입 중 ' + line.fed + '개' : '반입 정지 · 시작 필요';
   document.getElementById('btnIntakeStart').disabled = !allowed || !line || blocked || line.run;
   document.getElementById('btnIntakeStop').disabled = !allowed || !line || !line.run;
 }
@@ -1510,6 +1467,7 @@ function showWorkspace(tab) {
 
 let _mapViewMode = 'full';
 let _dbFilter = 'ALL';
+let _dbSort = { key: null, dir: 1 };
 let _mapSelection = null;
 let _mapPopover = null;
 let _mapHitTargets = [];
@@ -1574,8 +1532,6 @@ function focusMapRegion(region) {
   _syncMapRegionBtns();
   if (_latestStatus) drawMap(_latestStatus);
 }
-
-function setMapView(mode) { focusMapRegion(mode === 'storage' ? 'storage' : 'full'); }
 
 function zoomMapBy(factor, anchorCanvasX, anchorCanvasY) {
   const c = document.getElementById('mapCanvas');
@@ -1861,7 +1817,7 @@ function _collectPatrolFindings(st) {
         verdict: verdict || 'GRADE_MISMATCH',
         measured_msvh: Number(loc.estimated_surface_dose_msvh || dose.estimated_surface_dose_msvh || 0),
         viewpoint: rec.viewpoint || '',
-        detail: `${Number(loc.estimated_surface_dose_msvh || 0).toFixed(2)} mSv/h (${verdict || 'GRADE_MISMATCH'})`,
+        detail: `${Number(loc.estimated_surface_dose_msvh || 0).toFixed(2)} mSv/h (${ALERT_TYPE_KO[verdict] || verdict || '방사능 보관 기준 초과'})`,
       };
     }
     const results = Array.isArray(rec.results) ? rec.results : [];
@@ -1875,7 +1831,7 @@ function _collectPatrolFindings(st) {
           verdict: rSt || status,
           measured_msvh: dose.estimated_surface_dose_msvh != null ? Number(dose.estimated_surface_dose_msvh) : null,
           viewpoint: rec.viewpoint || '',
-          detail: rSt === 'PASS' ? '라벨·위치 정상 확인' : `${rSt} (${rec.viewpoint || zone})`,
+          detail: rSt === 'PASS' ? '라벨·위치 정상 확인' : `${ALERT_TYPE_KO[rSt] || rSt} (${koZone(zone)})`,
         };
       }
     }
@@ -1909,6 +1865,52 @@ function _collectPatrolFindings(st) {
   return { bySerial, byZone };
 }
 
+function focusDbAlarm() {
+  _dbSort = { key: null, dir: 1 };
+  _mapSelection = null;
+  _dbFilter = 'ALL';
+  for (const [id, val] of [['dbFilterAll','ALL'],['dbFilterAlarm','ALARM'],['dbFilterA','A'],['dbFilterB','B'],['dbFilterQ','Q']]) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('active', val === 'ALL');
+  }
+  if (_latestStatus) renderStorageDb(_latestStatus);
+  const wrap = document.querySelector('#storageDbCard .db-table-wrap');
+  const firstAlarm = document.querySelector('#storageDbBody tr.db-row-alarm');
+  if (wrap) {
+    wrap.scrollTop = firstAlarm ? Math.max(0, firstAlarm.offsetTop - 32) : 0;
+  }
+}
+function toggleDbSort(key) {
+  if (_dbSort.key === key) {
+    _dbSort.dir = -_dbSort.dir;
+  } else {
+    _dbSort.key = key;
+    _dbSort.dir = 1;
+  }
+  if (_latestStatus) renderStorageDb(_latestStatus);
+}
+function _dbRowLocation(r) {
+  const isQuar = String(r.zone || '').startsWith('Q') || r.container_type === '320L_OVERPACK';
+  return (isQuar || r.pallet_slot_index < 0) ? String(r.slot_id || '') : `${r.slot_id}-${r.tier}`;
+}
+function _dbSortValue(r, key) {
+  if (key === 'intake_date') return String(r.intake_date || '');
+  if (key === 'pallet_serial') return String(r.pallet_serial || '');
+  if (key === 'serial') return String(r.serial || '');
+  if (key === 'location') return _dbRowLocation(r);
+  if (key === 'grade_label') return String(r.grade_label || '');
+  if (key === 'dose') return r.nominal_dose_msvh == null ? -1 : Number(r.nominal_dose_msvh);
+  if (key === 'finding') return r.finding ? (r.isAlarm ? 2 : 1) : 0;
+  return '';
+}
+function _syncDbSortHeaders() {
+  document.querySelectorAll('#storageDbCard th[data-sort]').forEach(th => {
+    const k = th.getAttribute('data-sort');
+    const ind = th.querySelector('.sort-ind');
+    if (!ind) return;
+    ind.textContent = _dbSort.key === k ? (_dbSort.dir > 0 ? '▲' : '▼') : '↕';
+  });
+}
 function renderStorageDb(st) {
   const lay = st.facility_layout || {};
   const drums = Array.isArray(lay.storage_db_drums) ? lay.storage_db_drums : [];
@@ -1926,7 +1928,7 @@ function renderStorageDb(st) {
       `<span class="badge">적재 드럼 ${drums.length}개</span>`,
     ];
     const mismatchCnt = alarmItems.length || Object.keys(byZone).length;
-    pills.push(`<span class="badge b-bad">DB 불일치 검출 ${mismatchCnt}건</span>`);
+    pills.push(`<button type="button" class="badge b-bad" style="cursor:pointer;" onclick="focusDbAlarm()" title="클릭하면 불일치 검출 드럼을 맨 위로 올립니다">DB 불일치 검출 ${mismatchCnt}건</button>`);
     if (_mapSelection) {
       const selTitle = _mapSelection.palletSerial
         ? `${_mapSelection.label} (${_mapSelection.palletSerial})`
@@ -1950,7 +1952,19 @@ function renderStorageDb(st) {
     else if (_dbFilter === 'Q') rows = rows.filter(r => String(r.zone || '').startsWith('Q'));
     else if (_dbFilter !== 'ALL') rows = rows.filter(r => r.zone === _dbFilter);
   }
-  rows = [...rows].sort((a, b) => (b.isAlarm - a.isAlarm) || a.slot_id.localeCompare(b.slot_id) || (a.tier - b.tier) || a.serial.localeCompare(b.serial));
+  _syncDbSortHeaders();
+  if (_dbSort.key) {
+    const k = _dbSort.key, d = _dbSort.dir;
+    rows = [...rows].sort((a, b) => {
+      const va = _dbSortValue(a, k), vb = _dbSortValue(b, k);
+      const cmp = (typeof va === 'number' && typeof vb === 'number')
+        ? (va - vb)
+        : String(va).localeCompare(String(vb), 'ko');
+      return (cmp * d) || String(a.serial).localeCompare(String(b.serial));
+    });
+  } else {
+    rows = [...rows].sort((a, b) => (b.isAlarm - a.isAlarm) || a.slot_id.localeCompare(b.slot_id) || (a.tier - b.tier) || a.serial.localeCompare(b.serial));
+  }
   if (!rows.length) {
     if (_mapSelection) {
       const statusTxt = _mapSelection.statusText || '대기중';
@@ -1962,19 +1976,19 @@ function renderStorageDb(st) {
       tbody.innerHTML = `<tr>
         <td>-</td>
         <td>${palTxt}</td>
+        <td>-</td>
         <td><strong>${escHtml(locTxt)}</strong></td>
         <td>${escHtml(gradeTxt)}</td>
         <td>-</td>
         <td><span class="db-pill">${escHtml(statusTxt)}</span></td>
       </tr>`;
     } else {
-      tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">해당 조건의 드럼 기록 없음</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);">해당 조건의 드럼 기록 없음</td></tr>';
     }
     return;
   }
   tbody.innerHTML = rows.map(r => {
-    const isQuar = String(r.zone || '').startsWith('Q') || r.container_type === '320L_OVERPACK';
-    const regLoc = isQuar ? String(r.slot_id || '') : `${r.slot_id}-${r.tier}`;
+    const regLoc = _dbRowLocation(r);
     const lim = r.dose_min_msvh > 0 ? `${Number(r.dose_min_msvh).toFixed(2)}~${Number(r.dose_limit_msvh).toFixed(2)}` : `< ${Number(r.dose_limit_msvh).toFixed(2)}`;
     let detHtml = '<span class="db-pill">점검 대기</span>';
     let rowCls = '';
@@ -1988,11 +2002,12 @@ function renderStorageDb(st) {
       }
     }
     return `<tr class="${rowCls}">
-      <td><strong>${escHtml(r.serial)}</strong></td>
+      <td>${escHtml(r.intake_date || '-')}</td>
       <td>${escHtml(r.pallet_serial || '-')}</td>
+      <td><strong>${escHtml(r.serial)}</strong></td>
       <td><strong>${escHtml(regLoc)}</strong></td>
       <td>${escHtml(r.grade_label)}</td>
-      <td>${Number(r.nominal_dose_msvh).toFixed(2)} mSv/h <span style="color:var(--muted);font-size:10px;">(${lim})</span></td>
+      <td>${r.nominal_dose_msvh == null ? '-' : Number(r.nominal_dose_msvh).toFixed(2) + ' mSv/h'} <span style="color:var(--muted);font-size:10px;">(${lim})</span></td>
       <td>${detHtml}</td>
     </tr>`;
   }).join('');
@@ -2712,20 +2727,11 @@ function drawDetailedFacilityMap(ctx, W, H, st) {
   ctx.save();
   ctx.font = 'bold 11px sans-serif';
   ctx.fillStyle = isLight ? 'rgba(71,85,105,0.55)' : 'rgba(148,163,184,0.48)';
-  ctx.fillText('반입 · 분류', tx(1.2), ty(26.4));
+  ctx.fillText('본선', tx(1.2), ty(26.4));
   ctx.fillText('오버팩(핫셀)', tx(8.0), ty(2.1));
   ctx.fillText('저·중준위 저장고', tx(28.5), ty(26.4));
   ctx.fillText('격리 저장고', tx(28.5), ty(1.0));
   ctx.restore();
-
-  /* 13. Nova Carter Live Trail (monochrome dashed) */
-  const trail = Array.isArray(st.patrol_trail_xy) ? st.patrol_trail_xy : [];
-  if (trail.length >= 2) {
-    ctx.save(); ctx.strokeStyle = 'rgba(148,163,184,0.55)'; ctx.lineWidth = 2.0; ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    trail.forEach((pItem, idx) => { const [txp, typ] = pt(pItem[0], pItem[1]); if (idx === 0) ctx.moveTo(txp, typ); else ctx.lineTo(txp, typ); });
-    ctx.stroke(); ctx.restore();
-  }
 
   const yaws = (st.robots && st.robots.yaws_rad) || {};
 
@@ -2824,188 +2830,7 @@ function drawMap(st) {
   const ctx = c.getContext('2d');
   const W = c.width, H = c.height;
   ctx.clearRect(0, 0, W, H);
-  const lay = st.facility_layout || {};
-  const hasModernFacility = (Number(lay.x_max || 0) - Number(lay.x_min || 0)) >= 25.0 && (lay.geometry || (lay.storage_bays && Object.keys(lay.storage_bays).length > 0));
-  if (hasModernFacility) { drawDetailedFacilityMap(ctx, W, H, st); return; }
-  if (lay.geometry) { drawFacilityMap(ctx, W, H, st); return; }
-
-  const theme = document.documentElement.getAttribute('data-theme') || 'dark';
-  const isLight = theme === 'light';
-  const isCB = theme === 'cb';
-
-  const colText = isLight ? '#1f2937' : '#d8dde6';
-  const colMuted = isLight ? '#6b7280' : '#8b92a0';
-  const colWall = isLight ? '#6b7280' : '#4b5260';
-  const colLane = isLight ? 'rgba(100,116,139,0.10)' : 'rgba(148,163,184,0.08)';
-  const colKeepoutFill = isCB ? 'rgba(213,94,0,0.16)' : 'rgba(220,38,38,0.10)';
-  const colKeepoutLine = isCB ? '#D55E00' : '#dc2626';
-  const colBayStroke = isLight ? '#64748b' : '#4b5563';
-  const colBayQStroke = isCB ? '#E69F00' : '#b45309';
-  const colAlert = isCB ? '#D55E00' : '#dc2626';
-  const colRobotNormal = isCB ? '#56B4E9' : (isLight ? '#1f2937' : '#e2e8f0');
-
-  const xMin = Number(lay.x_min != null ? lay.x_min : -7.5);
-  const xMax = Number(lay.x_max != null ? lay.x_max : 11.0);
-  const yMin = Number(lay.y_min != null ? lay.y_min : -6.5);
-  const yMax = Number(lay.y_max != null ? lay.y_max : 6.5);
-  const spanX = Math.max(1.0, xMax - xMin);
-  const spanY = Math.max(1.0, yMax - yMin);
-  const tx = x => ((x - xMin) / spanX) * (W - 40) + 20;
-  const ty = y => H - (((y - yMin) / spanY) * (H - 30) + 15);
-  const pxPerMeter = (W - 40) / spanX;
-
-  const cwX = Number(lay.central_wall_x != null ? lay.central_wall_x : 0.0);
-  const swY = Number(lay.shielding_wall_y != null ? lay.shielding_wall_y : -0.3);
-  const kpX = Number(lay.keepout_x != null ? lay.keepout_x : 0.35);
-  const cgY = Number(lay.central_gate_y != null ? lay.central_gate_y : 2.2);
-  const igX = Number(lay.isolation_gate_x != null ? lay.isolation_gate_x : 5.8);
-  const gates = st.automated_gates || {};
-  const colGateOpen = isCB ? '#56B4E9' : '#22c55e';
-  const colGateClosed = isCB ? '#E69F00' : '#d97706';
-
-  /* KUKA / Pre-processing Keepout Workcell */
-  ctx.fillStyle = colKeepoutFill;
-  ctx.fillRect(tx(xMin), ty(yMax), tx(kpX) - tx(xMin), ty(yMin) - ty(yMax));
-  ctx.strokeStyle = colKeepoutLine;
-  ctx.setLineDash([6, 4]);
-  ctx.beginPath(); ctx.moveTo(tx(kpX), ty(yMax)); ctx.lineTo(tx(kpX), ty(yMin)); ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = colKeepoutLine; ctx.font = 'bold 10.5px sans-serif';
-  ctx.fillText('전처리·인수동 (방호구역)', tx(xMin + 0.3), ty(yMax - 0.7));
-
-  /* Enclosed Glass Decon Booth & 320L Overpack Cell (YAML-driven layout) */
-  const db = lay.decon_booth_rect || [-6.6, -5.4, -3.6, -1.8];
-  const deconActive = st.decon_booth && ['CHEM_SPRAY','RINSE_SPRAY','SPOT_RESPRAY'].includes(st.decon_booth.stage);
-  ctx.fillStyle = deconActive ? 'rgba(56,189,248,0.18)' : (isLight ? 'rgba(14,165,233,0.08)' : 'rgba(56,189,248,0.08)');
-  ctx.fillRect(tx(db[0]), ty(db[3]), tx(db[2]) - tx(db[0]), ty(db[1]) - ty(db[3]));
-  ctx.strokeStyle = isCB ? '#56B4E9' : '#38bdf8'; ctx.lineWidth = 1.6;
-  ctx.strokeRect(tx(db[0]), ty(db[3]), tx(db[2]) - tx(db[0]), ty(db[1]) - ty(db[3]));
-  ctx.fillStyle = colText; ctx.font = 'bold 9.5px sans-serif';
-  ctx.fillText('밀폐 제염부스', tx(db[0] + 0.15), ty(db[3] - 0.55));
-  ctx.fillStyle = colMuted; ctx.font = '9px sans-serif';
-  ctx.fillText('UR10·배수', tx(db[0] + 0.2), ty(db[1] + 0.45));
-
-  const oc = lay.overpack_cell_rect || [-3.0, -5.4, -0.5, -1.8];
-  ctx.fillStyle = isLight ? 'rgba(180,83,9,0.07)' : 'rgba(217,119,6,0.09)';
-  ctx.fillRect(tx(oc[0]), ty(oc[3]), tx(oc[2]) - tx(oc[0]), ty(oc[1]) - ty(oc[3]));
-  ctx.strokeStyle = colBayQStroke; ctx.lineWidth = 1.3;
-  ctx.setLineDash([4, 2]);
-  ctx.strokeRect(tx(oc[0]), ty(oc[3]), tx(oc[2]) - tx(oc[0]), ty(oc[1]) - ty(oc[3]));
-  ctx.setLineDash([]);
-  ctx.fillStyle = colText; ctx.font = 'bold 9.5px sans-serif';
-  ctx.fillText('320L 재포장', tx(oc[0] + 0.15), ty(oc[3] - 0.55));
-  ctx.fillStyle = colMuted; ctx.font = '9px sans-serif';
-  ctx.fillText('하단 공급터널', tx(oc[0] + 0.1), ty(oc[1] + 0.45));
-
-  /* Storage Aisles */
-  ctx.fillStyle = colLane;
-  ctx.fillRect(tx(cwX), ty(3.1), tx(xMax - 1.2) - tx(cwX), ty(1.1) - ty(3.1));
-  ctx.fillRect(tx(cwX), ty(-1.4), tx(xMax - 1.2) - tx(cwX), ty(-3.4) - ty(-1.4));
-
-  ctx.fillStyle = colMuted; ctx.font = 'bold 10px sans-serif';
-  ctx.fillText('청정 저장고 (바닥 구획)', tx(4.2), ty(2.65));
-  ctx.fillText('밀폐 격리실 (320L 전용)', tx(4.2), ty(-1.85));
-
-  /* Full-Width Concrete Shielding Walls (Central Vertical + Full Horizontal Separator) */
-  ctx.strokeStyle = colWall; ctx.lineWidth = 5;
-  ctx.beginPath();
-  /* Central vertical dividing wall with single wide GATE + RPM opening around cgY */
-  ctx.moveTo(tx(cwX), ty(yMax - 0.2)); ctx.lineTo(tx(cwX), ty(cgY + 1.0));
-  ctx.moveTo(tx(cwX), ty(cgY - 1.0)); ctx.lineTo(tx(cwX), ty(yMin + 0.2));
-  /* Full-width horizontal concrete shielding wall with embedded ISOLATION GATE around igX */
-  ctx.moveTo(tx(cwX), ty(swY)); ctx.lineTo(tx(igX - 1.0), ty(swY));
-  ctx.moveTo(tx(igX + 1.0), ty(swY)); ctx.lineTo(tx(xMax - 0.3), ty(swY));
-  ctx.stroke();
-
-  /* Live Automated Sliding Shielding Doors */
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = gates.central_rpm_gate === 'OPEN' ? colGateOpen : colGateClosed;
-  ctx.beginPath(); ctx.moveTo(tx(cwX), ty(cgY + 0.9)); ctx.lineTo(tx(cwX), ty(cgY - 0.9)); ctx.stroke();
-  ctx.strokeStyle = gates.isolation_gate === 'OPEN' ? colGateOpen : colGateClosed;
-  ctx.beginPath(); ctx.moveTo(tx(igX - 0.95), ty(swY)); ctx.lineTo(tx(igX + 0.95), ty(swY)); ctx.stroke();
-  ctx.lineWidth = 1;
-  ctx.fillStyle = colText; ctx.font = 'bold 9px sans-serif';
-  ctx.fillText(`격리문(${gates.isolation_gate === 'OPEN' ? '개방' : '폐쇄'})`, tx(igX - 0.9), ty(swY + 0.45));
-
-  /* Storage Bays */
-  const bays = [
-    {id:'A', label:'A 저준위', x:2.2, y:4.8, q:false},
-    {id:'B', label:'B 중준위', x:5.0, y:4.8, q:false},
-    {id:'Q1', label:'Q1 격리', x:3.0, y:-5.0, q:true},
-    {id:'Q2', label:'Q2 예비격리', x:6.4, y:-5.0, q:true},
-  ];
-  for (const b of bays) {
-    const z = st.zones[b.id] || {occupied:0, capacity:4};
-    ctx.strokeStyle = b.q ? colBayQStroke : colBayStroke;
-    ctx.lineWidth = b.q ? 2 : 1.2;
-    if (b.q) ctx.setLineDash([4, 2]);
-    ctx.strokeRect(tx(b.x - 1.0), ty(b.y + 1.0), tx(b.x + 1.0) - tx(b.x - 1.0), ty(b.y - 1.0) - ty(b.y + 1.0));
-    ctx.setLineDash([]);
-    ctx.lineWidth = 1;
-    ctx.fillStyle = colText; ctx.font = 'bold 11px sans-serif';
-    ctx.fillText(`${b.label} (${z.occupied}/${z.capacity})`, tx(b.x - 0.90), ty(b.y + 0.05));
-  }
-
-  const yaws = (st.robots && st.robots.yaws_rad) || {};
-
-  /* Forklift B: directional FOV cone + body + twin front forks */
-  const fpos = st.robots.positions_xy.forklift_b;
-  if (fpos) {
-    const fx = tx(fpos[0]), fy = ty(fpos[1]);
-    const fyaw = Number(yaws.forklift_b || 0.0);
-    drawFovCone(ctx, fx, fy, fyaw, Math.max(36, pxPerMeter * 1.7), 0.52, isCB ? 'rgba(240,228,66,ALPHA)' : 'rgba(217,119,6,ALPHA)');
-    ctx.save();
-    ctx.translate(fx, fy);
-    ctx.rotate(-fyaw);
-    ctx.fillStyle = isCB ? '#F0E442' : '#d97706';
-    ctx.strokeStyle = '#111'; ctx.lineWidth = 1.5;
-    ctx.fillRect(-10, -8, 18, 16);
-    ctx.strokeRect(-10, -8, 18, 16);
-    /* Front twin forks indicating forward heading */
-    ctx.strokeStyle = isLight ? '#111' : '#e5e7eb'; ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(8, -5); ctx.lineTo(16, -5);
-    ctx.moveTo(8, 5); ctx.lineTo(16, 5);
-    ctx.stroke();
-    ctx.restore();
-    ctx.fillStyle = colText; ctx.font = 'bold 10px sans-serif';
-    ctx.fillText('지게차', fx + 14, fy - 8);
-  }
-
-  /* Nova Carter: navigation-app style FOV sight cone + circular chassis + forward pointer */
-  const p = st.robots.patrol_status;
-  const ppos = (p && p.position_xy) || st.robots.positions_xy.nova_carter;
-  if (ppos) {
-    const px = tx(ppos[0]), py = ty(ppos[1]);
-    const pyaw = Number(yaws.nova_carter || 0.0);
-    const isFault = p.estop_latched || !st.patrol_comm_ok || p.in_keepout;
-    const coneColor = isFault
-      ? (isCB ? 'rgba(213,94,0,ALPHA)' : 'rgba(220,38,38,ALPHA)')
-      : (isCB ? 'rgba(86,180,233,ALPHA)' : (isLight ? 'rgba(31,41,55,ALPHA)' : 'rgba(226,232,240,ALPHA)'));
-    drawFovCone(ctx, px, py, pyaw, Math.max(46, pxPerMeter * 2.2), 0.62, coneColor);
-
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(-pyaw);
-    /* Outer chassis circle */
-    ctx.beginPath(); ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
-    ctx.fillStyle = isFault ? colAlert : colRobotNormal;
-    ctx.fill();
-    ctx.strokeStyle = isLight ? '#000000' : '#ffffff';
-    ctx.lineWidth = 2; ctx.stroke();
-    /* Forward directional pointer triangle */
-    ctx.beginPath();
-    ctx.moveTo(15, 0);
-    ctx.lineTo(6, -5.5);
-    ctx.lineTo(6, 5.5);
-    ctx.closePath();
-    ctx.fillStyle = isFault ? '#ffffff' : (isCB ? '#F0E442' : (isLight ? '#111827' : '#ffffff'));
-    ctx.fill();
-    ctx.restore();
-
-    ctx.fillStyle = colText; ctx.font = 'bold 10.5px sans-serif';
-    ctx.fillText(`순찰로봇 · ${FSM_KO[p.fsm_state] || p.fsm_state}`, px + 15, py + 4);
-  }
+  drawDetailedFacilityMap(ctx, W, H, st);
 }
 
 let _lastCamFetch = 0;
@@ -3014,45 +2839,20 @@ function updateCameraPanel(cam, snapshots = []) {
   const ph = document.getElementById('camPlaceholder');
   const tag = document.getElementById('camTag');
   const stateTxt = document.getElementById('camStateText');
-  const qSel = document.getElementById('camQualitySelect');
   const source = document.getElementById('camSourceSelect').value;
-  qSel.hidden = source !== 'patrol';
-  if (source !== 'patrol') {
-    tag.textContent = source === 'snapshot' ? '순찰 최근 스냅샷' : source === 'cam1' ? '게이트 검사 카메라' : '입구 검사 카메라';
-    img.onload = () => { img.style.display='block'; ph.style.display='none'; stateTxt.textContent='검사 영상 수신'; };
-    img.onerror = () => { img.style.display='none'; ph.style.display='block'; ph.textContent='검사 영상 대기 · 반입 검사 탭에서 연결 상태를 확인하세요'; stateTxt.textContent='검사 영상 미수신'; };
-    const now = Date.now();
-    if (now - _lastCamFetch >= 350) {
-      _lastCamFetch = now;
-      if (source === 'snapshot') {
-        const last = snapshots[snapshots.length - 1];
-        if (!last) { img.style.display='none'; ph.style.display='block'; ph.textContent='순찰 스냅샷 촬영을 요청해 주세요'; return; }
-        img.src = '/api/facility/snapshot_file/' + encodeURIComponent(last.filename);
-      } else img.src = '/inspection/live/' + source + '.jpg?t=' + now;
+  tag.textContent = source === 'snapshot' ? '순찰 최근 스냅샷' : source === 'cam1' ? '게이트 검사 카메라' : '입구 검사 카메라';
+  img.onload = () => { img.style.display='block'; ph.style.display='none'; stateTxt.textContent = source === 'snapshot' ? '순찰 스냅샷 수신' : '최근 검사 사진 수신'; };
+  img.onerror = () => { img.style.display='none'; ph.style.display='block'; ph.textContent = source === 'snapshot' ? '순찰 스냅샷 촬영을 요청해 주세요' : '검사 사진 대기 중 · 드럼이 카메라를 통과하면 표시됩니다'; stateTxt.textContent='촬영 대기'; };
+  const now = Date.now();
+  if (now - _lastCamFetch >= 350) {
+    _lastCamFetch = now;
+    if (source === 'snapshot') {
+      const last = snapshots[snapshots.length - 1];
+      if (!last) { img.style.display='none'; ph.style.display='block'; ph.textContent='순찰 스냅샷 촬영을 요청해 주세요'; stateTxt.textContent='촬영 대기'; return; }
+      img.src = '/api/facility/snapshot_file/' + encodeURIComponent(last.filename);
+    } else {
+      img.src = '/inspection/live/' + source + '.jpg?t=' + now;
     }
-    return;
-  }
-  img.onload = null; img.onerror = null;
-  if (cam && cam.quality && qSel && document.activeElement !== qSel) {
-    qSel.value = cam.quality;
-  }
-  if (cam && cam.online) {
-    img.style.display = 'block';
-    ph.style.display = 'none';
-    const qLabel = {low: '240p', medium: '480p', high: '800p'}[cam.quality] || '480p';
-    tag.textContent = `실시간 전방 영상 · ${qLabel}`;
-    stateTxt.textContent = `수신 중 (${Number(cam.age_sec||0).toFixed(1)}초 전)`;
-    const intervalMs = cam.quality === 'low' ? 350 : (cam.quality === 'high' ? 140 : 220);
-    const now = Date.now();
-    if (now - _lastCamFetch >= intervalMs) {
-      _lastCamFetch = now;
-      img.src = '/api/camera.jpg?t=' + now;
-    }
-  } else {
-    img.style.display = 'none';
-    ph.style.display = 'block';
-    tag.textContent = '텔레메트리 전용 모드';
-    stateTxt.textContent = '순찰 영상 미수신 · 반입 카메라를 선택해 검사 영상을 확인하세요';
   }
 }
 
@@ -3066,7 +2866,7 @@ async function pollStatus() {
     document.getElementById('clock').textContent = new Date().toLocaleTimeString('ko-KR');
     const pill = document.getElementById('safetyPill');
     const stText = SAFETY_STATE_KO[st.safety_state] || st.safety_state;
-    pill.textContent = stText + (st.estop_reason ? ` · ${st.estop_reason}` : '');
+    pill.textContent = stText + (st.estop_reason ? ` · ${koEstopReason(st.estop_reason)}` : '');
     pill.className = 'status-pill st-' + st.safety_state;
 
     const bpSuffix = st.backpressure_hold ? ` · 역압 반입 대기(${st.backpressure_reason})` : '';
@@ -3210,8 +3010,9 @@ class DashboardServer:
                 except (OSError, http.client.HTTPException):
                     if not sent:
                         body = ('<!doctype html><html lang="ko"><meta charset="utf-8">'
-                                '<meta http-equiv="refresh" content="5"><p>검사 모니터 연결 대기 중입니다. '
-                                'ROS PC의 monitor_web 실행 로그를 확인해 주세요. 5초 뒤 다시 연결합니다.</p></html>').encode("utf-8")
+                                '<meta http-equiv="refresh" content="5">'
+                                '<body style="margin:0;padding:24px;background:#0d1117;color:#c9d1d9;font-family:sans-serif;">'
+                                '<p>검사 모니터 연결 대기 중입니다. (47615) 5초 뒤 다시 연결합니다.</p></body></html>').encode("utf-8")
                         self.send_response(503)
                         self.send_header("Content-Type", "text/html; charset=utf-8")
                         self.send_header("Content-Length", str(len(body)))

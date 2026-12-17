@@ -510,7 +510,7 @@ class PatrolInspectorEngine:
             rec_action = "VERIFY_DRUM_LABEL"
             severity = "HIGH"
         else:
-            verdict = "READ_UNCONFIRMED"
+            verdict = "LABEL_CHECK"
             rec_action = "RECHECK_VIEWPOINT"
             severity = "MEDIUM"
 

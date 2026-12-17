@@ -147,7 +147,7 @@ def test_stage_steps_photos_and_yard(board):
     q, _ = board.subscribe()
     _apply(board, dict(type="verdict", drum=5, route="straight", damaged=False))
     _apply(board, dict(type="step", drum=5, stage="pallet", step="grade", ok=True, title="Load A 자리 2 로 정함", t=12.0,
-                       checks=[dict(name="라벨 판독 종류", value="중준위", limit="중준위 -> A", ok=True)], stage_status="picking",
+                       checks=[dict(name="라벨 판독 종류", value="중준위", limit="중준위 -> B", ok=True)], stage_status="picking",
                        data=dict(grade="A", slot=2)))
     _apply(board, dict(type="step", drum=5, stage="pallet", step="palletize", ok=True, stage_status="placed",
                        data=dict(grade="A", slot=2), yard=dict(occupancy={"A": {"2": 5}, "B": {}}, exchanges={"A": 0}, slots=4)))
@@ -206,3 +206,11 @@ def test_subscribe_and_slow_subscriber(board):
             break
     assert items[-1] == (None, None)
     board.unsubscribe(q)
+
+
+def test_live_frame_falls_back_to_view_map_in_docker_mode(board):
+    _apply(board, dict(type="spawn", drum=1, truth={}))
+    raw = _jpeg(64, 40)
+    _apply(board, dict(type="damage", drum=1, view="cam1_075", ok=True, scores={"a": 0.1}, thresholds={"a": 0.5}, flags={"a": False}), raw)
+    assert board.live_frame("cam1") == raw
+    assert board.live_frame("entrance") is None

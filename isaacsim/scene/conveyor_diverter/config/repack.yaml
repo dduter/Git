@@ -60,13 +60,14 @@ cell:
   pallet_source: "/World/Facility/Pallets/ActiveOverpackInCell"   # 시설의 오버팩 팔레트 (그림): 이 모양을 원형으로 씁니다
   pallet_hide: ["OverpackBody", "HazardBand"]           # 그 위의 모형 오버팩 (원형에서 뺌)
   deactivate:                                           # 이 USD 에서 끄는 시설 prim (시설 USD 는 그대로)
+    - "/World/Facility/TeammateRobots/ARM2_Overpack"    # 캐시된 NVIDIA 모형 ARM #2 (실제 ARM #2 와 같은 자리 충돌 방지)
     - "/World/Facility/Pallets/ActiveOverpackInCell"    # 적재 지점의 모형 (재생 중의 오버팩 팔레트가 대신함)
     - "/World/Facility/Pallets/SealedExitDockSample"    # 출구 도크의 모형
     - "/World/Facility/Conveyors/HotCell_ExitDock_Collider"   # 출구 도크의 고정 충돌체 (그 자리에 출구 벨트를 깜)
   exit_door: "hotcell_exit_airlock"                     # facility_zones.yaml 의 gates 아래. 두 짝 미닫이 (axis y)
-  pallet_size_m: [1.14, 1.14, 0.15]                     # 시설 팔레트 (facility/mockup_pallet_factory.py 의 PALLET_1X1_SIZE)
+  pallet_size_m: [1.14, 1.14, 0.31]                     # 시설 팔레트 (facility/mockup_pallet_factory.py 의 PALLET_1X1_SIZE, 4드럼 팔레트와 동일 0.31 m)
   pallet_mass_kg: 45.0
-  lane_belt_thickness_m: 0.10
+  lane_belt_thickness_m: 0.08
   guide_gap_m: 0.04               # 팔레트 옆면과 안내 레일 사이
   guide_height_m: 0.08            # 안내 레일 높이 (레인 윗면 위)
   guide_thickness_m: 0.06

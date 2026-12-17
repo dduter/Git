@@ -106,3 +106,24 @@ def test_released_just_outside_hold_zone_and_leaving_forklift_does_not_request_a
     assert gate.update(11.0 + SPEC.clear_s, _shape(14.0, 16.0, 0.0), arm_ready=False) is None   # 나가는 길: 다시 요청 안 함
     gate.update(15.0, _shape(19.2, 10.2), arm_ready=False)                     # notice 를 벗어남
     assert gate.update(30.0, _shape(15.6, 18.0), arm_ready=False)["state"] == eg.REQUESTED       # 다음 교체는 새로 요청
+
+
+def test_immediate_grant_in_notice_before_entering_hold_does_not_deadlock():
+    """지게차가 notice (6 m) 에 들어섰을 때 ARM #1 이 이미 대기 중이라 바로 GRANTED 돼도,
+    hold (1.5 m) 에 들어가기 전에는 clear_s 로 닫히지 않아야 한다 (2026-12-17 실구동 교착 재현)."""
+    gate = eg.EntryGate(FENCE, SPEC)
+    approach = _shape(13.6, 15.5)                                              # notice 안, hold 밖
+    assert gate.update(0.0, approach, arm_ready=True)["state"] == eg.GRANTED
+    assert gate.in_notice and not gate.in_hold
+    # hold 에 닿기 전에 clear_s 넘게 접근해도 GRANTED 유지
+    assert gate.update(SPEC.clear_s + 1.0, _shape(13.6, 16.5), arm_ready=True) is None
+    assert gate.state == eg.GRANTED and not gate.hold_forklift
+    # hold 진입 -> 팔레트 적재 자리 -> 후진해 hold 벗어남 -> clear_s 뒤 비로소 해제
+    gate.update(3.0, _shape(13.6, 18.0), arm_ready=True)
+    assert gate.state == eg.GRANTED and gate.in_hold and not gate.hold_forklift
+    gate.update(5.0, _shape(13.6, 21.5), arm_ready=True)
+    out = _shape(13.6, 16.5, -math.pi / 2)
+    gate.update(10.0, out, arm_ready=True)
+    assert gate.state == eg.GRANTED and not gate.in_hold
+    assert gate.update(10.0 + SPEC.clear_s, out, arm_ready=True)["reason"] == "cleared"
+    assert gate.state == eg.CLOSED

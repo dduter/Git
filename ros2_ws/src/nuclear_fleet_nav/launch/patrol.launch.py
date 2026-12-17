@@ -6,7 +6,7 @@ import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -94,9 +94,10 @@ def _build_actions(context):
     config_dir = LaunchConfiguration("config_dir")
     log_dir = LaunchConfiguration("log_dir")
     label_reader_dir = LaunchConfiguration("label_reader_dir")
+    sim_on = use_sim_time.perform(context).strip().lower() in ("true", "1", "yes", "on")
     nav2_params = resolve_nav2_params_file(
         pkg_dir,
-        use_sim_time_on=use_sim_time.perform(context).strip().lower() in ("true", "1", "yes", "on"),
+        use_sim_time_on=sim_on,
         requested_params=LaunchConfiguration("params_file").perform(context),
     )
     rviz_config = LaunchConfiguration("rviz_config")
@@ -104,21 +105,21 @@ def _build_actions(context):
     actions = []
     if use_nav2:
         nav2_bringup_dir = get_package_share_directory("nav2_bringup")
-        actions.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(str(Path(nav2_bringup_dir) / "launch" / "bringup_launch.py")),
-                launch_arguments={
-                    "namespace": "nova_carter",
-                    "use_namespace": "true",
-                    "slam": "False",
-                    "map": map_yaml,
-                    "use_sim_time": use_sim_time,
-                    "params_file": nav2_params,
-                    "autostart": "True",
-                    "use_composition": "False",
-                }.items(),
-            )
+        nav2_include = IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(str(Path(nav2_bringup_dir) / "launch" / "bringup_launch.py")),
+            launch_arguments={
+                "namespace": "nova_carter",
+                "use_namespace": "true",
+                "slam": "False",
+                "map": map_yaml,
+                "use_sim_time": "true" if sim_on else "false",
+                "params_file": nav2_params,
+                "autostart": "True",
+                "use_composition": "True" if sim_on else "False",
+            }.items(),
         )
+        # 시뮬레이션 풀스택 동시 기동 시 FastDDS 서비스 응답 유실(map_server/change_state) 방지
+        actions.append(TimerAction(period=3.0, actions=[nav2_include]) if sim_on else nav2_include)
 
     def patrol_node(executable: str, name: str, extra_params: dict, condition=None) -> Node:
         return Node(
@@ -127,7 +128,7 @@ def _build_actions(context):
             name=name,
             namespace="patrol",
             output="screen",
-            parameters=[patrol_yaml, {"use_sim_time": use_sim_time, **extra_params}],
+            parameters=[patrol_yaml, {"use_sim_time": sim_on, **extra_params}],
             condition=condition,
         )
 
@@ -174,7 +175,7 @@ def _build_actions(context):
                 name="patrol_rviz2",
                 condition=IfCondition(LaunchConfiguration("use_rviz")),
                 arguments=["-d", rviz_config],
-                parameters=[{"use_sim_time": use_sim_time}],
+                parameters=[{"use_sim_time": sim_on}],
                 remappings=[
                     ("/tf", "/nova_carter/tf"),
                     ("/tf_static", "/nova_carter/tf_static"),

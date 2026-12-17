@@ -195,10 +195,11 @@ def load_mix(config_path: Optional[Path] = None, drum_specs_path: Optional[Path]
     labels, label_weights = _weights(cfg["grade"], tuple(GRADE_OF_LABEL), "grade")
     kinds, kind_weights = _weights(damage["kinds"], DAMAGE_KINDS, "damage.kinds")
     headroom = float(radiation["normal_headroom"])
+    floor = float(radiation.get("normal_floor_msvh", 0.0))
     normal = {}
     for label, grade in GRADE_OF_LABEL.items():
         g = specs["radiation_grades"][grade]
-        lo, hi = float(g["dose_msvh_min"]), min(float(g["dose_msvh_max"]), limit * headroom)
+        lo, hi = max(float(g["dose_msvh_min"]), floor), min(float(g["dose_msvh_max"]), limit * headroom)
         if not 0.0 <= lo < hi:
             raise ValueError(f"{label}: 정상 선량 범위가 비었습니다 ({lo}, {hi})")
         normal[label] = (lo, hi)

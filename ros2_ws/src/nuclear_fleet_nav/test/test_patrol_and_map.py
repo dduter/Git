@@ -48,9 +48,9 @@ def test_static_2d_map_geometry_matches_gates_walls_and_waypoints(configs, tmp_p
     assert grid.is_free(37.50, 20.65) is True   # Bay A-B open space
     assert grid.is_free(39.20, 9.00) is True    # Q2 inter-overpack aisle
 
-    # Floor-marked Load A/B, Buffer B, Empty Stack & side-entry approach points must stay free
+    # Floor-marked Load A/B, Empty Stack & side-entry approach points must stay free
     pz = zones["pallet_zones"]
-    for key in ("load_a", "load_b", "buffer_b", "empty_pallet_stack"):
+    for key in ("load_a", "load_b", "empty_pallet_stack"):
         xy = pz[key]["center_xy"]
         assert grid.is_free(xy[0], xy[1]) is True, f"Pallet zone blocked on 2D map: {key} {xy}"
     assert grid.is_free(*pz["load_a"]["refill_approach_xy"]) is True
@@ -111,6 +111,10 @@ def test_forklift_right_of_way_yield_in_shared_aisle_and_gate(configs):
     assert yld_hold.should_yield is True
     assert "YIELD_AISLE_LOCK:CLEAN" in yld_hold.reason
     assert yld_hold.standoff_xy == (29.20, 11.52)
+
+    # 6. Deadlock guard: patrol already in North Clean storage bay (y>=20.5) far from forklift may exit instead of freezing
+    yld_bay = planner.evaluate_forklift_yield(patrol_xy=(32.50, 23.20), forklift_xy=(30.00, 14.82), next_wp=wp_b)
+    assert yld_bay.should_yield is False
 
 
 def test_blocked_lane_triggers_airlock_detour_and_dose_spike_alert(configs):

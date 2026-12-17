@@ -761,7 +761,7 @@ def _build_instanced_storage_bays(stage, root_path: str, cfg: Dict) -> Dict[str,
         slot_tiers = zspec.get("slot_tiers") or ()
         for slot_idx, sxy in enumerate(slots):
             tiers = max(1, int(slot_tiers[slot_idx])) if (zid in ("A", "B") and slot_idx < len(slot_tiers)) else 1
-            box_h = (1.05 + (tiers - 1) * PALLET_STACK_PITCH_Z) if zid in ("A", "B") else 1.16
+            box_h = (1.05 + (tiers - 1) * PALLET_STACK_PITCH_Z) if zid in ("A", "B") else 1.32
             _add_guide_collider(
                 stage,
                 f"{col_root}/Collider_{zid}_{slot_idx}",
@@ -813,6 +813,8 @@ def _try_reference_asset(
                 rb = UsdPhysics.RigidBodyAPI(p)
                 rb.CreateRigidBodyEnabledAttr(False)
                 rb.CreateKinematicEnabledAttr(True)
+            if p.HasAPI(UsdPhysics.CollisionAPI):
+                UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr(False)
     return True
 
 
@@ -961,7 +963,6 @@ def build_facility_scene(
 
     if cfg is None:
         cfg = load_facility_config()
-    # Revision 7-1: validate_facility_layout treats Load B-buffer_b forklift gap as advisory.
     metrics = validate_facility_layout(cfg)
     assets_dir = SCENE_DIR / "assets"
     tex_sets = {} if fast_dev else resolve_facility_textures()
@@ -1060,7 +1061,6 @@ def build_facility_scene(
     psize = tuple(float(v) for v in pz["pallet_size_m"])
     _add_floor_marking_square(stage, root_path, "LoadA_7oclock", tuple(pz["load_a"]["center_xy"]), psize, mats["stencil_load"], mats["scanner_yellow"])
     _add_floor_marking_square(stage, root_path, "LoadB_5oclock", tuple(pz["load_b"]["center_xy"]), psize, mats["stencil_load"], mats["scanner_yellow"])
-    _add_floor_marking_square(stage, root_path, "BufferB_South", tuple(pz["buffer_b"]["center_xy"]), psize, mats["stencil_buffer"], mats["scanner_yellow"])
 
     cl_lane = cfg["lanes"]["clean_lane"]
     ql_lane = cfg["lanes"]["quarantine_lane"]
@@ -1071,9 +1071,6 @@ def build_facility_scene(
     qs = cfg["robots"]["patrol_carter"]["q_safe_xy"]
     _add_floor_marking_square(stage, root_path, "ZonePad_HOME_SAFE", (hs[0], hs[1]), (1.45, 1.45), mats["stencil_buffer"], mats["safety_green"])
     _add_floor_marking_square(stage, root_path, "ZonePad_Q_SAFE", (qs[0], qs[1]), (1.45, 1.45), mats["stencil_empty"], mats["safety_amber"])
-    qd_spec = cfg["gates"]["quarantine_auto_door"]
-    qd_decon_xy = qd_spec.get("decon_checkpoint_xy", qd_spec["center_xy"])
-    _add_floor_marking_square(stage, root_path, "ZonePad_WheelDecon", (qd_decon_xy[0], qd_decon_xy[1]), (2.15, 2.55), mats["stencil_buffer"], mats["safety_green"])
     for zid, zspec in cfg.get("storage_zones", {}).items():
         markers = zspec.get("floor_slot_markers_xy") or ()
         is_clean = zid in ("A", "B")
@@ -1316,20 +1313,6 @@ def build_facility_scene(
     )
     if "patrol_airlock_north" in door_ops:
         door_ops["patrol_airlock_north"]["beacon_shader"] = pa_beacon
-
-    qd_beacon = _add_3stage_decon_station(
-        stage,
-        root_path,
-        looks,
-        "QuarantineWheelDecon",
-        (float(qd_decon_xy[0]), float(qd_decon_xy[1])),
-        (2.10, 2.50),
-        axis="x",
-        beacon_z=3.35,
-        mats=mats,
-    )
-    if "quarantine_auto_door" in door_ops:
-        door_ops["quarantine_auto_door"]["beacon_shader"] = qd_beacon
 
     # 5. Seamless 90-Degree Orthogonal Conveyors, Open-Ended Hollow Bypass Tunnel & Gripperless Decon Loop
     UsdGeom.Xform.Define(stage, f"{root_path}/Conveyors")
@@ -1827,15 +1810,14 @@ def build_facility_scene(
         a2 = cfg["cells"]["kuka_2_overpack"]["base_xyz"]
         a3 = cfg["cells"]["kawasaki_3_lid_sealer"]["base_xyz"]
         fk = cfg["robots"]["forklift_b"]["spawn_xyz"]
-        if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM1_CleanSorter", fanuc_usd, tuple(a1), yaw_deg=180.0):
-            # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #1
-            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM1_Pedestal", (a1[0], a1[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
-        if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM2_Overpack", fanuc_usd, tuple(a2), yaw_deg=0.0):
-            # 0.35m heavy steel mounting plinth under FANUC M-900iB/700E ARM #2
-            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM2_Pedestal", (a2[0], a2[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
-        if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM3_KawasakiLidSealer", kawasaki_usd, tuple(a3), yaw_deg=180.0):
-            # 0.35m heavy steel mounting plinth under Kawasaki RS080N ARM #3
-            _add_cyl(stage, f"{root_path}/TeammateRobots/ARM3_Pedestal", (a3[0], a3[1], 0.175), 0.38, 0.35, mats["steel_carbon"], collide=True)
+        # 0.35m heavy steel mounting plinths always sit under ARM #1/#2/#3 (base_xyz z=0.35),
+        # even when cached visual placeholder robot assets are present and later deactivated by the intake line.
+        _add_cyl(stage, f"{root_path}/TeammateRobots/ARM1_Pedestal", (a1[0], a1[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
+        _add_cyl(stage, f"{root_path}/TeammateRobots/ARM2_Pedestal", (a2[0], a2[1], 0.175), 0.58, 0.35, mats["steel_carbon"], collide=True)
+        _add_cyl(stage, f"{root_path}/TeammateRobots/ARM3_Pedestal", (a3[0], a3[1], 0.175), 0.38, 0.35, mats["steel_carbon"], collide=True)
+        _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM1_CleanSorter", fanuc_usd, tuple(a1), yaw_deg=180.0)
+        _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM2_Overpack", fanuc_usd, tuple(a2), yaw_deg=0.0)
+        _try_reference_asset(stage, f"{root_path}/TeammateRobots/ARM3_KawasakiLidSealer", kawasaki_usd, tuple(a3), yaw_deg=180.0)
         if spawn_forklift_placeholder:
             if not _try_reference_asset(stage, f"{root_path}/TeammateRobots/ForkliftB", forklift_usd, tuple(fk), yaw_deg=90.0):
                 _add_tiled_box(stage, f"{root_path}/TeammateRobots/ForkliftMockup", (fk[0], fk[1], 0.90), (1.30, 2.20, 1.80), mats["safety_amber"], tile_m=1.2, collide=True)

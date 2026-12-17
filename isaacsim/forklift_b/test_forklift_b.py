@@ -358,8 +358,7 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     assert cmd_blocked.protective_stop is True
     assert "CONTAMINATED_CLEAN_DOOR_BLOCKED" in cmd_blocked.active_safety_flags
 
-    # 5. Proper exit via QuarantineAutoDoor East Decon Pad (29.10, 3.60):
-    #    Triggers 3-Stage Wheel Decon (WASH -> AIR_DRY -> RPM_VERIFY -> PASS) and holds vehicle stationary!
+    # 5. Proper exit via QuarantineAutoDoor (wheel decon disabled; waits only for shielded door to slide open)
     cmd_decon = sup.step_safety(
         dt=0.1,
         forklift_xy=(29.10, 3.60),
@@ -375,13 +374,14 @@ def test_auto_door_cross_contamination_block_and_3stage_wheel_decon_cycle():
     )
     q_door = door_ctrl.doors["quarantine_auto_door"]
     assert cmd_decon.protective_stop is True
-    assert sup.decon_hold_active is True
-    assert q_door.decon_substage == "WASH"
+    assert sup.decon_hold_active is False
+    assert q_door.decon_dwell_sec == 0.0
+    assert q_door.target_open is True
 
-    # Advance 4.1s (> 4.0s @ 15x = 60s plant spec) + 2.5s door slide open
-    for _ in range(14):
+    # Advance 2.5s for door slide open (no decon dwell)
+    for _ in range(6):
         door_ctrl.step(0.5)
-    assert q_door.is_open and q_door.decon_completed_pass is True
+    assert q_door.is_open
 
     # Now drive West out of Quarantine into West Corridor (25.80, 3.60) -> wheel contamination CLEARED!
     cmd_cleared = sup.step_safety(

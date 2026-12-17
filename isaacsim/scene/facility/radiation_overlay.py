@@ -27,14 +27,14 @@ from runtime.radiation_sensor import DetectorConfig, GeigerCounter  # noqa: E402
 
 UNSEALED_OVERPACK_FACTOR: float = 1.00
 SEALED_OVERPACK_SHIELD_FACTOR: float = 0.14  # ~86% gamma dose attenuation once 320L V-band lid is lever-locked
-ILW_LLW_DOSE_THRESHOLD_MSVH: float = 0.50    # >= 0.50 mSv/h -> Grade A (ILW), < 0.50 -> Grade B (LLW)
+ILW_LLW_DOSE_THRESHOLD_MSVH: float = 0.50    # < 0.50 mSv/h -> Grade A (LLW), >= 0.50 -> Grade B (ILW) (drum_specs.yaml)
 STORAGE_DRUM_OFFSET_M: float = 0.340
 STORAGE_DRUM_SURFACE_R_M: float = 0.30
 STORAGE_OVERPACK_SURFACE_R_M: float = 0.36
 STORAGE_SOURCE_Z_M: float = 0.60
 _DEFAULT_ZONE_DRUM_DOSES = {
-    "A": (0.90, 1.05, 1.15, 1.30),
-    "B": (0.20, 0.24, 0.28, 0.32),
+    "A": (0.20, 0.24, 0.28, 0.32),
+    "B": (0.90, 1.05, 1.15, 1.30),
     "Q1": (0.48, 0.52),
     "Q2": (0.46, 0.50),
 }
@@ -323,7 +323,7 @@ class FacilitySurveyMeter:
             field_msvh = self._last_field_msvh
         net_field = max(0.0, field_msvh - self.background_msvh)
         drum_dose = round(net_field * self.calibration_factor, 2)
-        grade = "A" if drum_dose >= self.grade_threshold_msvh else "B"
+        grade = "B" if drum_dose >= self.grade_threshold_msvh else "A"
         return drum_dose, grade
 
 

@@ -62,9 +62,6 @@ def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots
     assert abs(m["arm1_pickup_m"] - 1.80) < 1e-6
     assert m["arm1_load_a_m"] < 2.20 and m["arm1_load_b_m"] < 2.20
     assert m["arm1_load_a_max_drum_m"] < 2.80 and m["arm1_load_b_max_drum_m"] < 2.80
-    # Revision 7-1: forklift buffer-gap and side-entry clearances are advisory only.
-    assert math.isfinite(m["buffer_edge_gap_m"])
-    assert m["buffer_nearest_arm1_m"] > 2.80
     assert math.isfinite(m["load_a_west_clearance_m"]) and math.isfinite(m["load_b_east_clearance_m"])
     assert m["forklift_corridor_m"] >= 7.60
 
@@ -512,18 +509,25 @@ def test_auto_door_interlocks_3stage_decon_and_time_scaling():
     assert "DECON_STAGE_3_RPM_VERIFY" in logged_events
     assert "DECON_PASS_VERIFIED_OPEN" in logged_events
 
-    # 2. Real-time 1.0x plant mode (60.0s full wall dwell)
+    # 2. Quarantine auto-door has wheel decon disabled (opens immediately without decon dwell)
     ctrl_rt = AutoDoorController(decon_time_scale=1.0)
-    assert ctrl_rt.doors["quarantine_auto_door"].decon_dwell_sec == 60.0
-    res_rt = ctrl_rt.request_open("quarantine_auto_door", "forklift_b", from_quarantine=True)
+    assert ctrl_rt.doors["quarantine_auto_door"].decon_dwell_sec == 0.0
+    res_q = ctrl_rt.request_open("quarantine_auto_door", "forklift_b", from_quarantine=True)
+    assert res_q.approved and res_q.action == "OPEN" and res_q.decon_dwell_sec == 0.0
+    ctrl_rt.step(3.0)
+    assert ctrl_rt.doors["quarantine_auto_door"].is_open
+
+    # 3. Real-time 1.0x plant mode (60.0s full wall dwell on patrol airlock north)
+    assert ctrl_rt.doors["patrol_airlock_north"].decon_dwell_sec == 60.0
+    res_rt = ctrl_rt.request_open("patrol_airlock_north", "nova_carter", from_quarantine=True)
     assert res_rt.approved and res_rt.decon_dwell_sec == 60.0
     ctrl_rt.step(30.0)
-    assert ctrl_rt.doors["quarantine_auto_door"].is_closed
-    assert ctrl_rt.doors["quarantine_auto_door"].decon_substage == "AIR_DRY"
+    assert ctrl_rt.doors["patrol_airlock_north"].is_closed
+    assert ctrl_rt.doors["patrol_airlock_north"].decon_substage == "AIR_DRY"
     ctrl_rt.step(20.0)
-    assert ctrl_rt.doors["quarantine_auto_door"].decon_substage == "RPM_VERIFY"
+    assert ctrl_rt.doors["patrol_airlock_north"].decon_substage == "RPM_VERIFY"
     ctrl_rt.step(13.0)
-    assert ctrl_rt.doors["quarantine_auto_door"].is_open
+    assert ctrl_rt.doors["patrol_airlock_north"].is_open
 
     assert not ctrl.request_open("hotcell_exit_airlock", "arm2", lid_sealed=False).approved
     assert ctrl.request_open("hotcell_exit_airlock", "arm2", lid_sealed=True).approved

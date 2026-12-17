@@ -150,13 +150,25 @@ def test_attach_palletizer_applies_arm1_mount_yaw(tmp_path, monkeypatch):
             return self
 
     class _Stage:
+        def __init__(self):
+            self.placeholder = _Prim("/World/Facility/TeammateRobots/ARM1_CleanSorter")
+            self.placeholder_active = True
+
+            def _set_active(val):
+                self.placeholder_active = bool(val)
+
+            self.placeholder.SetActive = _set_active
+            self.placeholder.IsValid = lambda: True
+
         def GetRootLayer(self):
             return SimpleNamespace(realPath=str(tmp_path / "line.usda"))
 
         def DefinePrim(self, path, _kind):
             return _Prim(path, is_root=(path == spec.robot_path))
 
-        def GetPrimAtPath(self, _path):
+        def GetPrimAtPath(self, path):
+            if path == "/World/Facility/TeammateRobots/ARM1_CleanSorter":
+                return self.placeholder
             return None
 
     spec = pz.load_spec()
@@ -226,6 +238,8 @@ def test_attach_palletizer_applies_arm1_mount_yaw(tmp_path, monkeypatch):
     )
     assert events == ["shift_joints", "mount_joint", "apply_yaw", "sync_colors"]
     assert result["base_xyz"] == tuple(float(v) for v in planner.arm1_base_xyz)
+    assert stage.placeholder_active is False
+    assert result["hidden_placeholders"] == ["/World/Facility/TeammateRobots/ARM1_CleanSorter"]
 
 
 def test_arm1_standby_invariant_under_pickup_perturbation_and_zero_frame1_jump():

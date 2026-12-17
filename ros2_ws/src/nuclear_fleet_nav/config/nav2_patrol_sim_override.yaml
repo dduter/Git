@@ -17,8 +17,11 @@ controller_server:
     controller_frequency: 10.0
     costmap_update_timeout: 1.0
     failure_tolerance: 1.5
+    general_goal_checker:
+      xy_goal_tolerance: 0.28
     FollowPath:
       transform_tolerance: 1.5
+      xy_goal_tolerance: 0.28
 
 local_costmap:
   local_costmap:
@@ -39,3 +42,13 @@ behavior_server:
 velocity_smoother:
   ros__parameters:
     smoothing_frequency: 10.0
+
+lifecycle_manager_localization:
+  ros__parameters:
+    bond_timeout: 15.0
+    attempt_respawn_reconnection: true
+
+lifecycle_manager_navigation:
+  ros__parameters:
+    bond_timeout: 15.0
+    attempt_respawn_reconnection: true

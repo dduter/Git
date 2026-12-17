@@ -317,3 +317,29 @@ def test_configure_carter_ros2_namespace_default_lidar_frame_skip_zero():
 
     sig = inspect.signature(configure_carter_ros2_namespace)
     assert sig.parameters["lidar_frame_skip"].default == 0
+
+
+def test_patrol_runtime_query_xy_prefers_physx_under_fabric(monkeypatch):
+    """INTAKE_PHYSX_FABRIC=on 환경에서 USD XformCache 대신 PhysX 실시간 강체 좌표를 우선 읽는지 확인합니다."""
+    import sys
+    import types
+
+    class _FakePhysx:
+        def get_rigidbody_transformation(self, path):
+            if path == "/World/Robots/NovaCarter/chassis_link":
+                return {"ret_val": True, "position": (33.25, 22.15, 0.25), "rotation": (0.0, 0.0, 0.0, 1.0)}
+            return {"ret_val": False}
+
+    class _DummyStage:
+        def GetPrimAtPath(self, _path):
+            return None
+
+    fake_omni = types.ModuleType("omni")
+    fake_physx_mod = types.ModuleType("omni.physx")
+    fake_physx_mod.get_physx_interface = lambda: _FakePhysx()
+    fake_omni.physx = fake_physx_mod
+    monkeypatch.setitem(sys.modules, "omni", fake_omni)
+    monkeypatch.setitem(sys.modules, "omni.physx", fake_physx_mod)
+
+    rt = PatrolRuntime(DEMO, stage=_DummyStage())
+    assert rt.query_xy() == pytest.approx((33.25, 22.15))

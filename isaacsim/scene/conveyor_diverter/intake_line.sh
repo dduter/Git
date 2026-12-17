@@ -6,7 +6,7 @@
 #   맵                43.2 x 28 m (facility/config/facility_zones.yaml): 순찰 개편 (저장 구역 · 순찰 에어록) + 북쪽 4 m 확장 (본선 y 24.00).
 #                     라인 · 카메라 · 재포장 셀은 이 파일의 자리를 읽습니다. 시설 USD 는 처음 실행 (또는 시설 설정을 바꾼 뒤) 에 다시 내보냅니다
 #   본선 · 검사       Cam1 (옆면) + 입구 D455 (윗면) 로 외형 · 겉면 오염 (AnomalyDINO), Cam1 라벨 장면으로 종류 · 일련번호 (OpenCV 판독기)
-#   본선 끝 ARM #1    FANUC M-900iB/700E + 갈고리 그리퍼가 픽업 지점의 드럼을 등급별 팔레트 (Load A 중준위 · Load B 저준위) 에 쌓습니다
+#   본선 끝 ARM #1    FANUC M-900iB/700E + 갈고리 그리퍼가 픽업 지점의 드럼을 등급별 팔레트 (Load A 저준위 · Load B 중준위) 에 쌓습니다
 #   재포장            우회 터널 드럼을 굽이 · 핫셀 받침까지 보내 ARM #2 가 플랜지 오버팩에 넣고 덮개를 덮습니다 (config/repack.yaml)
 #   덮개 · 볼트 체결  ARM #3 (Doosan P3020 + 볼트 러너) 가 덮개 볼트를 조입니다. CPU PhysX 나사 관절 (config/seal.yaml)
 #   팔레트 교체       팔레트 4 자리가 차면 Forklift C 가 저장 구역으로, ARM #1 이 보충 스택의 빈 팔레트를 적재 자리로 (config/forklift.yaml,
@@ -117,6 +117,11 @@ CAL_LOG_DIR="$LOG_DIR/calibration"
 # 검사 카메라 (intake_inspection/gate_camera.py · sensor_noise.py · live_inspection.py). 모델 기준도 이 값으로 모은 것이라,
 # 바꿨으면 --rebuild --calibrate-only 로 기준을 다시 만듭니다.
 export INTAKE_CAMERA_RESOLUTION="${INTAKE_CAMERA_RESOLUTION:-cam1=800x500}"    # Cam1 800 x 500 (가로 화각은 설정 그대로, 입구는 gate_camera.yaml)
+# Cam1 렌더만 1280 x 800: 라벨은 이 해상도로 읽고 외형은 위 해상도로 줄여 판정 (800 x 500 렌더로는 바코드를 자주 못 읽음).
+# off 이면 위 해상도로 렌더합니다.
+INTAKE_CAMERA_RENDER="${INTAKE_CAMERA_RENDER:-cam1=1280x800}"
+[[ "$INTAKE_CAMERA_RENDER" == off ]] && INTAKE_CAMERA_RENDER=""
+export INTAKE_CAMERA_RENDER
 export INTAKE_SENSOR_NOISE="${INTAKE_SENSOR_NOISE:-off}"        # 저장 · 판정하는 영상에 센서 잡음을 넣지 않음
 # 찍을 때만 쓰는 카메라 (facility/capture_views.py). shared: 렌더 제품을 재생 중에 켜고 끄지 않습니다 (켜고 끌 때마다 Kit 이 뷰포트를
 # 다시 만들어 모든 뷰 배치 · RTX 라이다를 다시 잡느라 렌더가 약 150 ms 멈추고 화면 밝기가 한꺼번에 바뀜). 검사 카메라 두 대는 계속

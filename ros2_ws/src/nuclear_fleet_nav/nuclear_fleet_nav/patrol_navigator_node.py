@@ -264,6 +264,9 @@ class PatrolNavigatorNode(Node):
         self.create_subscription(
             Twist, "/nova_carter/teleop_cmd_vel", self._on_teleop_cmd_vel, 10, callback_group=self.cb_group
         )
+        self.create_subscription(
+            String, "/intake/sim/forklift/state", self._on_forklift_state, 10, callback_group=self.cb_group
+        )
 
         self.nav_client = ActionClient(self, NavigateToPose, nav2_action_name, callback_group=self.cb_group)
 
@@ -508,6 +511,22 @@ class PatrolNavigatorNode(Node):
             return
         if isinstance(data, dict):
             self.sim_layout = data
+
+    def _on_forklift_state(self, msg: String) -> None:
+        """Forklift C 실시간 위치(/intake/sim/forklift/state)를 받아 순찰 양보 판단에 반영합니다."""
+        try:
+            data = json.loads(msg.data)
+        except ValueError:
+            return
+        if not isinstance(data, dict):
+            return
+        origin = data.get("origin") or data.get("ref")
+        if isinstance(origin, (list, tuple)) and len(origin) >= 2:
+            try:
+                self.forklift_xy = (float(origin[0]), float(origin[1]))
+                self.safety.heartbeat_forklift(time.monotonic())
+            except (TypeError, ValueError):
+                pass
 
     def _on_sim_dose(self, msg: String) -> None:
         now_m = time.monotonic()
@@ -885,6 +904,28 @@ class PatrolNavigatorNode(Node):
             return False
         if self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)[0]:
             return False
+
+        # 지게차 우선 통행 양보: 진입할 통로나 차폐문이 지게차로 점유돼 있으면 비킬 때까지 대기
+        if not allow_retreat_motion and self.forklift_xy is not None:
+            yield_logged = False
+            while rclpy.ok() and not self._stop_event.is_set():
+                if (
+                    goal_handle.is_cancel_requested
+                    or self.safety.is_motion_blocked(allow_retreat_motion=False)[0]
+                    or (allow_retreat_interrupt and self._pending_retreat_reason)
+                ):
+                    return False
+                if self.safety.is_forklift_odom_stale(time.monotonic()):
+                    break
+                yld = self.planner.evaluate_forklift_yield(self.patrol_xy, self.forklift_xy, next_wp=wp)
+                if not yld.should_yield:
+                    break
+                if not yield_logged:
+                    yield_logged = True
+                    self.get_logger().info(f"[YIELD] {wp.zone_id} 진입 전 지게차 양보 대기: {yld.reason}")
+                time.sleep(0.1)
+            if yield_logged:
+                self.get_logger().info(f"[YIELD] 지게차 통과 확인 -> {wp.zone_id} 이동 재개")
 
         self.current_zone_hint = wp.zone_id
         if not self.nav_client.wait_for_server(timeout_sec=10.0):

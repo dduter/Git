@@ -271,15 +271,17 @@ class PatrolPlanner:
             )
 
         # 2b. Aisle-level mutual exclusion (Aisle Lock): prohibit simultaneous presence in the same
-        # storage aisle when Forklift B is operating east of the central shielding wall
+        # storage aisle when Forklift B is operating east of the central shielding wall.
+        # 단, 순찰로봇이 이미 청정 저장고 북쪽 적재 구역(y >= 20.5, 팔레트 앞/뒷줄) 안에 있고 지게차와
+        # 충분한 거리(> yield_distance_m)가 있으면 제자리에 얼어붙지 않고 빠져나가도록 허용(상호 교착 방지).
         if f_lane in ("CLEAN", "QUARANTINE") and fx >= self.east_storage_x_min:
-            if p_lane == f_lane:
+            if p_lane == f_lane and not (p_lane == "CLEAN" and py >= 20.5):
                 return YieldDecision(
                     True,
                     f"YIELD_AISLE_LOCK:{f_lane} dist={dist:.2f}m",
                     standoff_xy=self.yield_standoff_points.get(p_lane),
                 )
-            if next_wp is not None and next_wp.lane == f_lane:
+            if next_wp is not None and next_wp.lane == f_lane and not (p_lane == "CLEAN" and py >= 20.5):
                 return YieldDecision(
                     True,
                     f"YIELD_AISLE_LOCK:{f_lane} hold_at={p_lane}",

@@ -61,6 +61,17 @@ def test_worker_matches_main_thread_and_returns_errors(service):
     assert service.summary()["worker"] == 2 and service.summary()["errors"] == 1
 
 
+def test_worker_pythonpath_includes_numpy_and_kit_prebundles(tmp_path):
+    fake_kit_py = tmp_path / "isaac" / "kit" / "python" / "bin" / "python3.11"
+    fake_kit_py.parent.mkdir(parents=True)
+    fake_kit_py.write_text("", encoding="utf-8")
+    pre = tmp_path / "isaac" / "extscache" / "omni.kit.pip_archive-0.0.0" / "pip_prebundle"
+    pre.mkdir(parents=True)
+    pp = plan_worker.PlanService._worker_pythonpath(str(fake_kit_py)).split(":")
+    assert str(Path(np.__file__).resolve().parent.parent) in pp
+    assert str(pre.resolve()) in pp
+
+
 def test_worker_off_computes_in_main_thread(monkeypatch):
     monkeypatch.setenv(plan_worker.ENV, "off")
     service = plan_worker.PlanService(notify=None)

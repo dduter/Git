@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>반입 라인 모니터</title>
+<title>반입 라인 관제</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
   <div class="title">
-    <h1>반입 라인 모니터</h1>
+    <h1>반입 라인 관제</h1>
     <span id="run" class="muted"></span>
   </div>
   <div class="top-right">
@@ -20,11 +20,11 @@
 
 <nav class="tabs" role="tablist" aria-label="공정">
   <button type="button" class="tab" role="tab" id="tab-classify" data-tab="classify" aria-controls="panel-classify">
-    분류 <span class="sub">검사 · 게이트</span> <span class="count" data-count="classify"></span></button>
+    분류 <span class="count" data-count="classify"></span></button>
   <button type="button" class="tab" role="tab" id="tab-pallet" data-tab="pallet" aria-controls="panel-pallet">
-    적재 <span class="sub">ARM #1 · Forklift C</span> <span class="count" data-count="pallet"></span></button>
+    적재 <span class="count" data-count="pallet"></span></button>
   <button type="button" class="tab" role="tab" id="tab-repack" data-tab="repack" aria-controls="panel-repack">
-    재포장 <span class="sub">ARM #2 · ARM #3</span> <span class="count" data-count="repack"></span></button>
+    오버팩 <span class="sub">핫셀</span> <span class="count" data-count="repack"></span></button>
 </nav>
 
 <!-- 분류: 검사 카메라 · 이상 탐지 · 라벨 판독 · 게이트 판정 -->
@@ -88,8 +88,8 @@
   <section id="tiles-repack" class="tiles" aria-label="재포장 요약"></section>
   <div class="stage-main">
     <section id="focus-repack" class="focus" aria-live="polite"></section>
-    <section class="stage-list" aria-label="재포장 드럼">
-      <h2>재포장 드럼 <span class="count" data-list-count="repack"></span></h2>
+    <section class="stage-list" aria-label="오버팩 드럼">
+      <h2>오버팩 드럼 <span class="count" data-list-count="repack"></span></h2>
       <ol id="list-repack" class="lane-list"></ol>
     </section>
   </div>

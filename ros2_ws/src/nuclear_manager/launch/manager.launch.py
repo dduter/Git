@@ -21,6 +21,7 @@ def generate_launch_description():
     dashboard_host = LaunchConfiguration("dashboard_host")
     dashboard_port = LaunchConfiguration("dashboard_port")
     camera_topic = LaunchConfiguration("camera_topic")
+    drum_db_path = LaunchConfiguration("drum_db_path")
     intake = {name: LaunchConfiguration(name)
               for name in ("intake_link", "intake_auto_start", "intake_interval_s", "intake_count")}
 
@@ -33,6 +34,8 @@ def generate_launch_description():
             DeclareLaunchArgument("dashboard_host", default_value="0.0.0.0"),
             DeclareLaunchArgument("dashboard_port", default_value="8090"),
             DeclareLaunchArgument("camera_topic", default_value="/nova_carter/front_stereo_camera/left/image_raw"),
+            DeclareLaunchArgument("drum_db_path", default_value="",
+                                  description="드럼 DB (drums.db). 주면 '드럼 DB 현황' 에 사전 적재분 + 실시간 반입분을 표시"),
             DeclareLaunchArgument("intake_link", default_value="true",
                                   description="반입 라인 (컨베이어 /intake/manager/* · 웹 브리지 /manager/monitor/* · Forklift C 임무) 을 잇기"),
             DeclareLaunchArgument("intake_auto_start", default_value="true", description="반입 라인: 뜨자마자 투입 시작"),
@@ -53,6 +56,7 @@ def generate_launch_description():
                         "dashboard_host": dashboard_host,
                         "dashboard_port": dashboard_port,
                         "camera_topic": camera_topic,
+                        "drum_db_path": drum_db_path,
                         **intake,
                     }
                 ],

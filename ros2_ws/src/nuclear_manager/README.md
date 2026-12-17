@@ -21,6 +21,16 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_manager bringup.launch.py gate_cameras:=fa
 
 브라우저는 `http://<ROS_PC_IP>:8090`으로 접속합니다. 카메라 노드를 도커에서 실행하지 않으면 `gate_cameras:=true`로 실행합니다.
 
+### 실행 순서와 비상정지 해제
+
+`use_sim_time:=true` 시뮬레이션에서는 순찰 노드가 `/clock`을 감시해 ROS 2를 Isaac Sim보다 먼저 띄워도 비상정지가 걸리지 않으며, 이전 세션의 `patrol_estop_latch.json`도 복구하지 않습니다. 운전 중 비상정지가 걸렸다면 리셋 후 반입·순찰을 재개합니다(웹 `8090`의 `비상정지 해제` → `반입 시작` · `순찰`과 동일).
+
+```bash
+ROS_DOMAIN_ID=129 ros2 service call /manager/reset_all std_srvs/srv/Trigger '{}'
+ROS_DOMAIN_ID=129 ros2 service call /intake/manager/start std_srvs/srv/Trigger '{}'
+ROS_DOMAIN_ID=129 ros2 service call /patrol/manager/start std_srvs/srv/Trigger '{}'
+```
+
 ## 확인
 
 ```bash

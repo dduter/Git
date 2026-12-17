@@ -298,7 +298,7 @@ class LiveCameras:
         self.switches = 0                                        # 렌더 제품을 켜고 끈 횟수
         for name in names:
             spec = specs[name]
-            product = rep.create.render_product(spec.color_camera_path, spec.resolution)
+            product = rep.create.render_product(spec.color_camera_path, spec.render_size)    # INTAKE_CAMERA_RENDER
             rgb = rep.AnnotatorRegistry.get_annotator("rgb", device=self.device)
             depth = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane", device=self.device)
             rgb.attach([product])
@@ -452,7 +452,9 @@ class LiveInspection:
         self.noise = sensor_noise.load()                         # 저장하는 영상에 넣는 센서 잡음 (없으면 enabled False)
         # 모을 때 드럼 자리 흔들기 (inspection.yaml 의 calibration.jitter): 찍는 위치 · 투입 옆 위치 · 드럼 방향. 실행 때는 0
         self.jitter = load_jitter(self.plan) if mode == "collect" else dict(capture_m=0.0, lateral_m=0.0, yaw_deg=0.0)
-        self._focal_px = {name: gc.intrinsics(spec)[0] for name, spec in self.plan.cameras.items()}
+        # 잡음은 렌더 해상도 영상에 넣으므로 그 해상도의 초점 거리 (픽셀)
+        self._focal_px = {name: gc.intrinsics(spec)[0] * spec.render_size[0] / spec.resolution[0]
+                          for name, spec in self.plan.cameras.items()}
         timing = getattr(self.cameras, "timing", "frame")
         if getattr(self.cameras, "reference_error", None):
             self.notify(f"[intake] 경고: 영상이 그려진 시각을 읽지 못해 지금 드럼 위치로 찍습니다 ({self.cameras.reference_error})")
@@ -600,11 +602,21 @@ class LiveInspection:
             self._background.discard(name)
 
             def save(name=name, frame=frame):
-                rgb, depth = self._sensor(frame["rgb"], frame["depth"], name, "background", name)
+                rgb, depth = self._to_resolution(name, *self._sensor(frame["rgb"], frame["depth"], name, "background", name))
                 _save_png(self.out_dir / f"background_{name}.png", rgb)
                 np.save(self.out_dir / f"background_{name}_depth.npy", depth)
 
             self._saver.put("background", save)
+
+    def _to_resolution(self, camera: str, rgb, depth):
+        """렌더 해상도 (INTAKE_CAMERA_RENDER) 영상 -> 외형 판정 해상도 (spec.resolution). 같으면 그대로.
+        잡음을 넣은 뒤에 줄입니다: ROS 2 로 받은 원본을 카메라 노드가 줄이는 것과 같은 순서 · 방법 (drum_vision.inspector.shrink_view)."""
+        size = tuple(self.plan.cameras[camera].resolution)
+        if rgb is None or tuple(rgb.shape[1::-1]) == size:
+            return rgb, depth
+        from drum_vision.inspector import shrink_view
+
+        return shrink_view(rgb, size), None if depth is None else shrink_view(depth, size, depth=True)
 
     def _sensor(self, rgb, depth, camera: str, *key):
         """렌더링한 영상 -> 센서가 내는 영상 (잡음 · 빠짐). 저장 스레드에서 부릅니다. key 가 같으면 같은 잡음입니다."""
@@ -715,12 +727,16 @@ class LiveInspection:
         relay = self.mode == "relay"                            # 영상은 ROS 2 로만 (이 PC 에 저장하지 않음)
 
         def work():                                              # 저장 스레드에서: 파일을 쓰고, 다 쓴 뒤에 기록 · 요청
-            image, depth = self._sensor(rgb, full_depth, shot.camera, info.index, shot.name)
+            sent, sent_depth = self._sensor(rgb, full_depth, shot.camera, info.index, shot.name)
+            image, depth = sent, sent_depth
+            if shot.kind == "damage":                            # 외형은 판정 해상도로, 라벨은 렌더 해상도 그대로 읽음
+                image, depth = self._to_resolution(shot.camera, sent, sent_depth)
             if not relay:
                 folder.mkdir(parents=True, exist_ok=True)
                 _save_png(rgb_path, image)
             self._tell_monitor(info, shot, image, record)        # 서버의 답보다 먼저 가도록 요청 전에
-            self._tell_listeners(info, shot, image, depth if depth is not None else raw_depth, stamp)
+            # ROS 2 로는 렌더 해상도 원본 (Cam1 0.75 m 는 외형 · 라벨이 같은 영상이라 브리지가 한 번만 보냄)
+            self._tell_listeners(info, shot, sent, sent_depth if sent_depth is not None else raw_depth, stamp)
             if depth_path is not None and not relay:
                 np.save(depth_path, ins.crop(view, depth))       # 잡음은 전체 영상에 넣고 (가림 그림자) 그 뒤에 잘라 냅니다
             if self.mode == "collect":

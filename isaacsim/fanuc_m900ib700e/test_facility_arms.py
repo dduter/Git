@@ -402,7 +402,7 @@ def test_arm1_standby_and_all_returns_clear_cam2_and_workcell(grade):
 
     pz = cfg["pallet_zones"]
     stack = pallet_box(pz["arm1_pallet_stack"], pz["arm1_pallet_stack"]["initial_count"] * PALLET_2X2_SIZE[2] + 0.036)
-    docks = [pallet_box(pz[key], PALLET_2X2_SIZE[2]) for key in ("load_a", "load_b", "buffer_b", "empty_pallet_stack")]
+    docks = [pallet_box(pz[key], PALLET_2X2_SIZE[2]) for key in ("load_a", "load_b", "empty_pallet_stack")]
     drums = []
     for pallet_grade in ("A", "B"):
         for slot in range(4):

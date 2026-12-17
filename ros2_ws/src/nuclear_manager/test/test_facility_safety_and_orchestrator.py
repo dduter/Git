@@ -242,10 +242,10 @@ def test_dashboard_http_server_endpoints(safety_setup):
     base = f"http://127.0.0.1:{port}"
     try:
         html = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
-        assert "방사성폐기물 인수·저장시설 제어시스템" in html
-        assert "ISO 10218-2" in html
+        assert "방사성폐기물 처리시설 제어시스템" in html
+        assert "기준시각" in html
         assert "function escHtml" in html
-        assert "순찰로봇 전방 실시간 화면" in html
+        assert "통합 관제" in html and "반입 라인 관제" in html
         assert "중앙 관제실 출입 인증" in html
         assert "숫자 5자리 사번 입력" in html
         assert "예: 10051" not in html
@@ -253,7 +253,7 @@ def test_dashboard_http_server_endpoints(safety_setup):
         assert "기능 안내" in html and "시연·시험 도구" in html and "저장 이력 조회" in html
         assert "배치 초기화" not in html and "너비 전환" not in html
         assert 'id="liveAlertPopup"' in html
-        assert 'id="camQualitySelect"' in html
+        assert 'id="camSourceSelect"' in html and 'value="patrol"' not in html
         assert 'id="snapshotModal"' in html
         assert 'id="guideModal"' in html
         assert 'id="resetModal"' in html
@@ -662,3 +662,18 @@ def test_estop_and_reset_state_change_survives_logging_failure(safety_setup, mon
     assert engine.estop_latched is True
     ok, _ = engine.reset_all(operator_id="OP")
     assert ok is True and engine.estop_latched is False and validator.intake_interlock_active is False
+
+
+def test_alert_normalization_and_removed_duplicates(safety_setup):
+    engine, _, _, _ = safety_setup
+    a1 = engine.record_alert("PATROL", "QUARANTINE_TRANSFER_REQUIRED", "HIGH", "B", "RELOCATE_TO_QUARANTINE")
+    a2 = engine.record_alert("PATROL", "DOSE_DRIFT", "MEDIUM", "A", "표면 선량 급증", now_sec=9999.0)
+    a3 = engine.record_alert("CONVEYOR_TILT", "DRUM_TIPPED", "HIGH", "INTAKE", "tipped")
+    assert a1.alert_type == "GRADE_MISMATCH"
+    assert a2.alert_type == "GRADE_MISMATCH"
+    assert a3.alert_type == "FALLEN_DRUM"
+    before = len(engine.alerts)
+    engine.record_drum_decision("DRUM_OVL", "SAFETY_STOP", "HOLD", "FACILITY", "overload", 0.2)
+    assert engine.total_safety_stop == 1
+    assert len(engine.alerts) == before
+    assert all(a.alert_type not in ("SLOT_ROLLBACK", "SAFETY_STOP") for a in engine.alerts)

@@ -78,6 +78,7 @@ class PatrolRuntime:
         self.shielding_walls = shielding_walls if shielding_walls is not None else extract_shielding_walls(cfg)
         self._pose_provider = pose_provider
         self._capture = capture_backend
+        self._physx: Any = None
 
         self.estop_active: bool = False
         self.watchdog_hold: bool = False
@@ -173,6 +174,25 @@ class PatrolRuntime:
             pc = self.cfg.get("robots", {}).get("patrol_carter", {})
             home = pc.get("home_safe_xy")
             return (float(home[0]), float(home[1])) if home else None
+
+        # INTAKE_PHYSX_FABRIC=on 에서는 PhysX 가 USD 에 되쓰지 않으므로 PhysX 실시간 강체 자세를 먼저 읽습니다.
+        if self._physx is None:
+            try:
+                import omni.physx
+
+                self._physx = omni.physx.get_physx_interface()
+            except Exception:
+                self._physx = False
+        if self._physx:
+            for cand in (f"{self.carter_prim_path}/chassis_link", self.carter_prim_path):
+                try:
+                    pose = self._physx.get_rigidbody_transformation(cand)
+                except Exception:
+                    pose = None
+                if isinstance(pose, dict) and pose.get("ret_val"):
+                    pos = pose.get("position")
+                    if pos is not None and len(pos) >= 2:
+                        return (float(pos[0]), float(pos[1]))
 
         from pxr import UsdGeom
 

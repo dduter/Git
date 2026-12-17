@@ -53,7 +53,7 @@ def test_storage_slots_follow_the_facility_layout():
         zone = cfg["storage_zones"][grade]
         if not zone.get("floor_slot_markers_xy"):
             assert fc.storage_slots(cfg, grade) == [tuple(map(float, s)) for s in zone["slots_xy"]]
-    # 2026-12-15 순찰 개편 뒤 (project 브랜치 fe9a5ee): 모형 팔레트가 없는 앞줄 구획만
+    # 2026-12-15 순찰 개편 뒤: 초기 적재(A-1 2단, A-2 1단, B-2 2단) 제외 모든 빈 구획 사용 (뒷줄 -> 앞줄 순)
     new = dict(cfg, storage_zones={
         "A": {"entry_xy": [33.85, 14.82], "slots_xy": [[32.50, 20.65], [35.20, 20.65]], "slot_tiers": [2, 1],
               "floor_slot_markers_xy": [[32.50, 20.65], [35.20, 20.65], [32.50, 17.85], [35.20, 17.85]]},
@@ -61,17 +61,56 @@ def test_storage_slots_follow_the_facility_layout():
               "floor_slot_markers_xy": [[37.50, 20.65], [40.20, 20.65], [37.50, 17.85], [40.20, 17.85]]},
         "Q1": {"entry_xy": [33.85, 3.00], "slots_xy": []},
     })
-    assert fc.storage_slots(new, "A") == [(32.50, 17.85), (35.20, 17.85)]
-    assert fc.storage_slots(new, "B") == [(37.50, 17.85), (40.20, 17.85)]
-    assert fc.slot_count(new, "A") == fc.slot_count(new, "B") == 2
-    # 앞줄 구획에 모형이 서 있으면 그 열은 막힘
-    blocked = dict(new, storage_zones=dict(new["storage_zones"], B=dict(new["storage_zones"]["B"], slots_xy=[[40.20, 17.85]])))
-    assert fc.storage_slots(blocked, "B") == [(37.50, 17.85)]
+    assert fc.storage_slots(new, "A") == [(35.20, 20.65), (32.50, 17.85), (35.20, 17.85)]
+    assert fc.preoccupied_levels(new, "A") == [(0, 0)]                # A-2 1단은 초기 적재 -> 2단만 사용
+    assert fc.storage_slots(new, "B") == [(37.50, 20.65), (37.50, 17.85), (40.20, 17.85)]
+    assert fc.preoccupied_levels(new, "B") == []
+    assert fc.slot_count(new, "A") == fc.slot_count(new, "B") == 3
+    # 앞줄 구획에 초기 적재 모형이 서 있으면 그 열 뒷줄도 막힘
+    blocked = dict(new, storage_zones=dict(new["storage_zones"], B=dict(new["storage_zones"]["B"], slots_xy=[[40.20, 17.85]], slot_tiers=[2])))
+    assert fc.storage_slots(blocked, "B") == [(37.50, 20.65), (37.50, 17.85)]
     # 지게차 계획기에는 내려놓을 칸만 넘기고, 원래 설정은 그대로
     planned = fc.drop_config(new)
-    assert planned["storage_zones"]["A"]["slots_xy"] == [[32.50, 17.85], [35.20, 17.85]]
+    assert planned["storage_zones"]["A"]["slots_xy"] == [[35.20, 20.65], [32.50, 17.85], [35.20, 17.85]]
     assert planned["storage_zones"]["Q1"] == new["storage_zones"]["Q1"]
     assert new["storage_zones"]["A"]["slots_xy"] == [[32.50, 20.65], [35.20, 20.65]]
+
+
+def test_all_marked_clean_16_and_quarantine_8_with_fifo_eviction():
+    """청정 16칸(초기 5 + 빈 11), 격리 8칸(초기 2 + 빈 6) 모두 사용 가능하고, 만재 시 초기 적재 제외 FIFO 순으로 재사용."""
+    spec, cfg = fc.load_spec(), fc.load_facility()
+    # 청정 A: A-1(초기 2) + A-2(초기 1 + 빈 1) + A-3(빈 2) + A-4(빈 2) = 8
+    a_specs = fc.storage_slot_specs(cfg, "A", levels=2)
+    assert [s["location"] for s in a_specs] == ["A-2", "A-3", "A-4"]
+    assert fc.preoccupied_levels(cfg, "A", levels=2) == [(0, 0)]
+    free_a = sum(2 - s["pre_tiers"] for s in a_specs)
+    # 청정 B: B-2(초기 2) + B-1(빈 2) + B-3(빈 2) + B-4(빈 2) = 8
+    b_specs = fc.storage_slot_specs(cfg, "B", levels=2)
+    assert [s["location"] for s in b_specs] == ["B-1", "B-3", "B-4"]
+    assert fc.preoccupied_levels(cfg, "B", levels=2) == []
+    free_b = sum(2 - s["pre_tiers"] for s in b_specs)
+    assert free_a + free_b == 11                                      # 초기 5 + 빈 11 = 총 16 팔레트
+
+    # 격리 Q1+Q2: Q2-1, Q2-2(초기 2) + Q1-1..4, Q2-3..4(빈 6) = 8
+    q_specs = fc.overpack_slot_specs(spec, cfg)
+    assert [s["location"] for s in q_specs] == ["Q1-1", "Q1-2", "Q1-3", "Q1-4", "Q2-3", "Q2-4"]
+    assert [s["fork"] for s in q_specs] == ["+y", "+y", "50", "50", "50", "50"]
+    assert fc.storage_zone_and_location(cfg, "Q1", (38.0, 6.2), 4) == ("Q2", "Q2-3")
+    assert fc.storage_zone_and_location(cfg, "Q1", (40.4, 6.2), 5) == ("Q2", "Q2-4")
+
+    # FIFO 만재 테스트: A의 빈 5자리 모두 채운 뒤에는 초기 적재 (0,0) 을 건드리지 않고 가장 오래된 (0,1) 선택
+    fixed_a = fc.preoccupied_levels(cfg, "A", levels=2)
+    occ, fifo, picked = list(fixed_a), [], []
+    for k in range(5):
+        pos = fc.choose_position(len(a_specs), 2, occ, k, fixed=fixed_a, fifo=fifo)
+        assert pos not in fixed_a
+        picked.append(pos)
+        occ.append(pos)
+        fifo.append(pos)
+    assert picked == [(0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]
+    # 6번째(만재): 가장 오래된 (0, 1) (A-2 2단) 선택, 초기 적재 (0, 0) 은 절대 선택되지 않음
+    evict = fc.choose_position(len(a_specs), 2, occ, 5, fixed=fixed_a, fifo=fifo)
+    assert evict == (0, 1)
 
 
 def test_stack_heights():
@@ -130,17 +169,24 @@ def test_mission_destinations_are_clear_on_the_facility_grid():
     _pallet(grid, m.stack_xy)
     for g in fc.GRADES:
         dock = tuple(map(float, zones["pallet_zones"][f"load_{g.lower()}"]["center_xy"]))
-        for slot, xy in enumerate(fc.storage_slots(zones, g)):
-            steps = m.exchange(g, dock, slot, xy)
+        for slot, s_info in enumerate(fc.storage_slot_specs(zones, g, levels=fc.stack_levels(spec))):
+            xy = s_info["xy"]
+            first_lv = int(s_info["pre_tiers"])
+            steps = m.exchange(g, dock, slot, xy, level=first_lv)
             steps = [s for s in steps if s.dest is None or "auto_door" not in s.dest.name]
             kinds = [s.kind for s in steps]
-            assert kinds == ["goto", "creep", "emit", "lift", "creep", "goto", "lift", "emit", "creep", "goto"]
-            exit_step = steps[4]                                    # 든 뒤 적재 자리에서 곧게 후진 (load_dock_exit_m)
-            assert exit_step.loaded and exit_step.distance == pytest.approx(-float(spec.nav["load_dock_exit_m"]))
-            pick, drop = steps[0].dest, steps[5].dest
-            assert footprint_clearance(grid, m.fp, *pick.final)[0] >= 0.05, (g, "pickup")
-            assert footprint_clearance(grid, m.fp_loaded, *drop.final)[0] >= 0.05, (g, slot, "drop")
-            assert steps[7].payload["slot_index"] == slot and steps[7].payload["zone"] == g
+            if first_lv == 0:
+                assert kinds == ["goto", "creep", "emit", "lift", "creep", "goto", "lift", "emit", "creep", "goto"]
+                exit_step = steps[4]                                    # 든 뒤 적재 자리에서 곧게 후진 (load_dock_exit_m)
+                assert exit_step.loaded and exit_step.distance == pytest.approx(-float(spec.nav["load_dock_exit_m"]))
+                pick, drop = steps[0].dest, steps[5].dest
+                assert footprint_clearance(grid, m.fp, *pick.final)[0] >= 0.05, (g, "pickup")
+                assert footprint_clearance(grid, m.fp_loaded, *drop.final)[0] >= 0.05, (g, slot, "drop")
+                assert steps[7].payload["slot_index"] == slot and steps[7].payload["zone"] == g
+            else:
+                pick, stand = steps[0].dest, steps[5].dest
+                assert footprint_clearance(grid, m.fp, *pick.final)[0] >= 0.05, (g, "pickup")
+                assert footprint_clearance(grid, m.fp_loaded, *stand.final)[0] >= 0.05, (g, slot, "upper_stand")
     # 빈 팔레트는 공급 컨베이어가 ARM #1 픽업 자리로 보내므로 지게차 보충 임무는 끔 (보충 자리는 벨트 끝, 높이 floor_z_m)
     assert spec.restock is False
 
@@ -198,8 +244,11 @@ def test_forklift_c_exchange_and_restock_on_the_facility_grid():
     runner = MissionRunner(navs, m.handling, m.ref_ahead, geom.steer_limit_rad, log=lambda *a, **k: None)
     hx, hy, deg = fc.home_pose(spec, zones)
     plant = PidKinematicPlant(KinematicForklift(geom, VehicleState(hx, hy, math.radians(deg), 0.0, 0.0)), dt, pid_from_config(m.cfg))
-    slot_xy = fc.storage_slots(zones, "A")[0]
-    runner.add("EXCHANGE_A", m.exchange("A", docks["A"], 0, slot_xy), grade="A", slot=0)
+    # Load A 첫 빈 바닥 칸(A-3, slot 1) 으로 1층 교체 기구학 시험
+    a_specs = fc.storage_slot_specs(zones, "A", levels=fc.stack_levels(spec))
+    slot_idx = next(i for i, s in enumerate(a_specs) if s["pre_tiers"] == 0)
+    slot_xy = a_specs[slot_idx]["xy"]
+    runner.add("EXCHANGE_A", m.exchange("A", docks["A"], slot_idx, slot_xy), grade="A", slot=slot_idx)
     t, rel, events, dirty = 0.0, None, [], False
     while runner.busy and t < 900.0:
         if dirty and not runner.planning:
@@ -238,7 +287,7 @@ def test_overpack_mission_steps():
     m = fc.Missions(spec, zones)
     ov = spec.nav["overpack"]
     slots = fc.overpack_slots(spec, zones)
-    assert slots == [tuple(map(float, s)) for s in ov["slots_xy"]] and len(slots) >= 1
+    assert len(slots) == 6 and slots[:2] == [(33.2, 9.0), (35.6, 9.0)]
     dock = tuple(map(float, zones["pallet_lanes"]["south_overpack_lane"]["exit_dock_xy"]))
     steps = m.overpack(dock, 1, slots[1])
     steps = [s for s in steps if s.dest is None or "auto_door" not in s.dest.name]
@@ -466,3 +515,14 @@ def test_forklift_c_stacks_on_the_second_level_on_the_facility_grid():
     assert runner.completed == ["EXCHANGE_A"], runner.failed
     assert events.count(DONE) == 1 and events.index("STACK_OVER") < events.index("DROP_AT_STORAGE")
     assert lifts["STACK_OVER"] == pytest.approx(h["approach_lift"]) and lifts["DROP_AT_STORAGE"] == pytest.approx(h["place_lift"])
+
+
+def test_storage_location_name_maps_free_slots_to_floor_markers():
+    zones = fc.load_facility()
+    a_free = fc.storage_slots(zones, "A")
+    b_free = fc.storage_slots(zones, "B")
+    assert [fc.storage_location_name(zones, "A", xy, i) for i, xy in enumerate(a_free)] == ["A-2", "A-3", "A-4"]
+    assert [fc.storage_location_name(zones, "B", xy, i) for i, xy in enumerate(b_free)] == ["B-1", "B-3", "B-4"]
+    assert fc.storage_location_name(zones, "Q1", (33.20, 9.00), 0) == "Q1-1"
+    assert fc.storage_location_name(zones, "Q1", (38.00, 6.20), 4) == "Q2-3"
+    assert fc.storage_location_name(zones, "Q1", (40.40, 6.20), 5) == "Q2-4"

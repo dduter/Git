@@ -232,3 +232,34 @@ def test_patrol_manifest_adds_forklift_pallets_to_the_facility_mockups():
     q = [s for s in got.values() if s["zone"] == "Q1"]
     assert len(q) == 1 and q[0]["xy"] == [33.2, 9.0] and q[0]["tiers"] == 1
     assert len(got) == len(base) + 2
+
+
+def test_exchange_and_overpack_respect_fixed_and_fifo_eviction():
+    """초기 적재(fixed)는 건드리지 않고, 만재 시 오래된 적재(fifo)부터 재사용."""
+    d = ForkliftDispatch()
+    slots = [[35.2, 24.65], [32.5, 21.85], [35.2, 21.85]]
+    fixed = [[0, 0]]
+    occ, fifo, got = [(0, 0)], [], []
+    for k in range(5):
+        d.on_request(dict(kind="exchange", id=f"REQ-{k}", run="r1", grade="A", indices=[1, 2, 3, 4],
+                          dock_xy=[13.6, 22.45], slots=slots, levels=2,
+                          occupied_levels=[list(p) for p in occ], fixed=fixed, fifo=[list(p) for p in fifo]))
+        (m,) = d.poll()
+        pos = (m["slot"], m["level"])
+        got.append(pos)
+        occ.append(pos)
+        fifo.append(pos)
+        d.on_event(dict(run="r1", event="MISSION_DONE", id=m["id"]))
+    assert got == [(0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]
+    # 6번째: 만재 -> 초기 적재 (0, 0) 제외 가장 오래된 (0, 1) 선택
+    d.on_request(dict(kind="exchange", id="REQ-5", run="r1", grade="A", indices=[1, 2, 3, 4],
+                      dock_xy=[13.6, 22.45], slots=slots, levels=2,
+                      occupied_levels=[list(p) for p in occ], fixed=fixed, fifo=[list(p) for p in fifo]))
+    (m6,) = d.poll()
+    assert (m6["slot"], m6["level"]) == (0, 1)
+    # 격리 저장 6칸 만재 시 FIFO 순 재사용
+    qslots = [[33.2, 9.0], [35.6, 9.0], [33.2, 6.2], [35.6, 6.2], [38.0, 6.2], [40.4, 6.2]]
+    d.on_request(dict(kind="overpack", id="OV-7", run="r1", unit=7, dock_xy=[16.95, 5.2], zone="Q1",
+                      slots=qslots, occupied=[0, 1, 2, 3, 4, 5], fifo=[2, 0, 1, 3, 4, 5]))
+    (mo,) = d.poll()
+    assert mo["slot"] == 2

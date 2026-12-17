@@ -109,6 +109,28 @@ def test_damage_waits_for_rgb_and_depth_in_any_order():
     gate.close()
 
 
+def test_damage_shrinks_a_larger_render_to_the_view_size():
+    """INTAKE_CAMERA_RENDER: 판정 해상도 (2 cx x 2 cy = 8 x 6) 보다 큰 영상은 줄인 뒤 같은 상자로 자름 (라벨은 그대로)."""
+    class Seen(FakeInspector):
+        def damage(self, view, rgb, depth, *, draw=True):
+            return dict(ok=True, rgb_shape=list(rgb.shape), first_column=int(rgb[0, 0, 0])), None
+
+    gate, results, _ = _gate(factory=Seen)
+    gate.load(dict(SPEC, intrinsics=dict(cam1=[10.0, 10.0, 4.0, 3.0])))
+    if gate._loader is not None:
+        gate._loader.join(5.0)
+    big = np.zeros((12, 16, 3), np.uint8)
+    big[..., 0] = np.arange(16, dtype=np.uint8) * 10              # 열 번호 x 10
+    gate.add_capture(1, dict(drum=1, shot="cam1_075", kind="damage", camera="cam1", image_stamp=[3, 0]))
+    gate.add_image("rgb", (3, 0), big)
+    gate.add_image("depth", (3, 0), np.ones((12, 16), np.float32))
+    assert gate.poll() == 1
+    _, reply, _ = results.get(timeout=5.0)
+    # 상자 x0 = 2: 줄이지 않았으면 원본 열 2 (20), 줄였으면 원본 열 4 · 5 의 평균 (45)
+    assert reply["rgb_shape"] == [3, 4, 3] and reply["first_column"] == 45
+    gate.close()
+
+
 def test_label_waits_for_its_manifest_window():
     pytest.importorskip("cv2")                                    # 판독 DB (drum_vision.label_reader) 가 OpenCV 를 씀
     gate, results, _ = _gate()

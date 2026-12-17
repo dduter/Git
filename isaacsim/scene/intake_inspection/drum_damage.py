@@ -207,7 +207,8 @@ def sample_params(kind: str, seed: Optional[int] = None, face_deg: float = 0.0, 
                  center_z=shape.ring_z[0] + u(0.01, 0.05), second_offset_deg=u(120.0, 240.0),
                  second_z=u(0.61, 0.67), second_radius=u(0.06, 0.09), second_depth=u(0.015, 0.025))
     elif kind == "crushed_top":
-        p.update(drop=u(0.040, 0.065), inward=u(0.022, 0.034), half_angle_deg=u(50.0, 65.0), reach=u(0.22, 0.30),
+        # 4-갈고리(90° 간격, 창 ±14° -> 빈 공간 62°)가 상한 테두리를 피해 잡을 수 있도록 눌림 폭을 52° 이하로 제한
+        p.update(drop=u(0.035, 0.050), inward=u(0.020, 0.028), half_angle_deg=u(32.0, 42.0), reach=u(0.22, 0.30),
                  chord_deg=u(26.0, 34.0), fold=u(0.005, 0.009))
     elif kind == "buckled":
         p.update(shorten=u(0.040, 0.065), amplitude=u(0.020, 0.030), lobes=rng.choice([4, 5, 5, 6]),

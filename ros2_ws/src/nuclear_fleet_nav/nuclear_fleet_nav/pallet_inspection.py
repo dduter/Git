@@ -552,7 +552,7 @@ def is_slot_empty_in_scan(
     pose_map: Optional[Tuple[float, float, float]],
     slot_xy: Tuple[float, float],
     *,
-    half_box_m: float = 0.78,
+    half_box_m: float = 0.92,
     max_points: int = 3,
 ) -> bool:
     """도킹 실패 시 해당 구획이 실제로 비어 있는지(팔레트 유실/미적재) 2D LiDAR 점군으로 확인합니다."""
@@ -924,7 +924,14 @@ def estimate_quarantine_zone_dose(
 
     meas = max(0.0, float(ambient_dose_msvh))
     net_zone = max(0.0, meas - others_ambient)
-    est_surface = net_zone / max(1e-6, zone_gain)
+    if zone_gain <= 1e-5:
+        # Q1 등 초기 slots_xy 가 비어 있고 지게차가 동적 적재하는 구역: 바닥 구획선 기준으로 오버팩 감쇠 이득을 계산
+        for mxy in zcfg.get("floor_slot_markers_xy") or ():
+            sx, sy, sz = float(mxy[0]), float(mxy[1]), 0.80
+            r2 = max((px - sx) ** 2 + (py - sy) ** 2 + (pz - sz) ** 2, min_r2)
+            att = _wall_attenuation(px, py, sx, sy, walls)
+            zone_gain += ((0.38 ** 2) * att) / r2
+    est_surface = (net_zone / zone_gain) if zone_gain > 1e-5 else net_zone
     quarantine_limit, _ = _policy_thresholds(drum_specs)
 
     if est_surface > quarantine_limit:

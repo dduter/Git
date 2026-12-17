@@ -194,7 +194,6 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
     pw, ph = [float(v) for v in pz["pallet_size_m"]]
     _draw_floor_marking_pad(ax, *pz["load_a"]["center_xy"], pw, ph, "Load A (7시)\n저준위 2×2\nL자가이드+센서", "#1D4ED8", "#DBEAFE", "#1E3A8A", muted=muted)
     _draw_floor_marking_pad(ax, *pz["load_b"]["center_xy"], pw, ph, "Load B (5시)\n중준위 2×2\nL자가이드+센서", "#1D4ED8", "#DBEAFE", "#1E3A8A", muted=muted)
-    _draw_floor_marking_pad(ax, *pz["buffer_b"]["center_xy"], pw, ph, "임시 거치 B\n(직선 후진\n0.70m)", "#0F766E", "#CCFBF1", "#134E4A", muted=muted)
     _draw_floor_marking_pad(ax, *pz["empty_pallet_stack"]["center_xy"], pw, ph, "빈 팔레트\n보충 스택\n(Empty)", "#B45309", "#FEF3C7", "#78350F", muted=muted)
 
     stack = pz["arm1_pallet_stack"]
@@ -403,20 +402,6 @@ def _draw_base(ax, cfg: dict, metrics: dict, muted: bool = False) -> None:
         ax.text((la_xy[0] - pw / 2.0 + ret_east_x) / 2.0, la_xy[1] + 0.20, f"Load A 서측 보충 {metrics['load_a_west_clearance_m']:.2f}m", ha="center", va="bottom", fontsize=6.8, fontweight="bold", color="#92400E", bbox=dict(boxstyle="round,pad=0.14", fc="#FFFBEB", ec="#D97706", lw=0.7), zorder=9)
         ax.annotate("", xy=(cw_west_x, lb_xy[1]), xytext=(lb_xy[0] + pw / 2.0, lb_xy[1]), arrowprops=dict(arrowstyle="<->", color="#D97706", lw=1.15), zorder=8)
         ax.text((cw_west_x + lb_xy[0] + pw / 2.0) / 2.0, lb_xy[1] + 0.20, f"Load B 동측 보충 {metrics['load_b_east_clearance_m']:.2f}m", ha="center", va="bottom", fontsize=6.8, fontweight="bold", color="#92400E", bbox=dict(boxstyle="round,pad=0.14", fc="#FFFBEB", ec="#D97706", lw=0.7), zorder=9)
-        buf_y = float(pz["buffer_b"]["center_xy"][1])
-        ax.annotate(
-            f"최소 후진 임시 거치 (간격 {metrics['buffer_edge_gap_m']:.2f}m · ARM #1 스윙 외 {metrics['buffer_nearest_arm1_m']:.2f}m)\nLoad A 서측 / Load B 동측에서 막힘없이 빈 팔레트 투입",
-            xy=tuple(pz["buffer_b"]["center_xy"]),
-            xytext=(a1[0], buf_y - 1.95),
-            ha="center",
-            va="center",
-            fontsize=6.8,
-            fontweight="bold",
-            color="#134E4A",
-            bbox=dict(boxstyle="round,pad=0.20", fc="#F0FDFA", ec="#0F766E", lw=0.9),
-            arrowprops=dict(arrowstyle="->", color="#0F766E", lw=0.9),
-            zorder=10,
-        )
         hc_east = float(hc[2]) + float(enc["overpack_hot_cell"].get("wall_thickness_m", 0.60)) / 2.0
         ax.annotate("", xy=(cw_west_x, 7.50), xytext=(float(hc[2]), 7.50), arrowprops=dict(arrowstyle="<->", color="#0F172A", lw=1.15), zorder=8)
         ax.text((cw_west_x + hc_east) / 2.0, 7.30, f"지게차 중앙 통로 {metrics['forklift_corridor_m']:.2f}m", ha="center", va="top", fontsize=7.3, fontweight="bold", color="#0F172A", bbox=dict(boxstyle="round,pad=0.16", fc="#FFFFFF", ec="#64748B", lw=0.7), zorder=9)
@@ -489,19 +474,16 @@ def render_routes(cfg: dict, metrics: dict, out_path: Path) -> None:
 
     la_xy = tuple(pz["load_a"]["center_xy"])
     lb_xy = tuple(pz["load_b"]["center_xy"])
-    bb_xy = tuple(pz["buffer_b"]["center_xy"])
     em_xy = tuple(pz["empty_pallet_stack"]["center_xy"])
 
     _draw_arrow_polyline(ax, [pickup_xy, (a1[0] - 0.52, a1[1])], color="#2563EB", lw=2.3, ls="-", zorder=11, segment_arrows=False)
     _draw_arrow_polyline(ax, [(a1[0] - 0.28, a1[1] - 0.43), (la_xy[0] + 0.25, la_xy[1] + 0.68)], color="#2563EB", lw=2.3, ls="-", zorder=11, segment_arrows=False)
     _draw_arrow_polyline(ax, [(a1[0] + 0.28, a1[1] - 0.43), (lb_xy[0] - 0.25, lb_xy[1] + 0.68)], color="#2563EB", lw=2.3, ls="-", zorder=11, segment_arrows=False)
 
-    # Buffer B staging, empty pallet supply, and delivery to clean storage
-    _draw_arrow_polyline(ax, [(lb_xy[0], lb_xy[1] - 0.68), (bb_xy[0], bb_xy[1] + 0.68)], color="#0D9488", lw=3.2, ls="-", zorder=13, segment_arrows=False, head_len=0.35)
-
+    # Empty pallet supply and delivery to clean storage
     _draw_arrow_polyline(ax, [(em_xy[0], em_xy[1] - 0.70), (em_xy[0], lb_xy[1]), (lb_xy[0] + 0.72, lb_xy[1])], color="#D97706", lw=2.8, ls="--", zorder=12)
-    _draw_arrow_polyline(ax, [(em_xy[0], lb_xy[1]), (em_xy[0], bb_xy[1] - 1.85), (9.20, bb_xy[1] - 1.85), (9.20, la_xy[1]), (la_xy[0] - 0.72, la_xy[1])], color="#D97706", lw=2.5, ls="--", zorder=12)
-    ax.text(9.20, bb_xy[1] + 0.15, "② Load A 서측 진입\n빈 팔레트 선(先)보충", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#92400E", bbox=dict(boxstyle="round,pad=0.16", fc="#FFFBEB", ec="#D97706", lw=0.85), zorder=14)
+    _draw_arrow_polyline(ax, [(em_xy[0], lb_xy[1]), (em_xy[0], lb_xy[1] - 4.0), (9.20, lb_xy[1] - 4.0), (9.20, la_xy[1]), (la_xy[0] - 0.72, la_xy[1])], color="#D97706", lw=2.5, ls="--", zorder=12)
+    ax.text(9.20, lb_xy[1] - 2.0, "② Load A 서측 진입\n빈 팔레트 선(先)보충", ha="center", va="center", fontsize=6.9, fontweight="bold", color="#92400E", bbox=dict(boxstyle="round,pad=0.16", fc="#FFFBEB", ec="#D97706", lw=0.85), zorder=14)
     ax.text((em_xy[0] + lb_xy[0]) / 2.0 + 0.35, lb_xy[1] + 0.45, "② Load B 동측\n빈 팔레트 선(先)보충", ha="center", va="bottom", fontsize=6.9, fontweight="bold", color="#92400E", bbox=dict(boxstyle="round,pad=0.16", fc="#FFFBEB", ec="#D97706", lw=0.85), zorder=14)
 
     cd_xy = tuple(gates["clean_auto_door"]["center_xy"])

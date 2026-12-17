@@ -137,6 +137,9 @@ class DrumDbStore:
         self.con = sqlite3.connect(self.db_path, timeout=5)
         self.con.execute("PRAGMA foreign_keys = ON")
         self.labels: dict[tuple[int, int], object] = {}
+        # 반입 목록 (/intake/sim/manifest: 일련번호 -> 라벨 종류). 라벨을 못 읽은 드럼도 drums 표에 올려
+        # 뒤의 팔레트 · 오버팩 · 보관 위치 기록이 끊기지 않게 합니다 (검사 기록의 판정은 RETAKE 그대로)
+        self.manifest: dict[str, str] = {}
         self.session: Optional[int] = None
         if clear_on_start:
             self.clear_tables("노드 시작")
@@ -219,6 +222,17 @@ class DrumDbStore:
         self.con.commit()
         self._info(f"[보관소 채움] 드럼 {n_drums}개 (팔레트 {len(pallets)}개), 오버팩 {n_overpacks}개")
 
+    def on_manifest(self, msg) -> None:
+        import json
+        try:
+            rows = json.loads(getattr(msg, "data", "") or "{}").get("rows") or []
+            table = {str(serial): str(label) for serial, label in rows}
+        except Exception as exc:
+            self._warn(f"[반입 목록] 읽지 못함: {exc}")
+            return
+        self.manifest.update(table)
+        self._info(f"[반입 목록] {len(table)}개")
+
     def on_verdict(self, msg) -> None:
         self.check_session(msg.session)
         if msg.stage != "gate":
@@ -250,18 +264,21 @@ class DrumDbStore:
             result, kind, read_serial, defect = "RETAKE", "", None, None
             self._warn(f"드럼 {msg.drum_index}: cam1 판정을 못 받음")
 
-        if kind in LEVELS:
+        level = kind if kind in LEVELS else self.manifest.get(msg.serial)
+        if level in LEVELS and kind not in LEVELS:
+            self._warn(f"드럼 {msg.serial}: 라벨을 읽지 못해 반입 목록의 준위 {level} 로 등록")
+        if level in LEVELS:
             try:
                 self.con.execute(
                     "INSERT INTO drums (serial, level, date, radrate) VALUES (?, ?, ?, ?)",
-                    (msg.serial, kind, now[:10], round(float(msg.dose_measured_msvh), 3)),
+                    (msg.serial, level, now[:10], round(float(msg.dose_measured_msvh), 3)),
                 )
             except sqlite3.IntegrityError as e:
                 self._warn(f"드럼 {msg.serial} 등록 안 됨: {e}")
 
         self.con.execute(
             "INSERT INTO inspections (time, serial, level, result, defect, route) VALUES (?, ?, ?, ?, ?, ?)",
-            (now, read_serial, kind or None, result, defect, msg.route or None),
+            (now, read_serial or msg.serial or None, kind or None, result, defect, msg.route or None),
         )
         self.con.commit()
         self._info(
@@ -269,6 +286,11 @@ class DrumDbStore:
         )
 
     def record_packed(self, msg) -> None:
+        existing = self.con.execute(
+            "SELECT overpack FROM drums WHERE serial = ?", (msg.serial,)
+        ).fetchone()
+        if existing is not None and existing[0] is not None:
+            return
         text = " ".join(msg.reasons)
         if "외형 이상" in text:
             reason = "damaged"
@@ -329,24 +351,33 @@ class DrumDbStore:
         if isinstance(payload, dict):
             self.apply_forklift_storage(payload)
 
+    DISPOSED_LOCATION = "폐기 완료"
+
     def apply_forklift_storage(self, payload: dict) -> int:
-        """/intake/sim/forklift/storage 장부를 받아 pallets/overpacks.location 을 갱신한다."""
+        """/intake/sim/forklift/storage 장부를 받아 pallets/overpacks.location 을 갱신한다 (만재 반출분은 '폐기 완료')."""
         pallets_in = payload.get("pallets") or []
-        if not isinstance(pallets_in, list) or not pallets_in:
+        cleared_in = payload.get("cleared") or []
+        if (not isinstance(pallets_in, list) or not pallets_in) and (not isinstance(cleared_in, list) or not cleared_in):
             return 0
         now = self._now().strftime("%Y-%m-%d %H:%M:%S")
         updated = 0
-        for p in pallets_in:
+        for p in (pallets_in if isinstance(pallets_in, list) else ()):
             if not isinstance(p, dict):
                 continue
             zone = str(p.get("zone") or "").upper()
             if not zone:
                 continue
-            slot_raw = p.get("slot") if p.get("slot") is not None else p.get("slot_index", 0)
-            slot = int(slot_raw) + 1
-            location = f"{zone}-{slot}"
-            level_idx = int(p.get("level") or 0) + 1
+            loc_raw = str(p.get("location") or "").strip()
+            if loc_raw:
+                location = loc_raw
+            else:
+                slot_raw = p.get("slot") if p.get("slot") is not None else p.get("slot_index", 0)
+                slot = int(slot_raw) + 1
+                location = f"{zone}-{slot}"
             kind = str(p.get("kind") or "").lower()
+            if kind != "overpack" and not zone.startswith("Q") and location.count("-") == 1:
+                level_idx = int(p.get("level") or 0) + 1
+                location = f"{location}-{level_idx}"
             drum_serials = [
                 str(d["serial"]) for d in (p.get("drums") or [])
                 if isinstance(d, dict) and d.get("serial")
@@ -397,6 +428,46 @@ class DrumDbStore:
                     self.con.execute("UPDATE drums SET pallet = ? WHERE serial = ?", (pallet_id, ser))
                 updated += 1
                 self._info(f"[보관소 연결] 팔레트 {pallet_id} ({len(drum_serials)}드럼) → {location}")
+        for c in (cleared_in if isinstance(cleared_in, list) else ()):
+            if not isinstance(c, dict):
+                continue
+            disposed = str(c.get("status") or self.DISPOSED_LOCATION).strip() or self.DISPOSED_LOCATION
+            zone = str(c.get("zone") or "").upper()
+            kind = str(c.get("kind") or "").lower()
+            drum_serials = [
+                str(d["serial"]) for d in (c.get("drums") or [])
+                if isinstance(d, dict) and d.get("serial")
+            ]
+            if not drum_serials and c.get("serial"):
+                drum_serials = [str(c["serial"])]
+            if not drum_serials:
+                continue
+            if kind == "overpack" or zone.startswith("Q"):
+                for ser in drum_serials:
+                    row = self.con.execute("SELECT overpack FROM drums WHERE serial = ?", (ser,)).fetchone()
+                    if row and row[0] is not None:
+                        cur = self.con.execute(
+                            "UPDATE overpacks SET location = ?, time = ? WHERE overpack = ? AND (location IS NULL OR location != ?)",
+                            (disposed, now, row[0], disposed),
+                        )
+                        if cur.rowcount:
+                            updated += cur.rowcount
+                            self._info(f"[폐기 완료] 오버팩 {row[0]} ({ser}) → {disposed}")
+                continue
+            linked_pallet = None
+            for ser in drum_serials:
+                row = self.con.execute("SELECT pallet FROM drums WHERE serial = ?", (ser,)).fetchone()
+                if row and row[0]:
+                    linked_pallet = str(row[0])
+                    break
+            if linked_pallet is not None:
+                cur = self.con.execute(
+                    "UPDATE pallets SET location = ?, time = ? WHERE pallet = ? AND (location IS NULL OR location != ?)",
+                    (disposed, now, linked_pallet, disposed),
+                )
+                if cur.rowcount:
+                    updated += cur.rowcount
+                    self._info(f"[폐기 완료] 팔레트 {linked_pallet} ({len(drum_serials)}드럼) → {disposed}")
         if updated:
             self.con.commit()
         return updated
@@ -442,6 +513,7 @@ def main(args=None) -> None:
             self.create_subscription(DrumVerdict, "/intake/cam1/verdict", self.store.on_verdict, 50)
             self.create_subscription(IntakeDrumStatus, "/intake/conveyor/drum_status", self.store.on_status, 100)
             self.create_subscription(String, "/intake/sim/forklift/storage", self.store.on_forklift_storage, latched_qos)
+            self.create_subscription(String, "/intake/sim/manifest", self.store.on_manifest, latched_qos)
             self.get_logger().info(f"DB 노드 시작: {db_path} 에 기록")
 
         def close(self) -> None:

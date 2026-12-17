@@ -154,8 +154,10 @@ def test_exchange_through_the_ros_boundary():
     def rects():
         return [(x - h, y - h, x + h, y + h) for key, (x, y) in placed.items() if key != carried]
 
-    slot_xy = fc.storage_slots(zones, "A")[0]
-    drv.add(dict(kind="exchange", grade="A", slot=0, slot_xy=list(slot_xy), dock_xy=list(docks["A"]), id="EXCHANGE_A-1"))
+    a_specs = fc.storage_slot_specs(zones, "A", levels=fc.stack_levels(spec))
+    slot_idx = next(i for i, s in enumerate(a_specs) if s["pre_tiers"] == 0)
+    slot_xy = a_specs[slot_idx]["xy"]
+    drv.add(dict(kind="exchange", grade="A", slot=slot_idx, slot_xy=list(slot_xy), dock_xy=list(docks["A"]), id="EXCHANGE_A-1"))
     geom = nt.geometry(m.cfg)
     hx, hy, deg = fc.home_pose(spec, zones)
     plant = PidKinematicPlant(KinematicForklift(geom, VehicleState(hx, hy, math.radians(deg), 0.0, 0.0)), dt,

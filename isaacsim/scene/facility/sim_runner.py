@@ -755,7 +755,7 @@ def main() -> int:
     pickup_top_z = conv_router.belt_z + 0.884
     pickup_capture, pickup_camera_z = overhead_depth_camera("Cam2_PickupDepth", pickup_xy, pickup_top_z)
     overpack_xy = tuple(cfg["enclosures"]["overpack_hot_cell"]["overpack_load_xy"])
-    lid_rim_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"]) + 0.15 + OP_H_BODY_M
+    lid_rim_z = float(cfg["pallet_lanes"]["pallet_surface_z_m"]) + 0.31 + OP_H_BODY_M
     lid_top_z = lid_rim_z + LID_SEAT_GAP_M + LID_COVER_T_M
     lid_capture, lid_camera_z = overhead_depth_camera("Cam3_OverpackSeatDepth", overpack_xy, lid_top_z)
     cam1_path = cfg["vision_cameras"]["cam_1_intake_scanner"]["prim_path"]
@@ -1151,7 +1151,6 @@ def main() -> int:
     all_4_off = ((-half_p, -half_p), (half_p, -half_p), (-half_p, half_p), (half_p, half_p))
 
     dock_bundles: Dict[str, Optional[Dict]] = {"A": None, "B": None}
-    buffer_b_bundle: Optional[Dict] = None
     forklift_carried_bundle: Optional[Dict] = None
     exit_dock_bundle: Optional[Dict] = None
 
@@ -1378,13 +1377,6 @@ def main() -> int:
                             f"(heading={_m.degrees(fk_heading):.1f} deg)",
                             flush=True,
                         )
-                    elif ev_name == "DROP_AT_BUFFER" and ev_g == "B":
-                        bxy = fk_ev.get("buffer_xy", cfg["pallet_zones"]["buffer_b"]["center_xy"])
-                        _move_bundle(forklift_carried_bundle, float(bxy[0]), float(bxy[1]), 0.0)
-                        buffer_b_bundle = forklift_carried_bundle
-                        forklift_carried_bundle = None
-                        _maybe_capture_milestone("forklift_buffer", hall_cam, "08a_forklift_buffer_drop.png")
-                        print(f"[sim_runner][ForkliftB] Seated full pallet on Buffer {ev_g} {bxy} -> heading to Empty Pallet Stack", flush=True)
                     elif ev_name == "PICK_EMPTY_STACK":
                         if conv_router.empty_stack_remaining > 0:
                             conv_router.empty_stack_remaining -= 1
@@ -1435,14 +1427,6 @@ def main() -> int:
                             f"ARM #1 unlocked (far-to-near slots {arm1_open_slots[ev_g]})",
                             flush=True,
                         )
-                    elif ev_name == "PICK_BUFFER_PALLET" and ev_g == "B":
-                        if buffer_b_bundle is not None:
-                            forklift_carried_bundle = buffer_b_bundle
-                            forklift_carried_bundle["carry_yaw_offset_deg"] = (
-                                float(forklift_carried_bundle.get("yaw_deg", 0.0)) - _m.degrees(fk_heading)
-                            )
-                            buffer_b_bundle = None
-                        print(f"[sim_runner][ForkliftB] Picked full 4-drum pallet from Buffer {ev_g} -> delivering to Storage Bay", flush=True)
                     elif ev_name == "DROP_AT_STORAGE":
                         dxy = fk_ev.get("drop_xy", (25.72, 15.25))
                         _move_bundle(forklift_carried_bundle, float(dxy[0]), float(dxy[1]), 0.0)
@@ -1991,7 +1975,7 @@ def main() -> int:
                 pose = dual_arms.contact_drum_pose(path)
                 if pose.get("ret_val"):
                     seated_rad.append((*pose["position"], dose))
-            for b_dict in (dock_bundles.get("A"), dock_bundles.get("B"), buffer_b_bundle, forklift_carried_bundle):
+            for b_dict in (dock_bundles.get("A"), dock_bundles.get("B"), forklift_carried_bundle):
                 if b_dict is not None:
                     bx_c, by_c, bz_c = b_dict["xy_z"]
                     for it in b_dict.get("items", []):

@@ -115,37 +115,123 @@ def stack_base_z(stack_zone: Dict, spec: ForkliftCellSpec, level: int) -> float:
     return float(stack_zone.get("floor_z_m", 0.0)) + level * spec.pallet.height
 
 
-def storage_slots(cfg: Dict, grade: str) -> List[Tuple[float, float]]:
-    """지게차가 꽉 찬 팔레트를 내려놓을 저장 칸 (내려놓는 차례대로).
+def storage_slot_specs(cfg: Dict, grade: str, levels: int = 2) -> List[Dict]:
+    """지게차가 꽉 찬 팔레트를 내려놓을 저장 칸 메타 목록 (뒷줄 -> 앞줄 순, 초기 적재만 제외하고 모든 빈 구획 사용).
 
-    바닥 구획선(storage_zones.<등급>.floor_slot_markers_xy)이 있는 시설 (2026-12-15 순찰 개편 뒤: A 는 팔레트 2 개,
-    B 는 1 개가 2 단으로 서 있고 구획은 4 칸씩)은 시설 모형 팔레트(slots_xy)가 없는 구획 중, 열마다 통로(entry_xy)에
-    가장 가까운 구획이 비어 있으면 그 구획을 씁니다. 뒷줄은 앞줄에 내려놓은 팔레트에 막히므로 쓰지 않습니다.
-    구획선이 없는 시설 (그 전)은 slots_xy 그대로입니다 (그 자리의 모형 팔레트와 겹쳐 내려놓음).
+    각 항목: {"xy": (x, y), "pre_tiers": 초기 적재 층 수, "zone": grade, "location": f"{grade}-{marker_idx+1}"}.
+    바닥 구획선(floor_slot_markers_xy)이 없으면 slots_xy 그대로 (pre_tiers=0).
     """
     zone = cfg["storage_zones"][grade]
     entry = tuple(float(v) for v in zone["entry_xy"])
     slots = [tuple(float(v) for v in s) for s in zone.get("slots_xy") or []]
+    slot_tiers = list(zone.get("slot_tiers") or ())
     markers = [tuple(float(v) for v in m) for m in zone.get("floor_slot_markers_xy") or []]
+    max_lv = max(1, int(levels))
     if not markers:
-        return slots or [entry]
-    columns: Dict[float, List[Tuple[float, float]]] = {}
-    for m in markers:
-        columns.setdefault(round(m[0], 2), []).append(m)
-    free = []
-    for _, column in sorted(columns.items()):
-        front = min(column, key=lambda m: abs(m[1] - entry[1]))
-        if all(math.hypot(front[0] - s[0], front[1] - s[1]) > 0.5 for s in slots):
-            free.append(front)
-    return free or slots or [entry]
+        pts = slots or [entry]
+        return [dict(xy=pt, pre_tiers=0, zone=str(grade), location=f"{grade}-{i + 1}") for i, pt in enumerate(pts)]
+    # 각 구획의 초기 적재 층 수 계산
+    annotated = []
+    for idx, m in enumerate(markers):
+        pre = 0
+        for s_idx, s in enumerate(slots):
+            if math.hypot(m[0] - s[0], m[1] - s[1]) <= 0.5:
+                pre = max(1, int(slot_tiers[s_idx])) if s_idx < len(slot_tiers) else 1
+                break
+        annotated.append(dict(xy=m, pre_tiers=pre, zone=str(grade), location=f"{grade}-{idx + 1}",
+                              dist=abs(m[1] - entry[1])))
+    # 같은 열에서 통로 쪽(앞줄)에 초기 적재 모형이 서 있으면 그 뒤(뒷줄)는 진입 불가
+    by_col: Dict[float, List[Dict]] = {}
+    for item in annotated:
+        by_col.setdefault(round(item["xy"][0], 2), []).append(item)
+    usable = []
+    for _, col in sorted(by_col.items()):
+        col_front_to_back = sorted(col, key=lambda it: it["dist"])
+        blocked_behind = False
+        for it in col_front_to_back:
+            if not blocked_behind and it["pre_tiers"] < max_lv:
+                usable.append(it)
+            if it["pre_tiers"] > 0:
+                blocked_behind = True
+    # 뒷줄을 먼저 채워 앞줄이 뒷줄 진입을 막지 않도록 정렬 (-dist, +x)
+    usable.sort(key=lambda it: (-round(it["dist"], 2), it["xy"][0]))
+    if usable:
+        return [dict(xy=it["xy"], pre_tiers=it["pre_tiers"], zone=it["zone"], location=it["location"]) for it in usable]
+    pts = slots or [entry]
+    return [dict(xy=pt, pre_tiers=0, zone=str(grade), location=f"{grade}-{i + 1}") for i, pt in enumerate(pts)]
+
+
+def storage_slots(cfg: Dict, grade: str, levels: int = 2) -> List[Tuple[float, float]]:
+    """지게차가 꽉 찬 팔레트를 내려놓을 저장 칸 좌표 목록 (뒷줄 -> 앞줄 순)."""
+    return [item["xy"] for item in storage_slot_specs(cfg, grade, levels=levels)]
+
+
+def preoccupied_levels(cfg: Dict, grade: str, levels: int = 2) -> List[Tuple[int, int]]:
+    """storage_slots 기준 초기 시설 적재로 이미 차 있어 건드리지 않아야 하는 (칸, 층) 목록."""
+    out: List[Tuple[int, int]] = []
+    for idx, item in enumerate(storage_slot_specs(cfg, grade, levels=levels)):
+        for lv in range(int(item["pre_tiers"])):
+            out.append((idx, lv))
+    return out
+
+
+def overpack_slot_specs(spec: "ForkliftCellSpec", cfg: Dict) -> List[Dict]:
+    """봉인된 오버팩을 내려놓을 격리 저장 칸 메타 목록 (뒷줄 -> 앞줄 순, 초기 적재 Q2-1/Q2-2 제외 6칸).
+
+    각 항목: {"xy": (x, y), "zone": "Q1"|"Q2", "location": "Q1-1".., "fork": "+y"|"50"}.
+    """
+    ov = spec.nav.get("overpack") or {}
+    back_fork = str(ov.get("storage_fork", "+y"))
+    front_fork = str(ov.get("front_storage_fork", "50"))
+    explicit = ov.get("slots_xy")
+    if explicit:
+        out = []
+        for idx, raw in enumerate(explicit):
+            xy = (float(raw[0]), float(raw[1]))
+            z, loc = storage_zone_and_location(cfg, OVERPACK_ZONE, xy, idx)
+            fork = front_fork if xy[1] < 7.6 else back_fork
+            out.append(dict(xy=xy, zone=z, location=loc, fork=fork))
+        return out
+    zones_cfg = cfg.get("storage_zones") or {}
+    zone_names = [str(z).upper() for z in (ov.get("zones") or [OVERPACK_ZONE, "Q2"]) if str(z).upper() in zones_cfg]
+    if not zone_names:
+        zone_names = [OVERPACK_ZONE]
+    items: List[Dict] = []
+    for zname in zone_names:
+        zcfg = zones_cfg[zname]
+        entry = tuple(float(v) for v in zcfg["entry_xy"])
+        pre_slots = [tuple(float(v) for v in s) for s in zcfg.get("slots_xy") or []]
+        markers = [tuple(float(v) for v in m) for m in zcfg.get("floor_slot_markers_xy") or []]
+        if not markers:
+            continue
+        ys = [m[1] for m in markers]
+        mid_y = (min(ys) + max(ys)) / 2.0 if (max(ys) - min(ys)) > 0.5 else min(ys) - 1.0
+        for idx, m in enumerate(markers):
+            if any(math.hypot(m[0] - s[0], m[1] - s[1]) <= 0.5 for s in pre_slots):
+                continue
+            fork = front_fork if m[1] < mid_y else back_fork
+            items.append(dict(xy=m, zone=zname, location=f"{zname}-{idx + 1}", fork=fork,
+                              dist=abs(m[1] - entry[1])))
+    items.sort(key=lambda it: (-round(it["dist"], 2), it["xy"][0]))
+    if items:
+        return [dict(xy=it["xy"], zone=it["zone"], location=it["location"], fork=it["fork"]) for it in items]
+    return [dict(xy=xy, zone=OVERPACK_ZONE, location=f"{OVERPACK_ZONE}-{i + 1}", fork=back_fork)
+            for i, xy in enumerate(storage_slots(cfg, OVERPACK_ZONE, levels=1))]
 
 
 def overpack_slots(spec: "ForkliftCellSpec", cfg: Dict) -> List[Tuple[float, float]]:
-    """봉인된 오버팩을 내려놓을 격리 저장 칸 (nav.overpack.slots_xy, 없으면 OVERPACK_ZONE 의 storage_slots)."""
-    slots = (spec.nav.get("overpack") or {}).get("slots_xy")
-    if slots:
-        return [(float(x), float(y)) for x, y in slots]
-    return storage_slots(cfg, OVERPACK_ZONE)
+    """봉인된 오버팩을 내려놓을 격리 저장 칸 좌표 목록."""
+    return [item["xy"] for item in overpack_slot_specs(spec, cfg)]
+
+
+def overpack_slot_fork(spec: "ForkliftCellSpec", cfg: Dict, slot_xy: Tuple[float, float]) -> str:
+    """격리 저장 칸 좌표에 맞는 포크 진입 방향 (뒷줄 +y, 앞줄 50도)."""
+    x, y = float(slot_xy[0]), float(slot_xy[1])
+    for item in overpack_slot_specs(spec, cfg):
+        if math.hypot(item["xy"][0] - x, item["xy"][1] - y) <= 0.5:
+            return str(item["fork"])
+    ov = spec.nav.get("overpack") or {}
+    return str(ov.get("front_storage_fork", "50")) if y < 7.6 else str(ov.get("storage_fork", "+y"))
 
 
 def stack_levels(spec: "ForkliftCellSpec") -> int:
@@ -162,20 +248,35 @@ def upper_heights(spec: "ForkliftCellSpec", handling) -> Dict[str, float]:
                 standoff=float(st.get("standoff_m", 1.80)))
 
 
-def choose_position(n_slots: int, levels: int, occupied, cursor: int) -> Tuple[int, int]:
-    """저장 순서 (칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥 ...) 에서 cursor 부터 처음 빈 (칸, 층). 다 찼으면 cursor 자리 (치우고 다시 씀).
+def choose_position(n_slots: int, levels: int, occupied, cursor: int, fixed=(), fifo=()) -> Tuple[int, int]:
+    """저장 순서 (칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥 ...) 에서 빈 (칸, 층).
 
+    fixed: 초기 시설 적재로 고정된 (칸, 층) — 절대 덮어쓰거나 비우지 않음.
+    fifo: 지게차가 적재한 (칸, 층) 을 오래된 순으로 나열. 빈 자리가 없을 때 가장 오래된 자리를 고릅니다.
     occupied: (칸, 층) 들. 2 층은 그 칸 바닥이 찼거나 바로 앞 차례 (바닥) 일 때만 고릅니다."""
-    total = max(1, int(n_slots)) * max(1, int(levels))
-    taken = {(int(s), int(lv)) for s, lv in occupied}
+    levels = max(1, int(levels))
+    total = max(1, int(n_slots)) * levels
+    fixed_set = {(int(s), int(lv)) for s, lv in (fixed or ())}
+    taken = {(int(s), int(lv)) for s, lv in (occupied or ())} | fixed_set
+    use_canonical = bool(fixed_set or fifo)
+    start = 0 if use_canonical else int(cursor)
     for k in range(total):
-        p = (int(cursor) + k) % total
+        p = (start + k) % total
         slot, level = divmod(p, levels)
         if (slot, level) in taken:
             continue
-        if level > 0 and (slot, level - 1) not in taken and k > 0:
+        if level > 0 and (slot, level - 1) not in taken and (use_canonical or k > 0):
             continue
         return slot, level
+    # 빈 자리가 모두 찼음 -> 초기 적재(fixed) 제외 가장 오래된 적재 칸(fifo)부터 재사용
+    for item in (fifo or ()):
+        pos = (int(item[0]), int(item[1]))
+        if 0 <= pos[0] < int(n_slots) and 0 <= pos[1] < levels and pos not in fixed_set:
+            return pos
+    for k in range(total):
+        pos = divmod((int(cursor) + k) % total, levels)
+        if pos not in fixed_set:
+            return pos
     return divmod(int(cursor) % total, levels)
 
 
@@ -188,16 +289,44 @@ def fork_vector(fork) -> Tuple[float, float]:
     return math.cos(a), math.sin(a)
 
 
-def slot_count(cfg: Dict, grade: str) -> int:
-    return len(storage_slots(cfg, grade))
+def slot_count(cfg: Dict, grade: str, levels: int = 2) -> int:
+    return len(storage_slots(cfg, grade, levels=levels))
 
 
-def drop_config(cfg: Dict) -> Dict:
+def storage_zone_and_location(cfg: Dict, zone: str, xy: Tuple[float, float], fallback_slot: int,
+                              tol_m: float = 0.55) -> Tuple[str, str]:
+    """저장 구역 바닥 구획(floor_slot_markers_xy) 번호 기준 (실제 구역, 위치 이름) (예: ('A','A-3'), ('Q2','Q2-3'))."""
+    zones = cfg.get("storage_zones") or {}
+    z_in = str(zone).upper()
+    search = [z_in]
+    if z_in.startswith("Q"):
+        search.extend(z for z in sorted(zones) if str(z).upper().startswith("Q") and str(z).upper() != z_in)
+    x, y = float(xy[0]), float(xy[1])
+    best: Optional[Tuple[float, str, int]] = None
+    for zname in search:
+        zcfg = zones.get(zname) or {}
+        markers = zcfg.get("floor_slot_markers_xy") or zcfg.get("slots_xy") or []
+        for idx, pt in enumerate(markers):
+            d = math.hypot(x - float(pt[0]), y - float(pt[1]))
+            if d <= float(tol_m) and (best is None or d < best[0]):
+                best = (d, zname, idx)
+    if best is not None:
+        _, zname, idx = best
+        return zname, f"{zname}-{idx + 1}"
+    return z_in, f"{z_in}-{int(fallback_slot) + 1}"
+
+
+def storage_location_name(cfg: Dict, zone: str, xy: Tuple[float, float], fallback_slot: int, tol_m: float = 0.55) -> str:
+    """저장 구역 바닥 구획(floor_slot_markers_xy) 번호 기준 위치 이름 (예: A-3, B-3, Q1-1, Q2-3)."""
+    return storage_zone_and_location(cfg, zone, xy, fallback_slot, tol_m=tol_m)[1]
+
+
+def drop_config(cfg: Dict, levels: int = 2) -> Dict:
     """지게차 계획기에 넘길 시설 설정: 청정 저장 구역 (A, B) 의 slots_xy 를 storage_slots 로 바꾼 사본 (시설 USD 는 그대로)."""
     zones = dict(cfg["storage_zones"])
     for grade in GRADES:
         if grade in zones:
-            zones[grade] = dict(zones[grade], slots_xy=[list(s) for s in storage_slots(cfg, grade)])
+            zones[grade] = dict(zones[grade], slots_xy=[list(s) for s in storage_slots(cfg, grade, levels=levels)])
     return dict(cfg, storage_zones=zones)
 
 
@@ -417,7 +546,7 @@ class Missions:
             po.Step(po.GOTO, dest=self.home, label=f"{self.home.name} 로"),
         ]
 
-    def overpack(self, dock_xy, slot: int, slot_xy, zone: str = OVERPACK_ZONE):
+    def overpack(self, dock_xy, slot: int, slot_xy, zone: str = OVERPACK_ZONE, storage_fork: Optional[str] = None):
         """오버팩 셀 출구 도크 (롤러 위, 높이 pallet_surface_z_m) 의 봉인된 오버팩 팔레트를 격리 저장 칸 slot (slot_xy) 으로.
 
         도크 앞에 서면 OVERPACK_READY 를 알립니다 (부른 쪽이 오버팩 묶음을 kinematic · 충돌 끔으로, 레인 끝 막음판의 충돌을 끔).
@@ -426,7 +555,8 @@ class Missions:
         ov = self.spec.nav.get("overpack") or {}
         pick = self.pickup("overpack_exit", dock_xy, str(ov.get("fork", "-x")))
         run_in = ov.get("storage_run_in_m")
-        drop = self.drop(f"storage_{zone.lower()}{slot + 1}", slot_xy, str(ov.get("storage_fork", "+y")),
+        s_fork = str(storage_fork) if storage_fork is not None else overpack_slot_fork(self.spec, self.zones, slot_xy)
+        drop = self.drop(f"storage_{zone.lower()}{slot + 1}", slot_xy, s_fork,
                          **({} if run_in is None else dict(run_in_m=float(run_in))))
         payload = dict(grade="Q", zone=zone, slot_index=int(slot))
         steps = [
@@ -556,6 +686,8 @@ class ForkliftCell:
             self._remember(path, deck=False)
             level += 1
         self.storage: Dict[Tuple[str, int, int], Dict] = {}     # (구역, 칸, 층 0 바닥 / 1 = 2 층) -> 묶음
+        self.cleared_storage: List[Dict] = []                   # 만재 교체(FIFO)로 반출·폐기 처리된 묶음 장부 (DB 폐기 완료 반영용)
+        self._place_seq = 0                                     # 오래된 적재 순(FIFO) 추적을 위한 단조 증가 번호
         self.reserved: set = set()                              # 정해졌지만 아직 내려놓지 않은 (구역, 칸, 층)
         self.serial_of: Optional[Callable[[str], Optional[str]]] = None   # 드럼 경로 -> 일련번호 (line_runtime 이 넣음)
         self._storage_sent: Optional[Tuple[str, float]] = None  # 마지막으로 보낸 저장 칸 장부 (내용, 시각)
@@ -691,14 +823,17 @@ class ForkliftCell:
 
     # ------------------------------------------------------------------ 격자 (지금 놓인 팔레트)
     def _obstacle_rects(self) -> List[Tuple[float, float, float, float]]:
-        h = 0.5 * self.spec.pallet.size + float(self.spec.nav.get("pallet_margin_m", 0.05))
+        margin = float(self.spec.nav.get("pallet_margin_m", 0.05))
+        h_std = 0.5 * self.spec.pallet.size + margin
+        h_ovp = 0.5 * float((self.spec.nav.get("overpack") or {}).get("pallet_size_m", 1.14)) + margin
         out = []
         for bundle in list(self.docks.values()) + list(self.storage.values()) + list(self.dispensed or []):
             if bundle is not None and bundle is not self.carried:
                 x, y = bundle["xy"]
+                h = h_ovp if bundle.get("rigid") else h_std
                 out.append((x - h, y - h, x + h, y + h))
         if self.stack:
-            out.append((self.stack_xy[0] - h, self.stack_xy[1] - h, self.stack_xy[0] + h, self.stack_xy[1] + h))
+            out.append((self.stack_xy[0] - h_std, self.stack_xy[1] - h_std, self.stack_xy[0] + h_std, self.stack_xy[1] + h_std))
         return out
 
     def _refresh_obstacles(self) -> None:
@@ -739,7 +874,9 @@ class ForkliftCell:
             self.notify(f"[intake] 팔레트 교체: Load {grade} (드럼 {sorted(indices)}) -> nuclear_manager 에게 Forklift C 임무를 청함")
             return dict(zone=grade, slot=None, by="nuclear_manager")
         levels = stack_levels(self.spec)
-        slot, level = choose_position(slot_count(self.cfg, grade), levels, self.occupied_levels(grade), self.slot_cursor[grade])
+        fixed = preoccupied_levels(self.cfg, grade, levels=levels)
+        slot, level = choose_position(slot_count(self.cfg, grade, levels=levels), levels, self.occupied_levels(grade),
+                                      self.slot_cursor[grade], fixed=fixed, fifo=self.fifo_levels(grade))
         self.slot_cursor[grade] = slot * levels + level + 1
         self._assign_slot(grade, slot, level)
         self.pending[grade] = dict(job=job, indices=list(indices), slot=slot, level=level, requested_at=self._last_t)
@@ -749,22 +886,51 @@ class ForkliftCell:
         return dict(zone=grade, slot=slot, level=level)
 
     def occupied_levels(self, zone: str) -> List[Tuple[int, int]]:
-        """구역의 찬 (칸, 층): 놓인 것 + 정해져 지게차가 가져가는 중인 것."""
-        return sorted({(s, lv) for z, s, lv in list(self.storage) + list(self.reserved) if z == zone})
+        """구역의 찬 (칸, 층): 초기 시설 적재 + 지게차가 놓은 것 + 정해져 지게차가 가져가는 중인 것."""
+        occ = {(s, lv) for z, s, lv in list(self.storage) + list(self.reserved) if z == zone}
+        if zone in GRADES:
+            occ |= set(preoccupied_levels(self.cfg, zone, levels=stack_levels(self.spec)))
+        return sorted(occ)
+
+    def fifo_levels(self, zone: str) -> List[Tuple[int, int]]:
+        """초기 적재 제외, 지게차가 직접 적재한 (칸, 층) 을 오래된 순으로 돌려줍니다."""
+        items = [((s, lv), int(b.get("placed_seq", 0))) for (z, s, lv), b in self.storage.items() if z == zone]
+        items.sort(key=lambda kv: kv[1])
+        return [pos for pos, _ in items]
+
+    def _front_blocker_slots(self, zone: str, slot: int) -> List[int]:
+        """뒷줄 칸(slot) 에 다시 진입할 때 같은 열 통로 쪽에 서서 진입을 막는 앞줄 칸 인덱스 목록."""
+        if zone in GRADES:
+            slots = storage_slots(self.cfg, zone, levels=stack_levels(self.spec))
+            entry_y = float(self.cfg["storage_zones"][zone]["entry_xy"][1])
+        else:
+            slots = overpack_slots(self.spec, self.cfg)
+            entry_y = float(self.cfg["storage_zones"][OVERPACK_ZONE]["entry_xy"][1])
+        if not 0 <= slot < len(slots):
+            return []
+        tx, ty = slots[slot]
+        t_dist = abs(ty - entry_y)
+        return [i for i, (ox, oy) in enumerate(slots)
+                if i != slot and abs(ox - tx) < 0.5 and abs(oy - entry_y) < t_dist - 0.5]
 
     def _assign_slot(self, grade: str, slot: int, level: int = 0) -> None:
         """교체 팔레트를 내려놓을 칸 · 층이 정해짐: 그 자리의 이전 팔레트를 지게차가 가기 전에 치웁니다 (부딪히지 않게).
-        바닥을 다시 쓰면 그 위 2 층도 치웁니다."""
+        바닥을 다시 쓰면 그 위 2 층도 치우고, 뒷줄 칸을 다시 쓸 때 같은 열 앞줄의 지게차 적재 팔레트도 함께 치웁니다."""
         self.reserved.add((grade, slot, level))
-        for lv in sorted({lv for z, s, lv in self.storage if z == grade and s == slot and lv >= level}, reverse=True):
-            old = self.storage.get((grade, slot, lv))
+        clear_targets = [(slot, lv) for lv in sorted({lv for z, s, lv in self.storage if z == grade and s == slot and lv >= level}, reverse=True)]
+        for blocker in self._front_blocker_slots(grade, slot):
+            for lv in sorted({lv for z, s, lv in self.storage if z == grade and s == blocker}, reverse=True):
+                clear_targets.append((blocker, lv))
+        for tgt_slot, lv in clear_targets:
+            old = self.storage.get((grade, tgt_slot, lv))
             if old is None or not self.spec.storage_clear:
                 continue
-            del self.storage[(grade, slot, lv)]
+            del self.storage[(grade, tgt_slot, lv)]
+            self._record_cleared(grade, tgt_slot, lv, old)
             self._stow_bundle(old)
             self.storage_cleared += 1
             self._grid_dirty = True
-            self.notify(f"[intake] 저장 구역 {grade} 칸 {slot}{' 2 층' if lv else ''} 의 이전 팔레트를 치웠습니다 (반출 대역)")
+            self.notify(f"[intake] 저장 구역 {grade} 칸 {tgt_slot}{' 2 층' if lv else ''} 의 이전 팔레트를 치웠습니다 (폐기 완료 처리)")
 
     def _dispatch(self) -> None:
         driver = self.rig.driver
@@ -772,16 +938,23 @@ class ForkliftCell:
             while self.requests:
                 req = self.requests.pop(0)
                 grade = req["grade"]                            # 사실만 알림: 적재 자리 · 저장 칸 목록 · 지금 찬 칸
+                lv = stack_levels(self.spec)
+                occ_lv = self.occupied_levels(grade)
+                fixed_lv = preoccupied_levels(self.cfg, grade, levels=lv)
+                fifo_lv = self.fifo_levels(grade)
                 driver.request("exchange", self._last_t or 0.0, grade=grade, indices=req["indices"], job=req["job"],
-                               dock_xy=list(self.dock_xy[grade]), slots=[list(xy) for xy in storage_slots(self.cfg, grade)],
-                               occupied=sorted({s for s, lv in self.occupied_levels(grade) if lv == 0}),
-                               levels=stack_levels(self.spec), occupied_levels=[list(p) for p in self.occupied_levels(grade)])
+                               dock_xy=list(self.dock_xy[grade]), slots=[list(xy) for xy in storage_slots(self.cfg, grade, levels=lv)],
+                               occupied=sorted({s for s, l in occ_lv if l == 0}),
+                               levels=lv, occupied_levels=[list(p) for p in occ_lv],
+                               fixed=[list(p) for p in fixed_lv], fifo=[list(p) for p in fifo_lv])
             while self._overpack_asks:
                 job = self._overpack_asks.pop(0)
                 slots = overpack_slots(self.spec, self.cfg)
+                fifo_slots = [s for s, _ in self.fifo_levels(OVERPACK_ZONE)]
                 job["request"] = driver.request("overpack", self._last_t or 0.0, unit=job["index"], drum=job.get("drum_index"),
                                                 dock_xy=list(job["dock_xy"]), zone=OVERPACK_ZONE, slots=[list(xy) for xy in slots],
-                                                occupied=sorted(s for s, _ in self.occupied_levels(OVERPACK_ZONE)))
+                                                occupied=sorted(s for s, _ in self.occupied_levels(OVERPACK_ZONE)),
+                                                fifo=fifo_slots)
                 self.notify(f"[intake] 오버팩 #{job['index']} (드럼 #{job.get('drum_index')}) 출구 도크 -> nuclear_manager 에게 "
                             f"Forklift C 임무를 청함 (격리 저장 {OVERPACK_ZONE})")
             if self.need_restock:
@@ -793,14 +966,17 @@ class ForkliftCell:
         while self.requests:
             req = self.requests.pop(0)
             grade, slot, level = req["grade"], int(req["slot"]), int(req.get("level", 0))
-            slot_xy = storage_slots(self.cfg, grade)[slot]
+            slot_xy = storage_slots(self.cfg, grade, levels=stack_levels(self.spec))[slot]
             self._mission_seq += 1
             driver.add(dict(kind="exchange", grade=grade, slot=slot, level=level, slot_xy=list(slot_xy),
                             dock_xy=list(self.dock_xy[grade]), id=f"EXCHANGE_{grade}-{self._mission_seq}"))
         while self._overpack_asks:
             job = self._overpack_asks.pop(0)
             slots = overpack_slots(self.spec, self.cfg)
-            slot = self.slot_cursor.get(OVERPACK_ZONE, 0) % len(slots)
+            occ = sorted(s for s, _ in self.occupied_levels(OVERPACK_ZONE))
+            fifo = self.fifo_levels(OVERPACK_ZONE)
+            slot, _ = choose_position(len(slots), 1, [(s, 0) for s in occ],
+                                      self.slot_cursor.get(OVERPACK_ZONE, 0), fifo=fifo)
             self.slot_cursor[OVERPACK_ZONE] = slot + 1
             self._assign_slot(OVERPACK_ZONE, slot)
             job["slot"] = slot
@@ -820,7 +996,7 @@ class ForkliftCell:
         kind = mission.get("kind")
         if kind == "exchange":
             grade, slot, level = str(mission["grade"]).upper(), int(mission["slot"]), int(mission.get("level", 0))
-            n = slot_count(self.cfg, grade)
+            n = slot_count(self.cfg, grade, levels=stack_levels(self.spec))
             if not 0 <= slot < n:
                 self.errors.append(f"manager 가 고른 저장 칸 {grade} {slot} 이 시설에 없음 (칸 {n} 개)")
             if not 0 <= level < stack_levels(self.spec):
@@ -911,26 +1087,50 @@ class ForkliftCell:
             self._publish_storage(time)
 
     # ------------------------------------------------------------------ 저장 칸 장부 (순찰 점검 목록)
+    def _bundle_manifest_entry(self, zone: str, slot: int, level: int, b: Dict) -> Dict:
+        x, y = b["xy"]
+        yaw = math.radians(float(b.get("yaw", 0.0)))
+        c, s = math.cos(yaw), math.sin(yaw)
+        drums = []
+        if b.get("rigid"):
+            drum_path = b.get("drum")
+            serial = self.serial_of(drum_path) if (drum_path and self.serial_of is not None) else None
+            if serial:
+                drums.append(dict(serial=str(serial), dx=0.0, dy=0.0))
+        else:
+            for item in b.get("items") or []:
+                if "dx" not in item or "path" not in item:
+                    continue
+                rx, ry = item["dx"] * c - item["dy"] * s, item["dx"] * s + item["dy"] * c
+                serial = self.serial_of(item["path"]) if self.serial_of is not None else None
+                drums.append(dict(serial=str(serial or ""), dx=round(rx, 3), dy=round(ry, 3)))
+        real_zone, loc = storage_zone_and_location(self.cfg, str(zone), (float(x), float(y)), int(slot))
+        return dict(zone=real_zone, slot=int(slot), location=loc, level=int(level),
+                    xy=[round(float(x), 3), round(float(y), 3)],
+                    z=round(float(b.get("z", 0.0)), 3), kind="overpack" if b.get("rigid") else "pallet", drums=drums)
+
+    def _record_cleared(self, zone: str, slot: int, level: int, b: Dict) -> None:
+        """만재로 치운(반출) 팔레트·오버팩의 드럼 일련번호를 기록해 DB 가 '폐기 완료' 로 갱신할 수 있게 합니다."""
+        entry = self._bundle_manifest_entry(zone, slot, level, b)
+        serials = tuple(sorted(d["serial"] for d in entry["drums"] if d.get("serial")))
+        if not serials:
+            return
+        if any(tuple(sorted(d["serial"] for d in prev["drums"] if d.get("serial"))) == serials for prev in self.cleared_storage):
+            return
+        self.cleared_storage.append(dict(zone=entry["zone"], location=entry["location"], kind=entry["kind"],
+                                         status="폐기 완료", drums=entry["drums"]))
+        if len(self.cleared_storage) > 200:
+            self.cleared_storage = self.cleared_storage[-200:]
+
     def storage_manifest(self) -> Dict:
         """지게차가 저장 구역에 놓은 것: 구역 · 칸 (storage_slots / overpack_slots 의 번호) · 층 · xy · 드럼.
 
         드럼은 일련번호와 팔레트 가운데 기준 세계 축 자리 (dx, dy). nuclear_manager 가 순찰 로봇의 점검 목록으로 바꿉니다."""
-        pallets = []
-        for (zone, slot, level), b in sorted(self.storage.items()):
-            x, y = b["xy"]
-            yaw = math.radians(float(b.get("yaw", 0.0)))
-            c, s = math.cos(yaw), math.sin(yaw)
-            drums = []
-            if not b.get("rigid"):
-                for item in b.get("items") or []:
-                    if "dx" not in item or "path" not in item:
-                        continue
-                    rx, ry = item["dx"] * c - item["dy"] * s, item["dx"] * s + item["dy"] * c
-                    serial = self.serial_of(item["path"]) if self.serial_of is not None else None
-                    drums.append(dict(serial=str(serial or ""), dx=round(rx, 3), dy=round(ry, 3)))
-            pallets.append(dict(zone=str(zone), slot=int(slot), level=int(level), xy=[round(float(x), 3), round(float(y), 3)],
-                                z=round(float(b.get("z", 0.0)), 3), kind="overpack" if b.get("rigid") else "pallet", drums=drums))
-        return dict(pallets=pallets)
+        pallets = [self._bundle_manifest_entry(zone, slot, level, b) for (zone, slot, level), b in sorted(self.storage.items())]
+        out = dict(pallets=pallets)
+        if self.cleared_storage:
+            out["cleared"] = list(self.cleared_storage)
+        return out
 
     def _publish_storage(self, time: float) -> None:
         """장부가 바뀌었거나 STORAGE_RESEND_S 가 지났으면 forklift/storage 로 (latched)."""
@@ -1083,19 +1283,27 @@ class ForkliftCell:
             self.reserved.discard((zone, slot, level))
             old = self.storage.pop((zone, slot, level), None)
             if old is not None and self.spec.storage_clear:
+                self._record_cleared(zone, slot, level, old)
                 self._stow_bundle(old)
                 self.storage_cleared += 1
-                self.notify(f"[intake] t={time:6.1f}s 저장 구역 {zone} 칸 {slot} 의 이전 팔레트를 치웠습니다 (반출 대역)")
+                self.notify(f"[intake] t={time:6.1f}s 저장 구역 {zone} 칸 {slot} 의 이전 팔레트를 치웠습니다 (폐기 완료 처리)")
             below = self.storage.get((zone, slot, level - 1)) if level > 0 else None
+            pre_below = (slot, level - 1) in preoccupied_levels(self.cfg, zone, levels=stack_levels(self.spec)) if level > 0 else False
             if level > 0:
-                if below is None:                               # 아래 팔레트가 없음 (대역이 치움 등): 바닥에 내려놓은 것으로
+                if below is None and not pre_below:             # 아래 팔레트가 없음 (대역이 치움 등): 바닥에 내려놓은 것으로
                     self.errors.append(f"저장 구역 {zone} 칸 {slot} 2 층: 아래 팔레트가 없어 바닥에 놓음")
                     level, bundle["floor"] = 0, 0.0
-                else:
+                elif below is not None:
                     bundle["floor"] = float(below.get("z", 0.0)) + float(bundle.get("rest", bundle["floor"]))
+                else:
+                    # 초기 시설 모형 팔레트(0.01 + 0.15 m) 위 2 층: 드럼 최상단 높이에 맞춤
+                    drum_h = float((self.spec.nav.get("storage_stack") or {}).get("drum_height_m", 0.884))
+                    bundle["floor"] = 0.01 + 0.15 + drum_h
             bundle.pop("rest", None)
             target = below["xy"] if below is not None else event.get("drop_xy")
             x, y = self._place(bundle, target)
+            self._place_seq += 1
+            bundle["placed_seq"] = self._place_seq
             self.storage[(zone, slot, level)] = bundle
             self.exchanges[bundle["grade"]] += 1
             job = self.pending.get(bundle["grade"], {})
@@ -1195,11 +1403,14 @@ class ForkliftCell:
             self.reserved.discard((zone, slot, 0))
             old = self.storage.pop((zone, slot, 0), None)
             if old is not None and self.spec.storage_clear:
+                self._record_cleared(zone, slot, 0, old)
                 self._stow_bundle(old)
                 self.storage_cleared += 1
-                self.notify(f"[intake] t={time:6.1f}s 격리 저장 {zone} 칸 {slot} 의 이전 오버팩을 치웠습니다 (반출 대역)")
+                self.notify(f"[intake] t={time:6.1f}s 격리 저장 {zone} 칸 {slot} 의 이전 오버팩을 치웠습니다 (폐기 완료 처리)")
             bundle["floor"] = 0.0
             x, y = self._place(bundle, event.get("drop_xy"))
+            self._place_seq += 1
+            bundle["placed_seq"] = self._place_seq
             self.storage[(zone, slot, 0)] = bundle
             self.overpacks_stored += 1
             self._end_stop(True)

@@ -194,7 +194,6 @@ class FacilityConveyorRouter:
         self.pallet_load_a = self._spawn_pallet("2x2_clean", "A", tuple(pz["load_a"]["center_xy"]), z=self.floor_z)
         self.pallet_load_b = self._spawn_pallet("2x2_clean", "B", tuple(pz["load_b"]["center_xy"]), z=self.floor_z)
         self.pallet_seating_sensors: Dict[str, bool] = {"A": True, "B": True}
-        self.buffer_b_pallet: Optional[MockupPalletState] = None
         self.empty_stack_remaining: int = int(pz["empty_pallet_stack"].get("initial_count", 8))
 
         self.exchange_queue: List[ForkliftExchangeTask] = []
@@ -578,14 +577,8 @@ class FacilityConveyorRouter:
 
         if task.stage == "PICK_FULL_PALLET":
             self.pallet_seating_sensors[g] = False
-            if g == "B":
-                task.full_pallet.xy = tuple(pz["buffer_b"]["center_xy"])
-                task.full_pallet.state = "AT_SOUTH_BUFFER"
-                self.buffer_b_pallet = task.full_pallet
-                self.exchange_history.append({"grade": g, "pallet_id": task.full_pallet.pallet_id, "step": "STEP1_TO_BUFFER"})
-            else:
-                task.full_pallet.state = "IN_TRANSIT"
-                self.exchange_history.append({"grade": g, "pallet_id": task.full_pallet.pallet_id, "step": "PICK_FULL_PALLET"})
+            task.full_pallet.state = "IN_TRANSIT"
+            self.exchange_history.append({"grade": g, "pallet_id": task.full_pallet.pallet_id, "step": "PICK_FULL_PALLET"})
             task.stage = "STEP2_REFILL_EMPTY"
             task.timer_remaining = 0.8
 
@@ -616,7 +609,6 @@ class FacilityConveyorRouter:
             if g == "A":
                 self.delivered_bay_a.append(task.full_pallet)
             else:
-                self.buffer_b_pallet = None
                 self.delivered_bay_b.append(task.full_pallet)
             self.exchange_history.append({"grade": g, "pallet_id": task.full_pallet.pallet_id, "step": "STEP3_DELIVER_BAY"})
             task.stage = "DONE"
@@ -1012,7 +1004,6 @@ class FacilityConveyorRouter:
                 "load_a": self.pallet_load_a.to_dict(),
                 "load_b": self.pallet_load_b.to_dict(),
                 "seating_sensors": dict(self.pallet_seating_sensors),
-                "buffer_b": self.buffer_b_pallet.to_dict() if self.buffer_b_pallet else None,
                 "overpack_in_cell": self.pallet_overpack.to_dict(),
                 "exiting_overpack": self.exiting_overpack_pallet.to_dict() if self.exiting_overpack_pallet else None,
                 "overpack_auto_supplied_count": self.overpack_auto_supplied_count,

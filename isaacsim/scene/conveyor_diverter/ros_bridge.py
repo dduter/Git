@@ -257,7 +257,9 @@ def camera_info(spec) -> Dict:
     from intake_inspection import gate_camera as gc
 
     fx, fy, cx, cy = (float(v) for v in gc.intrinsics(spec))
-    width, height = (int(v) for v in spec.resolution)
+    width, height = (int(v) for v in getattr(spec, "render_size", spec.resolution))     # 보내는 영상의 크기
+    scale = width / float(spec.resolution[0])            # INTAKE_CAMERA_RENDER: 화각은 같고 픽셀만 많음
+    fx, fy, cx, cy = fx * scale, fy * scale, cx * scale, cy * scale
     return dict(width=width, height=height, distortion_model="plumb_bob", d=[0.0] * 5,
                 k=[fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0],
                 r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],

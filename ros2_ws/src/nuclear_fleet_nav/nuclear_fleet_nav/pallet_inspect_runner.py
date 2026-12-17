@@ -347,7 +347,19 @@ class PalletInspectRunner:
                 view.look_at[1] - (1.0 if view.stand_xy[1] > view.look_at[1] else -1.0) * 0.34,
             )
             if scan is not None and is_slot_empty_in_scan(scan[1], pose, slot_xy):
-                return {"ok": False, "reason": "MISSING_PALLET"}
+                # 정지 직후 단일 스캔의 AMCL 미세 흔들림 오판을 막기 위해 새 스캔 1회 재확인
+                prev_t = scan[0]
+                wait_until = time.monotonic() + 0.45
+                while time.monotonic() < wait_until and self._allowed(goal_handle):
+                    with self._lock:
+                        cur_scan = self._scan
+                    if cur_scan is not None and cur_scan[0] > prev_t:
+                        scan = cur_scan
+                        break
+                    time.sleep(0.05)
+                pose = self.map_pose() or pose
+                if scan is not None and is_slot_empty_in_scan(scan[1], pose, slot_xy):
+                    return {"ok": False, "reason": "MISSING_PALLET"}
             mid_dist_m = math.hypot(view.look_at[0] - pose[0], view.look_at[1] - pose[1])
             return {"ok": True, "shift_m": [0.0, 0.0], "error_m": 0.0, "mid_dist_m": round(mid_dist_m, 4), "pan_tilt": True}
         stand_m = math.dist(view.stand_xy, view.look_at)
@@ -787,7 +799,7 @@ class PalletInspectRunner:
             alarm_cnt = int((resp or {}).get("alarm", 1))
             if alarm_cnt > 0:
                 verdict = str(rep.get("verdict") or "LABEL_CHECK")
-                alert_type = "LABEL_CHECK" if verdict in ("READ_UNCONFIRMED", "LABEL_MISMATCH", "NO_PHOTO") else verdict
+                alert_type = "LABEL_CHECK" if verdict in ("LABEL_MISMATCH", "NO_PHOTO") else verdict
                 sev = str(rep.get("severity") or "MEDIUM")
                 snaps = rep.get("snapshot_paths") or []
                 self.node._publish_patrol_alert(alert_type, zone, sev, summary, str(snaps[-1]) if snaps else "")
@@ -873,7 +885,7 @@ class PalletInspectRunner:
             verdict = "LABEL_MISMATCH"
             rec_action = "VERIFY_DRUM_LABEL"
         else:
-            verdict = "READ_UNCONFIRMED"
+            verdict = "LABEL_CHECK"
             rec_action = "RECHECK_VIEWPOINT"
 
         snap_path = str(state["photos"][-1]) if state["photos"] else ""
@@ -909,9 +921,12 @@ class PalletInspectRunner:
         if report["status"] == "OK":
             return 0
         if dose_info is not None and not dose_info["ok"]:
+            dose_atype = str(dose_info["alert_type"] or "GRADE_MISMATCH")
+            if dose_atype in ("QUARANTINE_TRANSFER_REQUIRED", "DOSE_DRIFT"):
+                dose_atype = "GRADE_MISMATCH"
             self.node._publish_patrol_alert(
-                dose_info["alert_type"], zone, dose_info["severity"], dose_info["summary"], snap_path)
-            self.node._audit(dose_info["alert_type"], zone, dose_info["summary"])
+                dose_atype, zone, dose_info["severity"], dose_info["summary"], snap_path)
+            self.node._audit(dose_atype, zone, dose_info["summary"])
         if state.get("fail") == "MISSING_PALLET":
             self.node._publish_patrol_alert("MISSING_PALLET", zone, "HIGH", text, snap_path)
         elif label_problems or report["missing"]:

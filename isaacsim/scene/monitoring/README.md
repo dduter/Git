@@ -117,7 +117,7 @@ ROS_DOMAIN_ID=129 ros2 launch nuclear_intake intake.launch.py             # 셸 
 
 | 공정 | 단계 | 판단 근거 | 사진 |
 | --- | --- | --- | --- |
-| 적재 | grade | 라벨 판독 종류 -> 등급 (중준위 A, 저준위 B, 못 읽으면 투입 정보의 등급), 자리, 집는 자리(Cam2 / 시뮬레이터 자세), 무게, 시도 | – |
+| 적재 | grade | 라벨 판독 종류 -> 등급 (저준위 A, 중준위 B, 못 읽으면 투입 정보의 등급), 자리, 집는 자리(Cam2 / 시뮬레이터 자세), 무게, 시도 | – |
 | | palletize | 시험 들기 ≥ `min_lift_m`, 놓은 자리 오차 ≤ `place_tolerance_m`, 높이 오차 ± 30 mm, 기울기 < 3 도 (`config/diverter.yaml` 의 palletizer) | 팔레트 위 카메라 (놓은 뒤) |
 | | exchange | Forklift B 가 들었음 / 저장 구역 칸, 함께 나간 드럼 (대역 교체면 반출) | – |
 | 재포장 | stand | 테두리 둘레 비율, 원 맞춤 반지름 · 잔차, 윗면 기울기, 상한 테두리 -> 공구 회전, 키 줄어듦 -> 낮춰 잡음, 발자국 -> 안벽과 틈 ≥ `min_margin_m`, 넣는 자리 옮김, 놓는 방법 | 받침 위 상단 카메라 |

@@ -294,16 +294,6 @@ pallet_zones:
     seating_sensor_xy: [15.60, 19.21]
     refill_approach_dir: "+y"
     refill_approach_xy: [15.60, 13.41]
-  buffer_a:
-    display_name: "임시 거치 A (Load A 남쪽 0.70m)"
-    center_xy: [13.60, 16.39]
-    grade: "A"
-    edge_gap_from_load_m: 0.70
-  buffer_b:
-    display_name: "임시 거치 B (Load B 남쪽 0.70m)"
-    center_xy: [15.60, 16.39]
-    grade: "B"
-    edge_gap_from_load_m: 0.70
   empty_pallet_stack:
     display_name: "빈 팔레트 보충 스택 (Clean NE Corner)"
     center_xy: [22.30, 21.20]
@@ -311,7 +301,7 @@ pallet_zones:
     dispense_xy: [22.30, 19.65]
 
 pallet_lanes:
-  pallet_surface_z_m: 0.25
+  pallet_surface_z_m: 0.09
   lane_width_m: 1.40
   speed_mps: 0.45
   south_overpack_lane:

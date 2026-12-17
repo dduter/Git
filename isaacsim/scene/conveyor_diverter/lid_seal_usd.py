@@ -219,6 +219,10 @@ def _attach_lid_stand(stage, seal: ls.SealSpec) -> Dict:
 def _attach_robot(stage, seal: ls.SealSpec, here: Path) -> Dict:
     if not P3020_USD.is_file():
         raise FileNotFoundError(f"ARM #3 USD 가 없습니다: {P3020_USD} (bash isaacsim/doosan_p3020/sim/flange_bolt.sh --import)")
+    # 시설 USD 의 모형 ARM #3 (캐시된 NVIDIA Kawasaki 에셋이 있으면 생성됨) 은 실제 ARM #3 과 같은 자리라 끕니다
+    ph = stage.GetPrimAtPath("/World/Facility/TeammateRobots/ARM3_KawasakiLidSealer")
+    if ph and ph.IsValid():
+        ph.SetActive(False)
     x, y, z = seal.robot_base
     robot = _reference(stage, seal.robot_path, P3020_USD, here, (x, y, z))
     roots = [p for p in Usd.PrimRange(robot) if p.HasAPI(UsdPhysics.ArticulationRootAPI)]

@@ -54,8 +54,8 @@ def _find_workspace_root() -> Path:
 
 
 class PatrolManagerNode(Node):
-    def __init__(self) -> None:
-        super().__init__("manager", namespace="/patrol")
+    def __init__(self, **kwargs) -> None:
+        super().__init__("manager", namespace="/patrol", **kwargs)
 
         ws_root = _find_workspace_root()
         self.declare_parameter("sim_namespace", pt.DEFAULT_SIM_NAMESPACE)
@@ -74,6 +74,9 @@ class PatrolManagerNode(Node):
         # true: 중앙 매니저의 시설 비상정지 값을 한 번 받기 전까지 출발 금지.
         # false(기본): 퍼블리셔(중앙 매니저)가 보이는데 값을 아직 못 받았을 때만 출발 금지 (단독 시연 허용).
         self.declare_parameter("require_facility_estop", False)
+        use_sim_time_on = bool(self.get_parameter("use_sim_time").value)
+        # 시뮬레이션(use_sim_time=true)에서는 매 실행이 새 세션이므로 이전 종료 시 남은 래치 파일을 복구하지 않습니다.
+        self.declare_parameter("restore_estop_latch", not use_sim_time_on)
 
         sim_ns = str(self.get_parameter("sim_namespace").value)
         nav_status_topic = str(self.get_parameter("navigator_status_topic").value)
@@ -107,7 +110,10 @@ class PatrolManagerNode(Node):
         self.run_active: bool = False
         self.estop_latched: bool = False
         self.estop_reason: str = ""
-        self._restore_estop_latch()
+        if bool(self.get_parameter("restore_estop_latch").value):
+            self._restore_estop_latch()
+        else:
+            self._clear_estop_latch_locked()
         # 중앙 시설 비상정지(/patrol/sim/facility_estop, 래치). 켜져 있으면 순찰 리셋 여부와 무관하게 출발 금지.
         self.facility_estop_active: bool = False
         self.facility_estop_known: bool = False
@@ -576,8 +582,11 @@ class PatrolManagerNode(Node):
 
         if verdict.get("status") == "ALARM":
             snaps = verdict.get("snapshot_paths") or []
+            atype = str(verdict.get("verdict") or "INSPECTION_ALARM")
+            if atype in ("QUARANTINE_TRANSFER_REQUIRED", "DOSE_DRIFT"):
+                atype = "GRADE_MISMATCH"
             self._record_alert(
-                str(verdict.get("verdict") or "INSPECTION_ALARM"),
+                atype,
                 str(verdict.get("zone_id") or ""),
                 str(verdict.get("severity") or "MEDIUM"),
                 str(verdict.get("summary") or ""),
@@ -596,24 +605,36 @@ class PatrolManagerNode(Node):
         dose_msvh: Optional[float] = None,
         source: str = "PATROL",
     ) -> None:
-        rec = {
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "alert_type": alert_type,
-            "source": str(source).upper(),
-            "zone_id": zone_id,
-            "severity": severity,
-            "summary": summary,
-            "snapshot_path": snapshot_path,
-            "dose_msvh": dose_msvh,
-        }
+        now_m = time.monotonic()
+        norm_sum = str(summary or "").strip()
         with self._lock:
+            for prev in list(self.recent_alerts)[:6]:
+                if (
+                    norm_sum
+                    and str(prev.get("zone_id") or "") == zone_id
+                    and str(prev.get("summary") or "").strip() == norm_sum
+                    and (now_m - float(prev.get("_mono", 0.0))) <= 5.0
+                ):
+                    return
+            rec = {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "alert_type": alert_type,
+                "source": str(source).upper(),
+                "zone_id": zone_id,
+                "severity": severity,
+                "summary": summary,
+                "snapshot_path": snapshot_path,
+                "dose_msvh": dose_msvh,
+                "_mono": now_m,
+            }
             self.recent_alerts.appendleft(rec)
+        pub_rec = {k: v for k, v in rec.items() if k != "_mono"}
         try:
             with self.alert_log_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                f.write(json.dumps(pub_rec, ensure_ascii=False) + "\n")
         except OSError:
             pass
-        self.alerts_pub.publish(String(data=json.dumps(rec, ensure_ascii=False)))
+        self.alerts_pub.publish(String(data=json.dumps(pub_rec, ensure_ascii=False)))
 
     # ------------------------------------------------------------------
     # 4 Hz Control Heartbeat & 1 Hz Aggregated Status Loop

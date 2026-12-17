@@ -17,9 +17,9 @@ const LABEL_STATUS = {
   RETAKE: ["warning", "!", "RETAKE · 다시 찍기"],
 };
 const ROUTE = {
-  straight: ["good", "✓", "직진 · 로봇 픽업"],
+  straight: ["good", "✓", "본선 · 로봇 픽업"],
   decon: ["serious", "⚠", "제염 부스"],
-  divert: ["critical", "✕", "우회 터널"],
+  divert: ["critical", "✕", "오버팩"],
 };
 const STATE = { on_belt: "투입됨", inspecting: "검사 중", judged: "게이트 판정", done: "라인 통과" };
 const LANES = ["low", "intermediate", "unknown"];
@@ -112,14 +112,13 @@ function renderTiles() {
     `<div class="tile"><div class="label">${dot}${esc(label)}</div><div class="value">${value}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>`;
   const dot = (lane) => `<span class="kdot k-${lane}" aria-hidden="true"></span>`;
   document.getElementById("tiles").innerHTML = [
-    tile("검사한 드럼", s.drums),
+    tile("전체 반입 드럼", s.drums),
     tile("저준위", s.lanes.low || 0, "", dot("low")),
     tile("중준위", s.lanes.intermediate || 0, "", dot("intermediate")),
-    tile("판독 실패 · 대기", s.lanes.unknown || 0, `PASS 아닌 판독 ${s.label_other || 0}`, dot("unknown")),
-    tile("외형 이상", s.damaged || 0, `겉면 오염 ${s.contaminated || 0}`),
-    tile("직진", (s.routes || {}).straight || 0, "로봇 픽업"),
+    tile("판독 실패 · 대기", s.lanes.unknown || 0, "", dot("unknown")),
+    tile("외형 이상", s.damaged || 0),
+    tile("오버팩", (s.routes || {}).divert || 0, "첫 분기"),
     tile("제염", (s.routes || {}).decon || 0, "둘째 분기"),
-    tile("우회", (s.routes || {}).divert || 0, "첫 분기"),
   ].join("");
 }
 
@@ -214,7 +213,7 @@ function renderFocus() {
   const el = document.getElementById("focus");
   const d = focusDrum();
   if (!d) {
-    el.innerHTML = `<div class="card empty">아직 드럼이 없습니다. 시뮬레이터에서 반입 라인을 재생하거나 <code>monitor_server.py --replay</code> 로 지난 기록을 보세요.</div>`;
+    el.innerHTML = `<div class="card empty">반입이 시작되면 검사 결과와 영상이 출력됩니다.</div>`;
     return;
   }
   const L = d.label || {};
@@ -292,8 +291,8 @@ function renderTable() {
 // 실행부의 monitor_taps.py 가 보낸 단계(step)마다 판단 근거(잰 값 · 기준 · 판정)와 그 단계에서 찍은 사진을 보여 줍니다.
 const TABS = ["classify", "pallet", "repack"];
 const STEPS = {
-  pallet: [["grade", "팔레트 · 자리 정하기"], ["palletize", "ARM #1 집어 놓기"], ["exchange", "팔레트 교체 · 보관"]],
-  repack: [["stand", "받침 위 카메라 · 집을 자리"], ["overpack", "오버팩 위 카메라 · 구멍 방위"], ["pack", "ARM #2 오버팩에 넣기"],
+  pallet: [["grade", "팔레트 · 자리 정하기"], ["palletize", "ARM #1 집어 놓기"], ["exchange", "팔레트 보충 · 보관"]],
+  repack: [["stand", "핫셀 상단 카메라 · 잡을 자리"], ["overpack", "오버팩 위 카메라 · 구멍 방위"], ["pack", "ARM #2 오버팩에 넣기"],
            ["lid_view", "덮개 받침 카메라 · 볼트 방위"], ["lid_turn", "덮개 돌릴 각"], ["lid", "ARM #2 덮개 덮기"],
            ["bolt_view", "ARM #3 손목 카메라 · 볼트 좌표"], ["bolts", "ARM #3 볼트 체결"]],
 };
@@ -306,8 +305,8 @@ const STAGE_STATUS = {
 };
 const STOPPED_BY = { torque: "토크 감지", depth: "깊이 도달", turns: "회전 수 도달", timeout: "시간 초과" };
 const STAGE_EMPTY = {
-  pallet: "아직 직진(로봇 픽업)으로 간 드럼이 없습니다. ARM #1 이 드럼을 집기 시작하면 여기에 판단 근거와 팔레트 사진이 쌓입니다.",
-  repack: "아직 우회 터널(재포장)로 간 드럼이 없습니다. 받침에 서면 상단 카메라 사진부터 쌓입니다.",
+  pallet: "본선 컨베이어 벨트로 이동한 드럼이 없습니다. 로봇이 드럼을 옮기면 판단 근거와 팔레트 사진이 출력됩니다.",
+  repack: "핫셀로 이동한 드럼이 없습니다. 핫셀에 도착하면 상단 카메라 사진부터 출력됩니다.",
 };
 
 function inStage(d, stage) {
@@ -330,7 +329,7 @@ function stageFocus(stage) {          // 고정한 드럼, 아니면 이 공정�
 }
 function stageBadge(d, stage) {
   const st = d.stages && d.stages[stage];
-  if (!st || !st.status) return badge("neutral", "…", stage === "pallet" ? "ARM #1 대기" : "재포장 대기");
+  if (!st || !st.status) return badge("neutral", "…", stage === "pallet" ? "로봇 작업 대기" : "오버팩 대기");
   const [k, i, t] = STAGE_STATUS[st.status] || ["neutral", "?", st.status];
   return badge(k, i, t);
 }
@@ -371,7 +370,7 @@ function boltTable(data) {           // 볼트 체결: 볼트마다 멈춘 이�
 }
 function stepBlock(name, label, step, n) {
   if (!step) {
-    return `<li class="step pending"><div class="step-head"><span class="step-no">${n}</span><b>${esc(label)}</b><span class="state">아직</span></div></li>`;
+    return `<li class="step pending"><div class="step-head"><span class="step-no">${n}</span><b>${esc(label)}</b><span class="state">대기</span></div></li>`;
   }
   const [k, i, t] = step.ok === true ? ["good", "✓", "통과"] : step.ok === false ? ["critical", "✕", "기준 밖"] : ["neutral", "·", "진행 · 참고"];
   const photos = (step.photos || []).map(photoFig).join("");
@@ -418,7 +417,7 @@ function worstViews(d, count) {      // 파손을 정한 배율(형상, 없으�
 function whySection(d, stage) {
   if (stage === "pallet") {
     const pics = labelEvidence(d);
-    return `<section><h3>왜 적재로 왔나 · 어느 팔레트인가</h3>${gateReasons(d)}
+    return `<section><h3>적재 분기 사유 · 배정 팔레트</h3>${gateReasons(d)}
       <p class="hint">팔레트 등급은 라벨 판독 종류로 정합니다 (저준위 → Load A, 중준위 → Load B). 읽지 못하면 투입 정보의 등급을 씁니다.</p>
       ${pics ? `<div class="photos">${pics}</div>` : ""}</section>`;
   }
@@ -427,8 +426,8 @@ function whySection(d, stage) {
     const cap = `${viewName(v)} · ${shape}색 ${ratioText(v.ratio)}${v.flag ? " 이상" : ""}`;
     return photoFig({ url: v.map || v.capture, caption: `${v.map ? "이상 맵" : "카메라 원본"}: ${cap}` });
   }).join("");
-  return `<section><h3>왜 재포장으로 왔나</h3>${gateReasons(d)}
-    <p class="hint">형상(깊이) 배율이 임계값을 넘으면 파손, 형상은 정상이고 색만 넘으면 겉면 오염입니다. 파손 드럼은 우회 터널로 가 오버팩에 담깁니다.</p>
+  return `<section><h3>오버팩 분기 사유</h3>${gateReasons(d)}
+    <p class="hint">형상(깊이) 배율이 임계값을 넘으면 파손, 형상은 정상이고 색만 넘으면 겉면 오염입니다. 파손 드럼은 핫셀로 이동해 오버팩에 담깁니다.</p>
     ${views ? `<div class="photos">${views}</div>` : ""}</section>`;
 }
 
@@ -449,7 +448,7 @@ function renderStageFocus(stage) {
       </div>
     </header>
     ${whySection(d, stage)}
-    <section><h3>${stage === "pallet" ? "적재 단계별 판단 근거" : "재포장 단계별 판단 근거"}</h3>${stepsList(d, stage)}</section>
+    <section><h3>${stage === "pallet" ? "적재 단계별 판단 근거" : "오버팩 단계별 판단 근거"}</h3>${stepsList(d, stage)}</section>
     ${truthLine(d)}
   </article>`;
 }
@@ -487,21 +486,19 @@ function renderStageTiles(stage) {
     const p = s.pallet || { grades: {} };
     const ex = (S.yard || {}).exchanges || {};
     document.getElementById("tiles-pallet").innerHTML = [
-      tile("직진 (로봇 픽업)", (s.routes || {}).straight || 0, "게이트 판정"),
-      tile("팔레트에 올림", p.on || 0, `Load A ${(p.grades || {}).A || 0} · Load B ${(p.grades || {}).B || 0}`),
-      tile("ARM #1 작업 중", p.working || 0),
+      tile("본선", (s.routes || {}).straight || 0),
       tile("잡지 못함 · 놓지 못함", p.failed || 0),
-      tile("팔레트 교체", (ex.A || 0) + (ex.B || 0), (S.yard || {}).forklift ? "Forklift C" : "대역"),
+      tile("팔레트 보충", (ex.A || 0) + (ex.B || 0)),
       tile("저장 구역 보관", p.stored || 0, "드럼 수"),
     ].join("");
   } else {
     const r = s.repack || {};
     document.getElementById("tiles-repack").innerHTML = [
-      tile("우회 (재포장)", (s.routes || {}).divert || 0, "게이트 판정"),
-      tile("받침에 도착", r.arrived || 0),
-      tile("오버팩에 넣음", r.packed || 0, `대역 ${r.stand_in || 0}`),
+      tile("오버팩", (s.routes || {}).divert || 0),
+      tile("핫셀 도착", r.arrived || 0),
+      tile("오버팩 완료", r.packed || 0),
       tile("볼트 체결 완료", r.sealed || 0),
-      tile("체결 문제", r.problem || 0),
+      tile("볼트 체결 실패", r.problem || 0),
     ].join("");
   }
 }
@@ -515,25 +512,24 @@ function renderYard() {               // Load A · B 팔레트의 자리 (2 x 2)
     for (let s = 0; s < slots; s += 1) {
       const idx = (occ[g] || {})[String(s)];
       cells.push(idx != null
-        ? `<button type="button" class="slot full" data-stage="pallet" data-drum="${idx}" title="자리 ${s}: 드럼 #${idx}"><span class="slot-no">${s}</span>#${idx}</button>`
-        : `<div class="slot"><span class="slot-no">${s}</span>빈 자리</div>`);
+        ? `<button type="button" class="slot full" data-stage="pallet" data-drum="${idx}" title="드럼 #${idx}">#${idx}</button>`
+        : `<div class="slot"></div>`);
     }
     const n = Object.keys(occ[g] || {}).length;
-    return `<div class="pallet"><h3><span class="kdot k-${g === "A" ? "low" : "intermediate"}" aria-hidden="true"></span>Load ${g}
-      <span class="muted">${g === "A" ? "저준위" : "중준위"} · ${n}/${slots} · 교체 ${(y.exchanges || {})[g] || 0} 번</span></h3>
+    return `<div class="pallet"><h3><span class="kdot k-${g === "A" ? "low" : "intermediate"}" aria-hidden="true"></span>${g === "A" ? "저준위" : "중준위"}
+      <span class="muted">보충 ${(y.exchanges || {})[g] || 0} 번</span></h3>
       <div class="slots">${cells.join("")}</div></div>`;
   };
   const stored = (y.storage || []).slice().reverse().map((p) => `<li>저장 구역 ${esc(p.zone)} 칸 ${esc(p.slot)}: ${
     (p.drums || []).map((i) => `<button type="button" class="link" data-stage="pallet" data-drum="${i}">#${i}</button>`).join(" ")}</li>`).join("");
   document.getElementById("yard").innerHTML = `<div class="pallets">${pallet("A")}${pallet("B")}</div>
-    <div class="storage"><h3>저장 구역에 둔 팔레트</h3>${stored ? `<ul>${stored}</ul>` : `<p class="hint">아직 없음</p>`}
-    <p class="hint">자리 번호는 ARM #1 이 채우는 순서의 번호입니다 (J1 회전이 큰 자리부터).</p></div>`;
+    <div class="storage"><h3>저장고 적재 팔레트</h3>${stored ? `<ul>${stored}</ul>` : `<p class="hint">없음</p>`}</div>`;
 }
 
 function stageLink(d) {               // 분류 탭의 게이트 판정에서 다음 공정으로
   const go = (stage, text) => `<button type="button" class="ghost" data-goto="${stage}" data-drum="${d.drum}">${text}</button>`;
   if (inStage(d, "pallet")) return `<p class="hint">${go("pallet", "적재 단계 보기 →")}</p>`;
-  if (inStage(d, "repack")) return `<p class="hint">${go("repack", "재포장 단계 보기 →")}</p>`;
+  if (inStage(d, "repack")) return `<p class="hint">${go("repack", "오버팩 단계 보기 →")}</p>`;
   return "";
 }
 

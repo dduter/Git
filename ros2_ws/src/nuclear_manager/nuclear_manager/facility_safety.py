@@ -23,6 +23,7 @@ from pathlib import Path
 import time
 from typing import Deque, Dict, List, Optional, Set, Tuple
 
+from nuclear_manager.drum_db_view import merge_drum_db
 from nuclear_manager.rule_validator import RuleValidator
 from nuclear_manager.safety_guard import SafetyGuard
 
@@ -127,6 +128,8 @@ class FacilitySafetyEngine:
         self.dock_interlock_radius_m = float(dock_interlock_radius_m)
         self.patrol_comm_timeout_sec = float(patrol_comm_timeout_sec)
         self.alarm_dedup_window_sec = float(alarm_dedup_window_sec)
+        # 실제 드럼 DB (nuclear_dashboard 의 drums.db). 있으면 '드럼 DB 현황' 에 yaml 사전 적재분 위로 겹침 (drum_db_view.py)
+        self.drum_db_path: Optional[Path] = None
 
         self.log_dir = Path(log_dir) if log_dir is not None else None
         self.operator_audit = OperatorAuditLogger(log_dir)
@@ -278,18 +281,24 @@ class FacilitySafetyEngine:
         now_sec: Optional[float] = None,
         snapshot_file: str = "",
     ) -> AlertRecord:
+        if alert_type in ("QUARANTINE_TRANSFER_REQUIRED", "DOSE_DRIFT"):
+            alert_type = "GRADE_MISMATCH"
+        elif alert_type == "DRUM_TIPPED":
+            alert_type = "FALLEN_DRUM"
         now_m = time.monotonic() if now_sec is None else float(now_sec)
         now_utc = self._utc_now()
 
         # Merge repeated identical unacknowledged alerts within dedup window (prevents alarm flooding)
+        norm_summary = str(summary or "").strip()
         for existing in list(self.alerts)[:8]:
-            if (
-                not existing.acknowledged
-                and existing.source == source
-                and existing.alert_type == alert_type
-                and existing.zone_id == zone_id
-                and (now_m - existing._last_seen_mono) <= self.alarm_dedup_window_sec
-            ):
+            if existing.acknowledged or existing.source != source:
+                continue
+            if (now_m - existing._last_seen_mono) > self.alarm_dedup_window_sec:
+                continue
+            same_key = existing.alert_type == alert_type and existing.zone_id == zone_id
+            same_summary = bool(norm_summary) and existing.zone_id == zone_id and existing.summary.strip() == norm_summary
+            same_estop = alert_type == "ESTOP_TRIGGERED" and existing.alert_type == "ESTOP_TRIGGERED"
+            if same_key or same_summary or same_estop:
                 existing.count += 1
                 existing.last_seen_utc = now_utc
                 existing._last_seen_mono = now_m
@@ -362,13 +371,6 @@ class FacilitySafetyEngine:
                 self.processed_drum_ids.discard(bid)
         if rolled_back:
             self.validator.intake_interlock_active = True
-            self.record_alert(
-                "ORCHESTRATOR",
-                "SLOT_ROLLBACK",
-                "HIGH",
-                zone or "FACILITY",
-                f"Rolled back reservation for {drum_id} ({lane}/{zone}[{slot_idx}]): {reason}",
-            )
             self._recompute_safety_state()
         return rolled_back
 
@@ -795,7 +797,7 @@ class FacilitySafetyEngine:
                 "capacity_slots": len(floor_slots),
                 "floor_slots": floor_slots,
             }
-        return bays_out, db_drums
+        return bays_out, merge_drum_db(db_drums, self.drum_db_path, grade_meta)
 
     def build_facility_layout_spec(self) -> Dict:
         """Export YAML-driven facility geometry so scene updates sync the HMI automatically."""
@@ -1021,7 +1023,6 @@ class FacilitySafetyEngine:
             self.total_fail += 1
         elif result == "SAFETY_STOP":
             self.total_safety_stop += 1
-            self.record_alert("EVALUATOR", "SAFETY_STOP", "HIGH", target_zone, f"{drum_id}: {note}", dose_msvh=dose_msvh)
 
         if target_zone in self.zone_cumulative_msv:
             self.zone_cumulative_msv[target_zone] = round(

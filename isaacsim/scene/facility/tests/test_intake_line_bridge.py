@@ -339,8 +339,8 @@ def test_poll_ready_pickup_gating_grade_idempotency_and_failure_recovery():
     rt.active = [_make_drum(3, stopped_at=9.0, tilt_deg=12.0)]
     assert bridge.poll_ready_pickup(slots, seating, nominal) is None
 
-    # Label verdict overrides preset grade ("low" -> "B"), held when B pallet unseated or full
-    d4 = _make_drum(4, stopped_at=9.0, grade="A", verdict={"label": {"kind": "low"}})
+    # Label verdict overrides preset grade ("intermediate" -> "B"), held when B pallet unseated or full
+    d4 = _make_drum(4, stopped_at=9.0, grade="A", verdict={"label": {"kind": "intermediate"}})
     rt.active = [d4]
     assert bridge.poll_ready_pickup({"A": [0], "B": []}, seating, nominal) is None
     assert bridge.poll_ready_pickup(slots, {"A": True, "B": False}, nominal) is None

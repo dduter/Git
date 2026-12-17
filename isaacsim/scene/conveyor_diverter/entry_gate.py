@@ -117,6 +117,7 @@ class EntryGate:
         self.requested_at: Optional[float] = None
         self.granted_at: Optional[float] = None
         self._clear_since: Optional[float] = None
+        self._entered_hold = False            # 허가 뒤 실제로 hold 구역에 들어온 적이 있는지 (들어오기 전 clear_s 조기 해제 방지)
         self._leaving = False                 # 허가받고 나가는 지게차: notice 를 다 벗어날 때까지 다시 요청하지 않음
         self.events: List[Dict] = []          # 상태가 바뀐 기록 (요약 · 알림)
         self.requests = 0
@@ -150,24 +151,31 @@ class EntryGate:
             self._leaving = False
         if self.state == CLOSED and self.in_notice and not self._leaving:
             self.requests += 1
-            self.requested_at, self.granted_at, self._clear_since = t, None, None
+            self.requested_at, self.granted_at, self._clear_since, self._entered_hold = t, None, None, False
             self._to(REQUESTED, t)
         if self.state == REQUESTED:
             if not self.in_notice:
                 self._to(CLOSED, t, reason="left")
             elif arm_ready:
                 self.granted_at = t
+                self._entered_hold = self.in_hold
                 wait = t - (self.requested_at if self.requested_at is not None else t)
                 self.waits.append(wait)
                 self._to(GRANTED, t, wait_s=round(wait, 2))
         elif self.state == GRANTED:
             if self.in_hold:
+                self._entered_hold = True
                 self._clear_since = None
-            elif self._clear_since is None:
-                self._clear_since = t
-            if self._clear_since is not None and t - self._clear_since >= self.spec.clear_s:
-                self._leaving = self.in_notice
-                self._to(CLOSED, t, reason="cleared")
+            elif self._entered_hold:
+                if self._clear_since is None:
+                    self._clear_since = t
+                if t - self._clear_since >= self.spec.clear_s:
+                    self._leaving = self.in_notice
+                    self._entered_hold = False
+                    self._to(CLOSED, t, reason="cleared")
+            elif not self.in_notice:
+                self._clear_since = None
+                self._to(CLOSED, t, reason="left")
         return self.events[-1] if len(self.events) > before else None
 
     def summary(self) -> Dict:

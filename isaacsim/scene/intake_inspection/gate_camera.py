@@ -8,7 +8,7 @@ pxr · Isaac Sim 없이 import 할 수 있습니다 (numpy, PyYAML 만 사용). 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 from pathlib import Path
@@ -27,23 +27,48 @@ CAMERA_NAMES = ("cam1", "entrance")
 # 카메라 해상도를 설정 파일 대신 이 값으로 (conveyor_diverter/intake_line.sh). 예: "cam1=1280x800,entrance=1280x800"
 # 가로 화각은 그대로 두고 세로 화각을 해상도의 가로세로 비에 맞춥니다 (정사각 픽셀). D455 는 sensor.resolution 과 같은 비여야 합니다.
 RESOLUTION_ENV = "INTAKE_CAMERA_RESOLUTION"
+# 렌더 해상도만 따로 (예: "cam1=1280x800"). 외형 판정 · 자르기 상자 · 내부 파라미터는 위의 해상도 (resolution) 그대로 쓰고,
+# 렌더한 영상을 외형 장면에서는 그 해상도로 줄여 쓰며 라벨 장면은 렌더 해상도 그대로 읽습니다 (화각은 같고 픽셀만 많음).
+# 800 x 500 렌더에서 라벨 판독이 드럼당 92 %, 장면당 52 % 로 떨어져 (2026-12-17) Cam1 라벨만 더 큰 영상으로 읽게 둡니다.
+RENDER_ENV = "INTAKE_CAMERA_RENDER"
 
 
-def resolution_override(name: str) -> Optional[Tuple[int, int]]:
-    """환경 변수 INTAKE_CAMERA_RESOLUTION 에 이 카메라가 있으면 (가로, 세로), 없으면 None."""
-    for item in os.environ.get(RESOLUTION_ENV, "").split(","):
+def _env_size(env: str, name: str) -> Optional[Tuple[int, int]]:
+    for item in os.environ.get(env, "").split(","):
         if not item.strip():
             continue
         key, _, size = item.partition("=")
         try:
             width, height = (int(v) for v in size.lower().split("x"))
         except ValueError:
-            raise ValueError(f"{RESOLUTION_ENV} 는 이름=가로x세로 를 쉼표로 이은 값입니다: {item.strip()!r}") from None
+            raise ValueError(f"{env} 는 이름=가로x세로 를 쉼표로 이은 값입니다: {item.strip()!r}") from None
         if width <= 0 or height <= 0:
-            raise ValueError(f"{RESOLUTION_ENV}: 해상도는 양수입니다: {item.strip()!r}")
+            raise ValueError(f"{env}: 해상도는 양수입니다: {item.strip()!r}")
         if key.strip() == name:
             return width, height
     return None
+
+
+def resolution_override(name: str) -> Optional[Tuple[int, int]]:
+    """환경 변수 INTAKE_CAMERA_RESOLUTION 에 이 카메라가 있으면 (가로, 세로), 없으면 None."""
+    return _env_size(RESOLUTION_ENV, name)
+
+
+def render_override(name: str) -> Optional[Tuple[int, int]]:
+    """환경 변수 INTAKE_CAMERA_RENDER 에 이 카메라가 있으면 렌더 해상도 (가로, 세로), 없으면 None."""
+    return _env_size(RENDER_ENV, name)
+
+
+def with_render(spec: "GateCameraSpec") -> "GateCameraSpec":
+    """INTAKE_CAMERA_RENDER 를 spec 에 적용 (가로세로 비가 같고 resolution 보다 작지 않아야 함)."""
+    render = render_override(spec.name)
+    if render is None or tuple(render) == tuple(spec.resolution):
+        return spec
+    width, height = spec.resolution
+    if render[0] * height != render[1] * width or render[0] < width:
+        raise ValueError(f"{spec.name}: {RENDER_ENV} {render[0]}x{render[1]} 는 resolution {width}x{height} 와 "
+                         "가로세로 비가 같고 그보다 커야 합니다")
+    return replace(spec, render_resolution=(int(render[0]), int(render[1])))
 
 
 @dataclass(frozen=True)
@@ -77,6 +102,12 @@ class GateCameraSpec:
     drum_radius: float                      # 가장 넓은 곳 (바닥 이음부)
     drum_body_radius: float
     drum_height: float
+    render_resolution: Optional[Tuple[int, int]] = None     # 렌더 해상도 (None = resolution). INTAKE_CAMERA_RENDER
+
+    @property
+    def render_size(self) -> Tuple[int, int]:
+        """렌더 제품의 해상도. 외형 판정은 resolution 으로 줄여 씁니다."""
+        return tuple(self.render_resolution or self.resolution)
 
     @property
     def sensor_prim_path(self) -> str:
@@ -109,7 +140,7 @@ def load_spec(name: str = "cam1", config_path: Optional[Path] = None,
     belt_z = float(conveyors["surface_z_m"])
 
     if cam.get("facility_camera"):
-        return _facility_camera_spec(name, cam, sensor, drum, hardware, fac, gate, upstream, belt_z)
+        return with_render(_facility_camera_spec(name, cam, sensor, drum, hardware, fac, gate, upstream, belt_z))
     mount, look = cam["mount"], cam["look_at"]
     pos_xy = gate + upstream * float(mount["upstream_from_gate_m"]) + right * float(mount["lateral_from_belt_axis_m"])
     look_xy = gate + upstream * float(look["upstream_from_gate_m"])

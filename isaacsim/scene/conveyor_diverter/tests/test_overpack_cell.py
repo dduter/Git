@@ -111,3 +111,7 @@ def test_drop_release_height_is_validated(tmp_path):
         with pytest.raises(ValueError):
             oc.load_cell(path)
     assert cfg["cell"]["drop_release"] == "auto"
+
+
+def test_overpack_cell_deactivates_arm2_placeholder(cell):
+    assert "/World/Facility/TeammateRobots/ARM2_Overpack" in cell.deactivate

@@ -14,17 +14,17 @@ drum_yaw_deg: 90.0              # 올릴 때 드럼 방향 = 라벨이 향하는
 
 # 등급 = 라벨 종류 (assets_drums_packs.usd 의 label variant)
 grade:
-  intermediate: 0.45            # 중준위 (A)
-  low: 0.55                     # 저준위 (B)
+  intermediate: 0.45            # 중준위 (B)
+  low: 0.55                     # 저준위 (A)
 
 # 파손: probability 로 파손 여부를 정하고, 파손이면 kinds 의 비율로 종류를 고릅니다 (drum_damage.py 의 다섯 종류).
 damage:
   probability: 0.105            # 0.21 의 절반 (2026-12-17, 처음 값 0.30 의 0.35 배)
   kinds:
-    dents: 0.30                 # 여러 곳 찌그러짐
-    dent_side: 0.20             # 옆면 큰 함몰
-    crushed_top: 0.20           # 윗부분 눌림
-    buckled: 0.15               # 좌굴
+    dents: 0.35                 # 여러 곳 찌그러짐
+    dent_side: 0.25             # 옆면 큰 함몰
+    crushed_top: 0.25           # 윗부분 눌림
+    buckled: 0.0                # 좌굴 (우회 터널 급가감속 전도 방지로 제외)
     squashed: 0.15              # 전체가 납작하게 눌림
   face_deg: [0.0, 360.0]        # 파손이 향하는 방위 범위 (드럼 좌표, 라벨이 0 도)
 
@@ -33,6 +33,7 @@ radiation:
   outlier_probability: 0.15
   outlier_msvh: [2.3, 6.0]      # 이상치의 실제 선량률 범위 (한도 2.0 mSv/h 초과)
   normal_headroom: 0.95         # 정상 드럼의 상한 = min(등급 상한, 한도 x 이 값): 계측 잡음으로 한도를 넘지 않게
+  normal_floor_msvh: 0.1        # 정상 드럼의 하한 = max(등급 하한, 이 값): 극저준위(C) 제거로 A 하한이 0.0 이 되어도 선량 0 드럼을 만들지 않음
 
 # 겉면 오염 (얼룩): 파손 · 선량과 따로 뽑습니다. 얼룩 무늬는 pool 가지를 돌려 씁니다 (contamination.py 가 드럼 몸체
 # 텍스처에 얼룩을 입힌 그림을 만들어 그 드럼에만 붙입니다).

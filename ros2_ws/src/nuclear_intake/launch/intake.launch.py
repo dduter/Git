@@ -54,7 +54,8 @@ def _manager():
     args = {"intake_link": "true", "intake_auto_start": LaunchConfiguration("auto_start"),
             "intake_interval_s": LaunchConfiguration("interval_s"), "intake_count": LaunchConfiguration("count"),
             "enable_dashboard": LaunchConfiguration("manager_dashboard"),
-            "dashboard_host": LaunchConfiguration("manager_dashboard_host")}
+            "dashboard_host": LaunchConfiguration("manager_dashboard_host"),
+            "drum_db_path": LaunchConfiguration("drum_db_path")}         # 관제 화면 '드럼 DB 현황' 이 drums.db 를 읽음
     return IncludeLaunchDescription(PythonLaunchDescriptionSource(str(share / "launch" / "manager.launch.py")),
                                     launch_arguments=args.items(), condition=condition)
 
@@ -112,6 +113,7 @@ def _patrol():
                        condition=condition)
     return IncludeLaunchDescription(PythonLaunchDescriptionSource(str(share / "launch" / "patrol.launch.py")),
                                     launch_arguments={"auto_start": LaunchConfiguration("patrol_auto_start"),
+                                                      "use_sim_time": "true",
                                                       "use_rviz": "false"}.items(),
                                     condition=condition)
 

@@ -292,11 +292,14 @@ class GateInspection:
             self._emit(record, reply, jpeg)
 
     def _judge(self, record: Dict, images: Dict[str, np.ndarray], rows):
-        from drum_vision.inspector import crop
+        from drum_vision.inspector import crop, to_view_size
 
         inspector = self.inspector
         if record.get("kind") == "damage":
             view = inspector.spec.view(str(record["shot"]))
+            intrinsics = inspector.spec.intrinsics.get(view.camera)       # 렌더가 더 크면 (라벨용) 판정 해상도로
+            images = dict(images, rgb=to_view_size(intrinsics, images["rgb"]),
+                          depth=to_view_size(intrinsics, images.get("depth"), depth=True))
             depth = images.get("depth")
             reply = inspector.damage(view.name, crop(view, images["rgb"]), None if depth is None else crop(view, depth),
                                      draw=self.draw)

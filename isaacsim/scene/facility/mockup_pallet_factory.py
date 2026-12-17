@@ -26,7 +26,7 @@ PALLET_2X2_SLOTS = (
     (-0.340, 0.340),
     (0.340, 0.340),
 )
-PALLET_1X1_SIZE = (1.14, 1.14, 0.15)
+PALLET_1X1_SIZE = (1.14, 1.14, 0.31)
 DRUM_200L_RADIUS = 0.2925
 DRUM_200L_HEIGHT = 0.884
 PALLET_STACK_PITCH_Z = PALLET_2X2_SIZE[2] + DRUM_200L_HEIGHT  # 0.15 + 0.884 = 1.034 m (팔레트+드럼 1단 높이)
@@ -340,8 +340,13 @@ def spawn_overpack_320l_on_pallet(
     rim_1x1_mat = _make_preview_material(stage, "/World/Facility/Looks/OverpackPalletRim", (0.86, 0.60, 0.10), 0.35, 0.42)
 
     lx, ly, hz = PALLET_1X1_SIZE
-    plank_h = 0.026
-    blk_h = hz - plank_h
+    # 4개 적재용 강철 팔레트(steel_pallet_v2.py, 윗면 0.31 m)와 동일한 하부·다리 구조:
+    # BasePlate(0~0.030) + 3x3 다리(포크 구멍 0.030~0.258) + 가로대(0.258~0.286) + 상판(0.286~0.310)
+    base_plate_t = 0.030
+    stringer_h = 0.028
+    plank_h = 0.024
+    leg_top = hz - plank_h - stringer_h
+    leg_h = leg_top - base_plate_t
     if collide:
         _create_box(stage, f"{prim_path}/PalletDeck", (0.0, 0.0, hz - plank_h / 2.0), (lx, ly, plank_h), pallet_mat, collide=True)
     _create_box(stage, f"{prim_path}/SteelTopPlate", (0.0, 0.0, hz - plank_h / 2.0), (lx, ly, plank_h), pallet_mat, collide=False)
@@ -351,11 +356,12 @@ def spawn_overpack_320l_on_pallet(
     _create_box(stage, f"{prim_path}/RimSouth", (0.0, -ly / 2.0 + rim_t / 2.0, rim_zc), (lx, rim_t, PALLET_RIM_H), rim_1x1_mat, collide=collide)
     _create_box(stage, f"{prim_path}/RimWest", (-lx / 2.0 + rim_t / 2.0, 0.0, rim_zc), (rim_t, ly - 2.0 * rim_t, PALLET_RIM_H), rim_1x1_mat, collide=collide)
     _create_box(stage, f"{prim_path}/RimEast", (lx / 2.0 - rim_t / 2.0, 0.0, rim_zc), (rim_t, ly - 2.0 * rim_t, PALLET_RIM_H), rim_1x1_mat, collide=collide)
+    _create_box(stage, f"{prim_path}/BasePlate", (0.0, 0.0, base_plate_t / 2.0), (lx, ly, base_plate_t), frame_1x1_mat, collide=False)
     edge = lx / 2.0 - 0.065
     for ix, bx in enumerate((-edge, 0.0, edge)):
-        _create_box(stage, f"{prim_path}/BottomSkid_{ix}", (bx, 0.0, 0.007), (0.095, ly, 0.014), frame_1x1_mat, collide=False)
+        _create_box(stage, f"{prim_path}/Stringer_{ix}", (bx, 0.0, leg_top + stringer_h / 2.0), (0.095, ly, stringer_h), frame_1x1_mat, collide=False)
         for iy, by in enumerate((-edge, 0.0, edge)):
-            _create_box(stage, f"{prim_path}/Block_{ix}_{iy}", (bx, by, blk_h / 2.0 + 0.007), (0.095, 0.095, blk_h - 0.007), frame_1x1_mat, collide=False)
+            _create_box(stage, f"{prim_path}/Block_{ix}_{iy}", (bx, by, base_plate_t + leg_h / 2.0), (0.095, 0.095, leg_h), frame_1x1_mat, collide=False)
     if use_storage_asset:
         # 재포장 저장고: 반입 라인이 만드는 것과 같은 플랜지 볼트 체결형 오버팩 (FLANGE_OVERPACK_*)
         _add_flange_overpack_look(stage, f"{prim_path}/Overpack", (0.0, 0.0, hz), 0.0, lid_sealed)

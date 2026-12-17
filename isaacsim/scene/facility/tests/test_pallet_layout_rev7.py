@@ -55,38 +55,13 @@ def test_evaluate_layout_arm_only_rejects_stack_in_cam2_sightline():
     ), f"Expected Cam #2 or arrival failure, got: {rep['failures']}"
 
 
-def test_evaluate_layout_arm_only_rejects_overlap_with_buffer_b():
-    cfg = copy.deepcopy(_load_cfg())
-    buf_xy = list(cfg["pallet_zones"]["buffer_b"]["center_xy"])
-    # Move load_b within < 0.30 m edge gap of buffer_b
-    cfg["pallet_zones"]["load_b"]["center_xy"] = [buf_xy[0] - 1.40, buf_xy[1]]
-    rep = pl.evaluate_layout_arm_only(cfg, pallet_top_tcp_m=0.260)
-    assert not rep["feasible"]
-    assert any(
-        f.startswith("FOOTPRINT_PALLET:") and "buffer_b" in f
-        for f in rep["failures"]
-    ), f"Expected FOOTPRINT_PALLET vs buffer_b, got: {rep['failures']}"
-
-
-def test_evaluate_layout_arm_only_rejects_buffer_b_inside_arm1_swing():
-    cfg = copy.deepcopy(_load_cfg())
-    base_xy = cfg["cells"]["kuka_1_sorter"]["base_xyz"][:2]
-    # Place buffer_b well inside ARM #1 reach + 0.30 m clearance
-    cfg["pallet_zones"]["buffer_b"]["center_xy"] = [float(base_xy[0]) + 1.50, float(base_xy[1]) - 1.50]
-    rep = pl.evaluate_layout_arm_only(cfg, pallet_top_tcp_m=0.260)
-    assert not rep["feasible"]
-    assert any(f.startswith("BUFFER_SWING:") for f in rep["failures"]), (
-        f"Expected BUFFER_SWING failure, got: {rep['failures']}"
-    )
-
-
 def test_rev7_closed_form_prefilter_fast_and_untruncated_signature():
     cfg = _load_cfg()
     base, _ = pl._arm1(cfg)
     pz_cfg = cfg["pallet_zones"]
     fixed_rects = [
         pl._pallet_rect(pz_cfg[k]["center_xy"])
-        for k in ("buffer_b", "empty_pallet_stack")
+        for k in ("empty_pallet_stack",)
         if k in pz_cfg
     ]
 

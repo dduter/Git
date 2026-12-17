@@ -322,7 +322,32 @@ class DrumBoard:
     def live_frame(self, camera: str) -> Optional[bytes]:
         with self._lock:
             frame = self._live.get(camera)
-            return None if frame is None else frame["data"]
+            if frame is not None:
+                return frame["data"]
+            # 실시간 스트림이 비어 있으면 해당 카메라의 가장 최근 검사 촬영(또는 히트맵) 사진으로 대체
+            for drum in reversed(list(self._drums.values())):
+                best_img = None
+                for shot, cap in drum["captures"].items():
+                    cap_cam = str(cap.get("camera") or "")
+                    if cap_cam == camera or shot.startswith(f"{camera}_"):
+                        if cap.get("image"):
+                            best_img = cap.get("image")
+                if best_img is None:
+                    for shot, view in drum["views"].items():
+                        view_cam = str(view.get("camera") or "")
+                        if view_cam == camera or shot.startswith(f"{camera}_"):
+                            img_name = view.get("capture") or view.get("map")
+                            if img_name:
+                                best_img = img_name
+                if best_img is None:
+                    for shot, reading in drum["readings"].items():
+                        if shot.startswith(f"{camera}_") and reading.get("read"):
+                            best_img = reading["read"]
+                if best_img is not None:
+                    entry = drum["images"].get(best_img)
+                    if entry is not None:
+                        return entry[0]
+            return None
 
     def _url(self, drum: Dict, name: Optional[str]) -> Optional[str]:
         entry = drum["images"].get(name) if name else None

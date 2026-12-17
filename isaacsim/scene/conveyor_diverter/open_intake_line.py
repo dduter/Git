@@ -13,9 +13,13 @@ intake_line.sh 가 이렇게 부릅니다. 직접 부를 일은 없습니다.
 """
 import argparse
 import asyncio
+import atexit
 import json
 import os
 from pathlib import Path
+import queue
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +29,128 @@ import carb
 import omni.kit.app
 import omni.timeline
 import omni.usd
+
+_TOP_RECORDER = None
+
+
+def _start_top_recorder(stage):
+    """INTAKE_RECORD_TOP_MP4=<경로> 가 있으면 천장을 숨기고 TOP 뷰(1280x800)만 MP4 로 녹화합니다.
+    실패해도 시뮬레이션은 계속 돌도록 모든 예외를 삼킵니다."""
+    out_path = os.environ.get("INTAKE_RECORD_TOP_MP4", "").strip()
+    if not out_path:
+        return None
+    try:
+        import numpy as np
+        import omni.replicator.core as rep
+        from pxr import Gf, Usd, UsdGeom
+        from facility import capture_views
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            print("[intake] TOP 녹화 생략: ffmpeg 를 찾지 못했습니다", flush=True)
+            return None
+        w, h = 1280, 800
+        fps = max(1.0, float(os.environ.get("INTAKE_RECORD_TOP_FPS", "10")))
+        out_file = Path(out_path).expanduser().resolve()
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+
+        cam_path = "/World/TopRecordCam"
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            roof = stage.GetPrimAtPath("/World/Facility/Roof")
+            if roof and roof.IsValid():
+                UsdGeom.Imageable(roof).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
+            lighting = stage.GetPrimAtPath("/World/Facility/Lighting")
+            if lighting and lighting.IsValid():
+                for p in Usd.PrimRange(lighting):
+                    if p.GetName() in ("Housing", "Diffuser"):
+                        UsdGeom.Imageable(p).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
+            cam = UsdGeom.Camera.Define(stage, cam_path)
+            cam.GetFocalLengthAttr().Set(28.0)
+            cam.GetHorizontalApertureAttr().Set(36.0)
+            cam.GetVerticalApertureAttr().Set(22.5)
+            cam.GetClippingRangeAttr().Set(Gf.Vec2f(0.5, 200.0))
+            xf = UsdGeom.Xformable(cam)
+            xf.ClearXformOpOrder()
+            xf.AddTranslateOp().Set(Gf.Vec3d(21.6, 14.0, 36.0))
+
+        product = rep.create.render_product(cam_path, (w, h))
+        annot = rep.AnnotatorRegistry.get_annotator("rgb", device="cuda")
+        annot.attach([product])
+
+        cmd = [
+            ffmpeg, "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps:g}", "-i", "pipe:0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "23",
+            "-movflags", "+frag_keyframe+empty_moov+default_base_moof", str(out_file),
+        ]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        q: queue.Queue = queue.Queue(maxsize=2)
+        state = {"frames": 0, "last": 0.0, "closed": False}
+        interval = 1.0 / fps
+
+        def _writer():
+            try:
+                while True:
+                    chunk = q.get()
+                    if chunk is None:
+                        break
+                    if proc.stdin and proc.poll() is None:
+                        proc.stdin.write(chunk)
+                        state["frames"] += 1
+            except Exception:
+                pass
+            finally:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    proc.kill()
+
+        th = threading.Thread(target=_writer, name="top_mp4_writer", daemon=True)
+        th.start()
+
+        def _on_update(_evt):
+            if state["closed"] or proc.poll() is not None:
+                return
+            now = time.monotonic()
+            if now - state["last"] < interval:
+                return
+            try:
+                arr = capture_views.host(annot.get_data())
+                if arr.ndim == 3 and arr.shape[0] == h and arr.shape[1] == w and arr.shape[2] >= 3:
+                    raw = np.ascontiguousarray(arr[:, :, :3], dtype=np.uint8).tobytes()
+                    try:
+                        q.put_nowait(raw)
+                        state["last"] = now
+                    except queue.Full:
+                        pass
+            except Exception:
+                pass
+
+        def _close(*_a):
+            if state["closed"]:
+                return
+            state["closed"] = True
+            try:
+                q.put_nowait(None)
+            except Exception:
+                pass
+            th.join(timeout=3.0)
+            print(f"[intake] TOP 녹화 종료: {out_file} ({state['frames']} frames)", flush=True)
+
+        app = omni.kit.app.get_app()
+        sub_upd = app.get_update_event_stream().create_subscription_to_pop(_on_update, name="top_mp4_record")
+        sub_end = app.get_shutdown_event_stream().create_subscription_to_pop(_close, name="top_mp4_close")
+        atexit.register(_close)
+        print(f"[intake] TOP 뷰 녹화 시작: {out_file} ({w}x{h} @ {fps:g} fps)", flush=True)
+        return (sub_upd, sub_end, _close)
+    except Exception as exc:
+        print(f"[intake] 경고: TOP 뷰 녹화 초기화 실패 ({exc!r}) -> 녹화 없이 계속 진행", flush=True)
+        return None
 
 
 def parse_args():
@@ -82,6 +208,8 @@ async def run(args):
         from nova_carter import ros_graph_trim
 
         ros_graph_trim.prepare(omni.usd.get_context().get_stage(), lambda text: print(text, flush=True))
+        global _TOP_RECORDER
+        _TOP_RECORDER = _start_top_recorder(omni.usd.get_context().get_stage())
         if not (args.play or args.drums or args.sec or args.collect):
             return
         timeline = omni.timeline.get_timeline_interface()
@@ -113,6 +241,11 @@ async def run(args):
                 arm.job is not None or getattr(arm, "_planning", None) is not None or arm.executor.is_busy)
             repack = getattr(runtime, "repack", None)           # 재포장 라인에 남은 드럼이 없을 때까지
             arm_busy = arm_busy or (repack is not None and repack.busy)
+            fork = getattr(arm, "forklift", None) if arm is not None else None
+            if fork is not None and fork.failed is None:
+                fk_busy = bool(fork.carried is not None or fork.pending or fork.overpacks or fork.requests
+                               or getattr(fork, "waiting_refill", None))
+                arm_busy = arm_busy or fk_busy
             if args.drums and done >= args.drums and not arm_busy:
                 break
             if args.collect and runtime.mix.count and done >= runtime.mix.count:

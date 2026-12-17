@@ -168,6 +168,17 @@ def test_camera_info_matches_the_inspection_intrinsics():
     assert info["distortion_model"] == "plumb_bob" and info["d"] == [0.0] * 5
 
 
+def test_camera_info_follows_the_render_size():
+    import dataclasses
+
+    spec = gc.load_spec("cam1")
+    big = dataclasses.replace(spec, render_resolution=(spec.resolution[0] * 2, spec.resolution[1] * 2))
+    fx, fy, cx, cy = gc.intrinsics(spec)
+    info = rb.camera_info(big)                                  # 보내는 영상 (렌더 해상도) 의 핀홀
+    assert (info["width"], info["height"]) == big.render_size
+    assert info["k"] == pytest.approx([2 * fx, 0.0, 2 * cx, 0.0, 2 * fy, 2 * cy, 0.0, 0.0, 1.0])
+
+
 def test_image_fields_keep_the_bytes():
     rgb = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
     fields = rb.image_fields(rgb, "rgb8")

@@ -162,6 +162,14 @@ def test_storage_drum_radiation_catches_demo_anomaly_without_neighbor_false_alar
     q2_chk_lk = estimate_quarantine_zone_dose("Q2", q2_amb_lk, cfg_leak, SPECS, sensor_xy=q2_xy)
     assert not q2_chk_lk["ok"] and q2_chk_lk["alert_type"] == "QUARANTINE_OVERPACK_HIGH_DOSE"
 
+    # 초기 slots_xy 가 비어 있는 Q1 구역: floor_slot_markers_xy 기준 감쇠 이득으로 역산 폭주(166 mSv/h 오경보) 방지
+    q1_xy = tuple(map(float, CFG["storage_zones"]["Q1"]["entry_xy"]))
+    q1_amb = evaluate_dose_msvh_at_xy(q1_xy, centers, strengths, shielding_walls=walls)
+    q1_chk = estimate_quarantine_zone_dose("Q1", q1_amb + 0.0002, CFG, SPECS, sensor_xy=q1_xy)
+    assert q1_chk["ok"] and q1_chk["estimated_surface_dose_msvh"] < 0.2
+    q1_leak = estimate_quarantine_zone_dose("Q1", q1_amb + 0.25, CFG, SPECS, sensor_xy=q1_xy)
+    assert not q1_leak["ok"] and q1_leak["alert_type"] == "QUARANTINE_OVERPACK_HIGH_DOSE"
+
 
 def test_corridor_gap_center_recovers_amcl_lateral_drift_and_occluded_wall():
     from nuclear_fleet_nav import pallet_docking as dock

@@ -100,6 +100,27 @@ class Spec:
                    appearance_threshold_scale=float(data.get("appearance_threshold_scale", 1.0)))
 
 
+def shrink_view(image: np.ndarray, size: Tuple[int, int], *, depth: bool = False) -> np.ndarray:
+    """렌더 해상도 영상 -> 판정 해상도 size (가로, 세로). 색은 INTER_AREA (픽셀 평균), 깊이는 INTER_NEAREST.
+    깊이를 bilinear 로 보간하면 드럼과 벨트 경계에 그 사이 거리 (떠 있는 점) 가 생겨 형상 채널 점수가 크게 오릅니다 (2026-12-17 측정).
+    기준선도 이 함수로 줄인 영상으로 만들어야 합니다 (처음부터 판정 해상도로 렌더한 깊이와는 점수가 2 ~ 4 배 다름)."""
+    import cv2
+
+    interpolation = cv2.INTER_NEAREST if depth else cv2.INTER_AREA
+    return cv2.resize(image, (int(size[0]), int(size[1])), interpolation=interpolation)
+
+
+def to_view_size(intrinsics: Optional[Sequence[float]], image: Optional[np.ndarray], *, depth: bool = False):
+    """렌더 해상도가 판정 해상도보다 큰 영상 (INTAKE_CAMERA_RENDER) -> 판정 해상도 (2 cx x 2 cy). 자르기 상자 · 기준선이
+    판정 해상도 기준이라 외형 판정 전에 줄입니다 (shrink_view). 크기가 같거나 내부 파라미터가 없으면 그대로."""
+    if image is None or not intrinsics:
+        return image
+    width, height = int(round(2.0 * float(intrinsics[2]))), int(round(2.0 * float(intrinsics[3])))
+    if (image.shape[1], image.shape[0]) == (width, height) or image.shape[1] < width:
+        return image
+    return shrink_view(image, (width, height), depth=depth)
+
+
 def crop(view: View, image: np.ndarray) -> np.ndarray:
     x0, y0, x1, y1 = view.box
     return image[y0:y1, x0:x1]

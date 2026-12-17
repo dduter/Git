@@ -483,7 +483,7 @@ class ForkliftSafetySupervisor:
             if exiting_quarantine:
                 if quar_door is not None and not quar_door.is_open:
                     door_ctrl.request_open("quarantine_auto_door", "forklift_b", from_quarantine=True)
-                if quar_door is not None and (quar_door.decon_timer_remaining > 0.0 or quar_door.open_fraction < 0.85):
+                if quar_door is not None and quar_door.decon_timer_remaining > 0.0:
                     # Hold vehicle stationary on the wheel-decon pad until 3-stage WASH -> AIR_DRY -> RPM_VERIFY PASS
                     # finishes AND the heavy 0.36m shielded door slides open.
                     self.decon_hold_active = True
@@ -495,6 +495,9 @@ class ForkliftSafetySupervisor:
                         forklift_xy,
                         f"60s 3-Stage Wheel Decon active ({sub})",
                     )
+                elif quar_door is not None and quar_door.open_fraction < 0.85:
+                    must_hold = True
+                    flags.append("WAIT_QUARANTINE_DOOR_OPENING")
             else:
                 # Clean entry West -> East into Quarantine Storage (delivering sealed 320L overpack)
                 if quar_door is not None and not quar_door.target_open:
@@ -802,7 +805,7 @@ DOCK_ALIGN_TOL_DEG: float = 3.0           # fork axis vs pocket axis tolerance o
 DOCK_LATERAL_TOL_M: float = 0.05          # fork centre lateral offset tolerance (4-way pocket clearance ~70 mm)
 FORK_ENTRY_H_2X2_M: float = 0.10          # 2x2 4-way pallet pocket (0.03 .. 0.25 m) entry height
 FORK_CARRY_H_2X2_M: float = 0.30          # lifts the pallet 0.20 m clear of the floor for travel
-OVERPACK_POCKET_TOP_M: float = 0.124  # underside of the 150 mm supply pallet deck
+OVERPACK_POCKET_TOP_M: float = 0.258  # underside of the 310 mm steel overpack pallet stringers/deck
 FORK_TOP_ABOVE_LIFT_ORIGIN_M: float = 0.233  # measured F702 fork collision mesh at zero lift
 
 
@@ -1197,32 +1200,6 @@ class ForkliftAutonomousPlanner:
             start_pose = (x, y, math.pi)
         self._set_mission("UNLOAD_ARM1_PALLET_STACK", steps)
         return start_pose
-
-    def plan_buffer_local_dock(self, key: str, *, pick: bool) -> Tuple[float, float, float]:
-        """Start and finish a buffer operation on the clean lane."""
-        if key != "buffer_b":
-            raise ValueError(f"Invalid temporary buffer: {key!r}")
-        center = tuple(map(float, self.cfg["pallet_zones"][key]["center_xy"]))
-        lane = self.cfg["lanes"]["clean_lane"]
-        left, right = map(float, lane["x_range_m"])
-        stage_distance = FORK_CENTER_FROM_ORIGIN_M + DOCK_STAGE_LEN_M
-        start_x = min(right - 0.20, center[0] - stage_distance - 1.20)
-        if start_x >= left:
-            heading = 0.0
-        else:
-            heading = 180.0
-            start_x = max(left + 0.20, center[0] + stage_distance + 1.20)
-        if start_x > right or abs(center[1] - lane["y_center_m"]) > lane["width_m"] / 2:
-            raise ValueError("Buffer has no straight run-in from the clean lane")
-        start_xy = (start_x, center[1])
-        event = "PICK_BUFFER_PALLET" if pick else "DROP_AT_BUFFER"
-        steps = self._dock_steps(
-            center, heading, mode="PICK" if pick else "DROP", event=event,
-            meta={"grade": key[-1].upper(), "buffer_xy": center}, require_alignment=True,
-        )
-        steps[-1].target_xy = start_xy
-        self._set_mission(f"{event}_{key[-1].upper()}", steps)
-        return (*start_xy, math.radians(heading))
 
     def plan_deliver_sealed_overpack_mission(self, target_zone: str = "Q1", slot_index: int = 0) -> List[ForkliftWaypointStep]:
         """Sealed 320L overpack: ExitDock (square pick from East) -> Quarantine Auto-Door -> Q1/Q2 slot -> wheel decon -> Home."""

@@ -58,7 +58,7 @@ def _free_port():
 def test_publisher_to_browser(server, tmp_path):
     http_port = server.http_address[1]
     status, ctype, body = _get(http_port, "/")
-    assert status == 200 and "text/html" in ctype and "반입 라인 모니터".encode() in body
+    assert status == 200 and "text/html" in ctype and "반입 라인 관제".encode() in body
     assert _get(http_port, "/app.js")[0] == 200 and _get(http_port, "/style.css")[0] == 200
     assert _get(http_port, "/../feed.py")[0] == 404
 

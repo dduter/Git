@@ -66,16 +66,16 @@ forklift:
       reverse_max_mps: 0.75
     control_dt_s: 0.0333             # 조향 제어기 (MPC) · 속도 PID 주기 (화면 갱신마다 쌓아서 이 주기로 돌림)
     open_doors: ["clean_auto_door", "quarantine_auto_door"]  # 지게차가 지나는 자동문: 격자에 넣지 않고, 가까이 오면 엶 (문짝 충돌체는 USD 에서 끔)
-    # 오버팩 셀 출구 도크 (롤러 윗면 0.25 m, 팔레트 1.14 x 1.14 x 0.15 m) 의 봉인된 오버팩 -> 격리 저장 Q1 (forklift_cell.Missions.overpack)
+    # 오버팩 셀 출구 도크 (롤러 윗면 0.09 m, 팔레트 1.14 x 1.14 x 0.31 m) 의 봉인된 오버팩 -> 격리 저장 Q1 · Q2 (forklift_cell.Missions.overpack)
     overpack:
       fork: "-x"                     # 도크에 동쪽에서 서쪽으로 포크를 넣음 (도크 서쪽은 핫셀 출구 에어록)
-      storage_fork: "+y"             # 격리 통로 (y 3.0) 에서 북쪽으로 Q1 칸에 내려놓음
-      storage_run_in_m: 1.0          # Q1 칸에 곧게 들어가는 거리 (기본 2.5 m 면 접근 자세의 차체 뒤가 건물 남벽 y 0.8 에 닿음)
-      # 내려놓는 Q1 칸 (차례대로, 다 차면 처음 칸부터 반출 대역 뒤 다시). 뒷줄 (y 9.0) 만 씀: 앞줄 (y 6.2) 에 놓으면 포크를 뺀 자리가
-      # 놓은 팔레트와 남벽 (y 0.8) 사이에 끼어 돌아 나오지 못함 (2026-12-16 기구학 모델 시험)
-      slots_xy: [[33.20, 9.00], [35.60, 9.00]]
-      entry_lift_m: 0.19             # 포크 판 0.29 ~ 0.33 m: 롤러 위 팔레트 (밑면 0.25, 윗면 0.40) 의 입구
-      carry_lift_m: 0.35             # 들고 다닐 높이 (팔레트가 0.16 m 들림)
+      storage_fork: "+y"             # 뒷줄 (y 9.0: Q1-1, Q1-2) 은 남쪽 통로에서 북쪽으로 내려놓음
+      front_storage_fork: "50"       # 앞줄 (y 6.2: Q1-3, Q1-4, Q2-3, Q2-4) 은 남서쪽 50도 진입으로 이웃 칸·남벽 간섭 없이 독립 출입
+      storage_run_in_m: 1.0          # 격리 저장 칸에 곧게 들어가는 거리 (기본 2.5 m 면 접근 자세의 차체 뒤가 건물 남벽 y 0.8 에 닿음)
+      zones: ["Q1", "Q2"]            # 초기 적재(Q2-1, Q2-2) 제외 Q1-1..4, Q2-3..4 총 6개 빈 칸 (초기 2 + 빈 6 = 8개)
+      pallet_size_m: 1.14            # 오버팩 전용 팔레트 변 길이 (격자 장애물 사각형 크기)
+      entry_lift_m: 0.08             # 포크 판 0.184 ~ 0.222 m: 롤러(0.09 m) 위 0.31 m 팔레트 포크 구멍 (0.120 ~ 0.348 m) 중앙
+      carry_lift_m: 0.26             # 들고 다닐 높이 (팔레트가 ~0.18 m 들림)
       dock_exit_m: 1.5               # 든 뒤 곧게 후진하는 거리
       end_stop: "/World/Robots/ARM2_OverpackCell/Lane/Guides/ExitEnd"   # 레인 끝 막음판 (z 0.25 ~ 0.40: 포크 높이). 집는 동안 충돌을 끔
     amr_clear: []                    # AMR 지도에는 있지만 이 라인이 끈 것 (conveyors 이름). 팔레트 공급 컨베이어는 이 라인도 씀
@@ -106,7 +106,7 @@ forklift:
     others:                          # 같은 곳을 다니는 다른 로봇 (순찰 Nova Carter: 지게차가 2.6 m 안이면 Carter 가 섬)
       radius_m: 0.45                 # 그 로봇을 격자에 그릴 반 폭
       body_clear_m: 0.6              # 차체 (+ 실은 팔레트) 에서 이 거리 + radius_m 안이면 지게차를 세움
-      path_clear_m: 0.0              # 주행 경로 앞 look_ahead_m 안에서 경로 + 차체 반 폭 + radius_m + 이 값 안이면 세움
+      path_clear_m: 0.25             # 주행 경로 앞 look_ahead_m 안에서 경로 + 차체 반 폭 + radius_m + 이 값 안이면 세움
       look_ahead_m: 6.0
       replan_after_s: 2.0            # 세운 뒤 이만큼 지나면 그 로봇을 장애물로 넣어 다시 계획
     door:

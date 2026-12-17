@@ -123,6 +123,13 @@ def attach_palletizer(stage, spec=None) -> Optional[Dict]:
     if not spec.enabled:
         return None
     plan = planner()
+    # 시설 USD 의 모형 ARM #1 (캐시된 NVIDIA FANUC 에셋이 있으면 생성됨) 은 실제 ARM #1 과 같은 자리라 끕니다
+    hidden_placeholders = []
+    for ph_path in ("/World/Facility/TeammateRobots/ARM1_CleanSorter",):
+        ph = stage.GetPrimAtPath(ph_path)
+        if ph and ph.IsValid():
+            ph.SetActive(False)
+            hidden_placeholders.append(ph_path)
     arm = attach_fanuc(stage, spec.robot_path, spec.gripper_path, plan.arm1_base_xyz, plan.arm1_yaw_deg)
 
     # 팔레트: 모형 드럼을 끄고 윗면 충돌체를 둡니다
@@ -144,4 +151,4 @@ def attach_palletizer(stage, spec=None) -> Optional[Dict]:
         deck.MakeInvisible()
         UsdPhysics.CollisionAPI.Apply(deck.GetPrim())
         decks[grade] = deck.GetPath().pathString
-    return dict(**arm, decks=decks, hidden_mock_drums=hidden)
+    return dict(**arm, decks=decks, hidden_mock_drums=hidden, hidden_placeholders=hidden_placeholders)

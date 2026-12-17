@@ -297,3 +297,20 @@ def test_navigator_rejects_run_before_sim_ready_and_launch_sim_override(ros, tmp
     assert float(merged["amcl"]["ros__parameters"]["transform_tolerance"]) == 1.5
     assert float(merged["collision_monitor"]["ros__parameters"]["transform_tolerance"]) == 0.8
     assert float(merged["docking_server"]["ros__parameters"]["controller"]["transform_tolerance"]) == 0.2
+
+
+def test_patrol_manager_sim_time_clears_stale_estop_latch(ros, tmp_path):
+    from rclpy.parameter import Parameter
+
+    latch = tmp_path / "patrol_estop_latch.json"
+    latch.write_text(json.dumps({"estop_latched": True, "estop_reason": "STALE_PREV_RUN"}), encoding="utf-8")
+    mgr = PatrolManagerNode(
+        parameter_overrides=[
+            Parameter("use_sim_time", Parameter.Type.BOOL, True),
+            Parameter("log_dir", Parameter.Type.STRING, str(tmp_path)),
+        ]
+    )
+    ros.append(mgr)
+    assert mgr.estop_latched is False
+    assert mgr.mode == "IDLE"
+    assert not latch.exists()

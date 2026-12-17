@@ -84,7 +84,7 @@ gates:
     decon_dwell_sec: 0.0
 
   quarantine_auto_door:
-    display_name: "QUARANTINE SHIELDED AUTO-DOOR (3-Stage Wheel Decon)"
+    display_name: "QUARANTINE SHIELDED AUTO-DOOR"
     prim_path: "/World/Facility/Doors/QuarantineAutoDoor"
     center_xy: [27.60, 3.60]
     axis: "y"
@@ -93,10 +93,9 @@ gates:
     thickness_m: 0.36
     slide_speed_mps: 1.20
     allowed_lanes: ["QUARANTINE"]
-    safety_standard: "ISO_13849_AIRLOCK_3STAGE_DECON"
-    decon_checkpoint_xy: [26.00, 3.60]      # [한글] 문 서쪽 1.6 m
-    decon_real_spec_sec: 60.0
-    decon_dwell_sec: 4.0
+    safety_standard: "ISO_13849_PLd"
+    decon_real_spec_sec: 0.0
+    decon_dwell_sec: 0.0
     interlock_group: null
 
   patrol_airlock_north:
@@ -313,11 +312,6 @@ pallet_zones:
     seating_sensor_xy: [15.60, 23.21]
     refill_approach_dir: "+y"
     refill_approach_xy: [15.60, 17.41]
-  buffer_b:
-    display_name: "임시 거치 B"
-    center_xy: [37.50, 13.60]
-    grade: "B"
-    edge_gap_from_load_m: 0.70
   arm1_pallet_stack:
     display_name: "ARM #1 팔레트 공급 컨베이어"
     center_xy: [16.30, 24.15]
@@ -332,7 +326,7 @@ pallet_zones:
     dispense_xy: [22.30, 23.65]             # Pallet de-stacker outfeed: presents ONE empty pallet at floor level (square 4-way pick from South)
 
 pallet_lanes:
-  pallet_surface_z_m: 0.25
+  pallet_surface_z_m: 0.09
   lane_width_m: 1.40
   speed_mps: 0.45
   south_overpack_lane:

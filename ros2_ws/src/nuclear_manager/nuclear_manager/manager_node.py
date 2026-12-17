@@ -134,6 +134,7 @@ class NuclearManagerNode(Node):
         self.declare_parameter("camera_max_fps", 5.0)
         self.declare_parameter("default_patrol_zones", ["A", "B", "Q2", "Q1"])
         self.declare_parameter("intake_link", True)            # 반입 라인 (컨베이어 · 웹 브리지 · 지게차) 을 이 노드에 잇기
+        self.declare_parameter("drum_db_path", "")             # 드럼 DB (drums.db). 비우면 facility_zones.yaml 사전 적재분만 표시
         self.intake: Optional[IntakeLink] = None
 
         cfg_dir = Path(self.get_parameter("config_dir").get_parameter_value().string_value)
@@ -162,6 +163,9 @@ class NuclearManagerNode(Node):
         self.safety_engine = FacilitySafetyEngine(
             self.drum_specs, self.facility_zones, self.guard, self.validator, log_dir=audit_dir,
         )
+        drum_db_path = str(self.get_parameter("drum_db_path").value or "").strip()
+        if drum_db_path:
+            self.safety_engine.drum_db_path = Path(drum_db_path)
 
         if self.restore_state:
             loaded, saved_msv = self.safety_engine.load_state_snapshot()
@@ -304,6 +308,9 @@ class NuclearManagerNode(Node):
         )
         self.create_subscription(
             String, "/forklift_b/state", self._on_forklift_state, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            String, "/intake/sim/forklift/state", self._on_intake_forklift_state, 10, callback_group=self.cb_group
         )
         self._last_amcl_mono: float = 0.0
         if self.camera_topic:
@@ -662,6 +669,22 @@ class NuclearManagerNode(Node):
             with self._state_lock:
                 if (now_m - self._last_amcl_mono) > 2.0:
                     self.safety_engine.update_robot_position("nova_carter", float(xy[0]), float(xy[1]))
+
+    def _on_intake_forklift_state(self, msg: String) -> None:
+        """반입 라인 Forklift C 의 실시간 위치·방위를 관제 지도에 반영합니다."""
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        origin = data.get("origin") or data.get("ref")
+        if isinstance(origin, (list, tuple)) and len(origin) >= 2:
+            yaw = float(origin[2]) if len(origin) >= 3 else 0.0
+            with self._state_lock:
+                self.safety_engine.update_robot_position(
+                    "forklift_b", float(origin[0]), float(origin[1]), yaw_rad=yaw
+                )
 
     def _on_forklift_state(self, msg: String) -> None:
         try:

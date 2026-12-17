@@ -328,7 +328,6 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     pw, ph = [float(v) for v in pz["pallet_size_m"]]
     la_xy = pz["load_a"]["center_xy"]
     lb_xy = pz["load_b"]["center_xy"]
-    bb_xy = pz["buffer_b"]["center_xy"]
 
     d_pickup = math.hypot(p_xy[0] - a1x, p_xy[1] - a1y)
     d_load_a = math.hypot(la_xy[0] - a1x, la_xy[1] - a1y)
@@ -336,10 +335,6 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     # Farthest 200L drum center on a 1.30x1.30m 2x2 pallet (offset +-0.32m)
     d_load_a_max_drum = math.hypot(abs(la_xy[0] - a1x) + 0.32, abs(la_xy[1] - a1y) + 0.32)
     d_load_b_max_drum = math.hypot(abs(lb_xy[0] - a1x) + 0.32, abs(lb_xy[1] - a1y) + 0.32)
-
-    # Buffer edge gap & clearance outside ARM #1 swing radius
-    buf_edge_gap_b = (lb_xy[1] - ph / 2.0) - (bb_xy[1] + ph / 2.0)
-    d_buf_b_nearest = math.hypot((bb_xy[0] - pw / 2.0) - a1x, (bb_xy[1] + ph / 2.0) - a1y)
 
     # Side-entry refill clearances (Load A West to Decon return belt east edge; Load B East to Central Wall West face)
     cx_central = float(fac["central_wall_x_m"])
@@ -388,9 +383,6 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
     assert max(d_arm3_vband, d_arm3_op) < reach3, "ARM #3 (Kawasaki RS080N) reach exceeded"
     assert d_arm3_lid_stand > reach3 + 0.40, "Lid stand intrudes into ARM #3 swing envelope"
     assert d_arm2_arm3 >= 2.80, f"ARM #2 and ARM #3 bases too close inside Hot Cell: {d_arm2_arm3:.2f}m"
-    # Revision 7-1: Load B-buffer_b forklift gap and forklift side-entry clearances are advisory only.
-    # Keep ARM #1 swing clearance for buffer_b and physical pallet-to-pallet clearance (>= 0.30 m).
-    assert d_buf_b_nearest > reach1, "Buffer intrudes into ARM #1 swing radius"
     assert load_ab_gap >= 0.30, f"Load A/B pallet edge gap too tight: {load_ab_gap:.3f}m"
     assert corridor_w >= 5.0, f"Forklift corridor too narrow: {corridor_w:.2f}m"
     assert airlock_w >= 1.5 and airlock_l >= 2.2, "Patrol airlock too tight"
@@ -407,8 +399,6 @@ def validate_facility_layout(cfg: Dict) -> Dict[str, float]:
         "arm1_load_b_m": round(d_load_b, 3),
         "arm1_load_a_max_drum_m": round(d_load_a_max_drum, 3),
         "arm1_load_b_max_drum_m": round(d_load_b_max_drum, 3),
-        "buffer_edge_gap_m": round(buf_edge_gap_b, 3),
-        "buffer_nearest_arm1_m": round(d_buf_b_nearest, 3),
         "load_a_west_clearance_m": round(load_a_west_clearance, 3),
         "load_b_east_clearance_m": round(load_b_east_clearance, 3),
         "load_ab_gap_m": round(load_ab_gap, 3),

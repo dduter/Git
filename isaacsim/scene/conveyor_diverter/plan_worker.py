@@ -124,12 +124,57 @@ class PlanService:
         chosen = os.environ.get(PYTHON_ENV)
         if chosen:
             return chosen
-        candidates = [Path(sys.prefix) / "bin" / f"python{sys.version_info[0]}.{sys.version_info[1]}",
-                      Path(sys.prefix) / "bin" / "python3", Path(sys.executable)]
+        ver = f"python{sys.version_info[0]}.{sys.version_info[1]}"
+        exe = Path(sys.executable)
+        candidates = [
+            Path(sys.prefix) / "bin" / ver,
+            Path(sys.prefix) / "bin" / "python3",
+            exe.parent / "python" / "bin" / ver,
+            exe.parent / "python" / "bin" / "python3",
+            exe,
+        ]
         for path in candidates:
             if path.is_file() and path.name.startswith("python") and os.access(path, os.X_OK):
                 return str(path)
         return None
+
+    @staticmethod
+    def _worker_pythonpath(python: str) -> str:
+        """자식 프로세스가 numpy · yaml · 프로젝트 모듈을 반드시 찾도록 PYTHONPATH 를 구성합니다."""
+        seen = set()
+        paths = []
+
+        def add(entry: Optional[str]) -> None:
+            if not entry:
+                return
+            full = os.path.abspath(str(entry))
+            if full not in seen and os.path.isdir(full):
+                seen.add(full)
+                paths.append(full)
+
+        for entry in sys.path:
+            add(entry)
+        for mod_name in ("numpy", "yaml"):
+            mod = sys.modules.get(mod_name)
+            if mod is None:
+                try:
+                    mod = __import__(mod_name)
+                except Exception:
+                    mod = None
+            mod_file = getattr(mod, "__file__", None)
+            if mod_file:
+                add(str(Path(mod_file).resolve().parent.parent))
+        # Isaac Sim Kit (kit/python/bin/python3.11) 에서 확장 pip_prebundle 이 sys.path 에 없을 때 보완
+        py_path = Path(python).resolve()
+        if len(py_path.parents) >= 4 and py_path.parents[2].name == "kit":
+            isaac_root = py_path.parents[3]
+            for pre in (
+                *sorted((isaac_root / "extscache").glob("omni.kit.pip_archive*/pip_prebundle")),
+                isaac_root / "exts" / "omni.pip.compute" / "pip_prebundle",
+                isaac_root / "exts" / "omni.isaac.core_archive" / "pip_prebundle",
+            ):
+                add(str(pre))
+        return os.pathsep.join(paths)
 
     def _start(self) -> None:
         from multiprocessing.connection import Connection
@@ -141,7 +186,7 @@ class PlanService:
             return
         env = dict(os.environ)
         # 지금 프로세스가 보는 모듈 (Isaac Sim 이면 확장 폴더의 numpy · yaml 포함) 을 그대로 보게 합니다
-        env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p and os.path.isdir(p))
+        env["PYTHONPATH"] = self._worker_pythonpath(python)
         env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
         try:
             self._proc = subprocess.Popen([python, str(Path(__file__).resolve())], stdin=subprocess.PIPE,
@@ -216,6 +261,7 @@ class PlanService:
     def _dispatch(self, ticket: Ticket) -> None:
         """계산 프로세스에 보냅니다 (못 보내면 메인 스레드에서)."""
         ticket.where = "worker"
+        self.poll()
         if self.dead is not None or self._tx is None:
             self._run_local(ticket)
             return
@@ -438,7 +484,7 @@ def main() -> int:
         import numpy  # noqa: F401
         from fanuc_m900ib700e import facility_arm_controller  # noqa: F401   미리 불러 첫 계획이 늦지 않게
     except Exception as exc:
-        tx.send_bytes(pickle.dumps(("broken", 0, repr(exc), 0.0), protocol=PROTOCOL))
+        tx.send_bytes(pickle.dumps(("broken", 0, f"{exc!r} (python={sys.executable})", 0.0), protocol=PROTOCOL))
         return 1
     tx.send_bytes(pickle.dumps(("ready", os.getpid(), None, 0.0), protocol=PROTOCOL))
     while True:

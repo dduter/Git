@@ -150,7 +150,7 @@ env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH ~/isaacsim/isaac-si
 | 둘째 분기점 (5.10) | 암이 열려 있으면 남쪽 제염 벨트로, 닫혀 있으면 직진 |
 | 둘째 분기점의 `main_exit` 빔 (5.80) | 여기서부터 끝 구간 벨트. 끝 구간이 서 있을 때 이 빔이 가려지면 본선 벨트도 섬 |
 | 끝 빔 `end` (12.97) | 가려지면 끝 구간 벨트를 0.3 초에 걸쳐 세움 → 드럼 중심이 픽업 지점 (12.80) 에 멈춤 |
-| 픽업 지점 (12.80) | 멈춰서 기다림. ARM #1 이 집어 올리면 끝 빔이 풀리고 0.5 초 뒤 끝 구간 벨트가 다시 돎. 드럼은 등급의 팔레트(중준위 Load A, 저준위 Load B)에 놓임. `--no-arm` 이면 4 초 뒤에 대역이 치움 |
+| 픽업 지점 (12.80) | 멈춰서 기다림. ARM #1 이 집어 올리면 끝 빔이 풀리고 0.5 초 뒤 끝 구간 벨트가 다시 돎. 드럼은 등급의 팔레트(저준위 Load A, 중준위 Load B)에 놓임. `--no-arm` 이면 4 초 뒤에 대역이 치움 |
 | 우회 터널 첫 굽이 (3.35, 4.44) / 제염 부스 입구 셔터 앞 (5.10, 9.64) | 다음 공정으로 넘긴 것으로 치고 드럼을 치움 |
 
 - 오염 드럼이 선량 한도도 넘으면 제염 쪽으로 갑니다 (오염이 선량보다 먼저). `facility/conveyor_router.py` 는 이 경우 우회로 보내므로 그 규칙과 다릅니다. 오염이 없는 드럼의 판정은 그 규칙의 첫 분기와 같습니다.
@@ -196,6 +196,7 @@ bash isaacsim/scene/conveyor_diverter/intake_line.sh --no-monitor            # �
 | `INTAKE_CAMERA_WARMUP_FRAMES` | (기본 6) | 같은 곳 | 찍을 때만 렌더할 때 다시 켠 뒤 이 프레임 수만큼은 영상을 읽지 않음 |
 | `INTAKE_CAMERA_HZ` | (끔) | `intake_inspection/live_inspection.py` (`LiveCameras.tick`) | 검사 카메라를 매 프레임 렌더 |
 | `INTAKE_CAMERA_RESOLUTION` | `cam1=800x500` | `intake_inspection/gate_camera.py` | `gate_camera.yaml` · 시설 설정의 해상도 (Cam1 1920 × 1080) |
+| `INTAKE_CAMERA_RENDER` | `cam1=1280x800` (`intake_line.sh`, `off` 이면 끔) | `intake_inspection/gate_camera.py` (`render_size`), `live_inspection.py`, `drum_vision.inspector.to_view_size` | 렌더 해상도 = `INTAKE_CAMERA_RESOLUTION`. 켜면 라벨은 렌더 해상도로 읽고, 외형은 판정 해상도로 줄여 (`drum_vision.inspector.shrink_view`: 색 `INTER_AREA`, 깊이 `INTER_NEAREST`) 판정합니다. 외형 기준선도 이렇게 줄인 영상으로 만들어야 합니다 (처음부터 800 × 500 으로 렌더해 만든 기준선은 형상 채널에서 정상 드럼을 오탐함). ROS 2 로는 렌더 해상도 영상과 그에 맞춘 `camera_info` 를 보냅니다 |
 | `INTAKE_SENSOR_NOISE` | `off` | `intake_inspection/sensor_noise.py` | `gate_camera.yaml` 의 `sensor.noise` |
 | `INTAKE_CAMERA_DEVICE` | `cuda` (`INTAKE_CAPTURE_VIEWS=toggle` 이면 `cpu`) | `intake_inspection/live_inspection.py` (`LiveCameras`) | `cpu`: 렌더한 프레임마다 카메라 영상(컬러 + 깊이)을 CPU 메모리로 복사 |
 | `INTAKE_HEADLESS_UNCAPPED` | `on` | `intake_line.sh` | 창 없이 돌릴 때도 메인 루프 60 Hz 상한 |
@@ -294,7 +295,7 @@ Lightbeam Sensor 는 투광기 한쪽만 있는 센서입니다. 수광기를 �
 - **드럼은 끝까지 동적 강체입니다** (컨베이어 위와 같은 설정). 갈고리 4 개가 드럼 밴드 아래로 닫혀 접촉으로만 들어 올립니다. 드럼을 그리퍼에 붙이거나 자세를 덮어쓰지 않습니다 (시설 실행기 `sim_runner.py` 는 운반 중 드럼을 kinematic 으로 두고 그리퍼 위치에 맞춰 옮깁니다).
 - **순서**: 드럼이 멈추고 0.6 초 뒤 → 접근 → 하강 → 갈고리 닫기 → 100 mm 시험 들기 (드럼이 5 cm 넘게 따라 올라왔는지 확인) → 넘기기 → 내려놓기 → 갈고리 열기 → 복귀. 한 번에 37 초쯤 걸립니다.
 - **로봇 자리**: 받침대 (14.60, 24.03), 장착 각도 -105 도 (`cells.kuka_1_sorter.yaw_deg`). USD 에서 로봇 · 그리퍼를 받침 중심으로 돌리고 (`facility_arm_controller._apply_arm1_mount_yaw`), 역기구학은 로봇 기준 좌표 · 각도로 풉니다. 쉬는 자세는 픽업 지점 옆입니다 (`arm1_standby_joints`, 재생 시작에 관절을 그 자세로 둠).
-- **팔레트**: 라벨 판독 결과(없으면 드럼에 정해 둔 등급)가 중준위면 Load A, 저준위면 Load B. 자리는 J1 회전이 큰 자리부터 채웁니다 (`ordered_pallet_slots_by_j1_rotation`: 실제 궤적의 J1 회전량, 이미 놓인 드럼 위를 지나는 수, 픽업 지점에서의 거리 순). 시설의 팔레트는 충돌체가 없는 모형이라, 이 USD 에서만 그 위의 모형 드럼을 끄고 윗면(0.16 m)에 보이지 않는 충돌체를 둡니다. 팔레트 교체 셀이 있으면 (기본) 모형 대신 강철 팔레트(`steel_pallet_v2.py`, 윗면 0.31 m)를 씁니다.
+- **팔레트**: 라벨 판독 결과(없으면 드럼에 정해 둔 등급)가 저준위면 Load A, 중준위면 Load B. 자리는 J1 회전이 큰 자리부터 채웁니다 (`ordered_pallet_slots_by_j1_rotation`: 실제 궤적의 J1 회전량, 이미 놓인 드럼 위를 지나는 수, 픽업 지점에서의 거리 순). 시설의 팔레트는 충돌체가 없는 모형이라, 이 USD 에서만 그 위의 모형 드럼을 끄고 윗면(0.16 m)에 보이지 않는 충돌체를 둡니다. 팔레트 교체 셀이 있으면 (기본) 모형 대신 강철 팔레트(`steel_pallet_v2.py`, 윗면 0.31 m)를 씁니다.
 - **팔레트가 차면** 4 초 뒤에 그 드럼 4 개를 치웁니다 (지게차가 팔레트를 바꿔 간 것으로 침). 팔레트 교체 셀이 있으면 (기본) Forklift C 가 저장 구역으로 옮기고 ARM #1 이 빈 팔레트를 놓습니다 (아래 "팔레트 교체").
 - **못 잡으면** 빈 손으로 한 바퀴 돌고 다시 집어 봅니다. 2 번 못 잡으면 대역이 치웁니다. 내려놓은 자리가 8 cm 넘게 벗어나면 놓친 것으로 기록하고 그 드럼을 치웁니다.
 - **처리량**: 로봇 한 번이 37 초라 직진 드럼이 이어서 오면 끝 구간과 본선이 서서 기다립니다 (투입도 그만큼 미뤄짐).
@@ -623,6 +624,13 @@ bash isaacsim/scene/conveyor_diverter/intake_line.sh                     # Isaac
 
 검사 모니터에는 ROS 2 로만 붙습니다. `--control` 이 `local` 이 아니면 `intake_line.sh` 는 모니터를 띄우지 않고, Isaac Sim 은 모니터 이벤트를 `/intake/sim/monitor` 토픽으로 냅니다 (`line_runtime._open_monitor` → `monitoring/sim_publisher.TopicPublisher` → `ros_control.SimControlLink.publish_monitor`). `monitor_bridge` 노드(`ros2_ws/src/nuclear_intake_monitor_bridge`, `intake.launch.py` 가 띄움)가 받아 모니터로 넘깁니다. 모니터 (http://127.0.0.1:47615) 는 그 브리지 launch 가 함께 띄웁니다 (`monitor_web:=false` 면 따로: `python3 isaacsim/scene/monitoring/monitor_server.py`).
 ROS 2 쪽 전부 (nuclear_manager + 컨베이어 · 웹 · AMR · 지게차 노드) 는 `ros2 launch nuclear_manager bringup.launch.py` 한 줄로 띄웁니다.
+
+> **실행 순서 · 비상정지 해제:** `use_sim_time:=true` 환경에서는 `SimClockWatch` 가 `/clock` 을 감시해 ROS 2 를 Isaac Sim 보다 먼저 띄워도 순찰 비상정지가 걸리지 않으며, 이전 세션의 순찰 래치 파일도 복구하지 않습니다. 운전 중 비상정지가 걸렸다면 아래 순서로 해제·재개합니다(대시보드 `8090` 에서도 동일하게 조작 가능).
+> ```bash
+> ROS_DOMAIN_ID=129 ros2 service call /manager/reset_all std_srvs/srv/Trigger '{}'
+> ROS_DOMAIN_ID=129 ros2 service call /intake/manager/start std_srvs/srv/Trigger '{}'
+> ROS_DOMAIN_ID=129 ros2 service call /patrol/manager/start std_srvs/srv/Trigger '{}'
+> ```
 
 | 부분 | ROS 2 가 맡는 것 | Isaac Sim 에 남은 것 |
 | --- | --- | --- |

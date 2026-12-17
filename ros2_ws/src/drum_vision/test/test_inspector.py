@@ -122,3 +122,17 @@ def test_appearance_margin_changes_rgb_flags_without_changing_shape(tmp_path, mo
     # 형상 채널 없이 RGB만으로 파손을 검사하는 모드는 예전 기준을 유지합니다.
     no_shape = Spec.from_dict(dict(spec.to_dict(), shape={'enabled': False}))
     assert Inspector(no_shape, tmp_path, warm_up=False).thresholds[('anomalydino','cam1_075')] == 10.
+
+
+def test_to_view_size_shrinks_only_larger_renders():
+    from drum_vision.inspector import to_view_size
+
+    intrinsics = (100.0, 100.0, 4.0, 2.5)                       # 판정 해상도 8 x 5
+    big = np.full((10, 16, 3), 7, np.uint8)
+    assert to_view_size(intrinsics, big).shape == (5, 8, 3)
+    depth = np.arange(160, dtype=np.float32).reshape(10, 16)
+    small = to_view_size(intrinsics, depth, depth=True)
+    assert small.shape == (5, 8) and set(small.ravel()) <= set(depth.ravel())    # 깊이는 섞지 않음 (경계에 떠 있는 점 없음)
+    same = np.zeros((5, 8, 3), np.uint8)
+    assert to_view_size(intrinsics, same) is same
+    assert to_view_size({}, big) is big and to_view_size(intrinsics, None) is None

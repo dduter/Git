@@ -204,7 +204,7 @@ class ForkliftDriver:
 
     # ---------------- 양보 ----------------
     def _blocked(self, st, origin, carried: bool) -> Optional[str]:
-        """다른 로봇이 차체 가까이 또는 주행 경로 앞에 있으면 그 이름."""
+        """다른 로봇이 차체 가까이, 주행 경로 앞, 또는 진입할 목적지 발자국 안에 있으면 그 이름."""
         if not self.others:
             return None
         cfg = self.spec.nav.get("others") or {}
@@ -213,11 +213,24 @@ class ForkliftDriver:
         ms = self.missions
         path = self.runner.path_ahead(st, float(cfg.get("look_ahead_m", 6.0)))
         half = max(ms.model.body_half_width_m, 0.5 * ms.size if carried else 0.0)
+        step = getattr(self.runner, "current", None)
+        dest = getattr(step, "dest", None) if (step is not None and getattr(step, "kind", None) == "goto") else None
+        goal_origin = None
+        if dest is not None:
+            from forklift_c.goal_nav.forklift_c_model import origin_from_ref
+
+            goal_pose = dest.approach if dest.approach is not None else dest.final
+            goal_origin = (*origin_from_ref(ms.model, goal_pose[0], goal_pose[1], goal_pose[2]), goal_pose[2])
         for name, xy in self.others.items():
             if ms.body_distance(origin, carried, xy) < body_m + r:
                 return name
             if path is not None and path.size and float(np.min(np.hypot(path[:, 0] - xy[0], path[:, 1] - xy[1]))) < half + r + path_m:
                 return name
+            if goal_origin is not None:
+                if ms.body_distance(goal_origin, bool(step.loaded), xy) < body_m + r + 0.25:
+                    return name
+                if dest.target_xy is not None and math.hypot(dest.target_xy[0] - xy[0], dest.target_xy[1] - xy[1]) < 0.5 * ms.size + r + body_m:
+                    return name
         return None
 
     def _yield(self, st, origin, carried: bool, t: float, notes: List[str]) -> bool:

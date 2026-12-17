@@ -5,7 +5,7 @@ int32 drum_index
 string serial
 string task                     # palletize (ARM #1: 픽업 지점 -> 등급 팔레트) | overpack (ARM #2: 핫셀 받침 -> 오버팩)
                                 # | fasten (ARM #3: 체결 정지 지점에 선 오버팩의 볼트 체결)
-string grade                    # palletize: A (중준위) | B (저준위)
+string grade                    # palletize: A (저준위) | B (중준위)
 float32 mass_kg
 bool has_pick_xy                # palletize: Cam2 로 잰 드럼 중심을 쓸지 (false 면 Isaac Sim 의 드럼 자세)
 float32 pick_x
