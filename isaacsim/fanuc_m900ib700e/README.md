@@ -46,6 +46,7 @@ python3 isaacsim/fanuc_m900ib700e/motion/extract_chain.py --usd isaacsim/fanuc_m
 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g8.py 380                  # G8 오버팩에 넣고 해제
 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g10.py 380 0.625           # G10 팔레트 칸 놓기 (질량, 드럼 간격)
 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g11_transfer.py pallet 4.0 380    # G11 / G13 픽업 -> J1 90° 이송 -> 적재 (pallet | overpack, 이송 s, 질량)
+GRIPPER_VERSION=v2 G11_PHYSICS_HZ=60 G11_SPIN_DEG=180 G11_SPIN_PEAK=25 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g11_transfer.py pallet 3.0 380   # 반입 라인 조건
 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/probe_drum_collider.py                  # 드럼 콜라이더 경계 진단 (headless)
 ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/show_scene_cob.py                       # 팀 scene 위에 로봇 · 드럼 · 팔레트 · 오버팩을 놓고 창으로 보기
 ```
@@ -88,6 +89,19 @@ python3 isaacsim/fanuc_m900ib700e/motion/extract_chain.py --usd isaacsim/fanuc_m
 | 3.0 s | 45.0°/s | 7.6 mm | 1.2 mm | 26 % | 5.6 mm | PASS |
 | 2.0 s | 67.5°/s | 5.1 mm | 3.8 mm | 58 % (J4) | 11.4 mm | FAIL |
 | 1.7 s | 79.5°/s | 4.6 mm | 1.2 mm | 72 % (J4) | 9.5 mm | FAIL |
+
+**G13 반입 라인 조건** (v2, 90° 이송 3.0 s = J1 최고 45°/s = 시설 `J1_LOADED_PEAK_DEG_S`, 2026-12-17). `G11_PHYSICS_HZ` · `G11_SPIN_DEG` · `G11_SPIN_PEAK` 로 물리 Hz 와 드럼을 든 채 J6 회전을 고릅니다.
+
+| 조건 | 남은 걸림 (≥ 6) | 축 들림 (≤ 2) | 손목 최대 (700E 대비) | 놓을 때 드럼 축 어긋남 | 판정 |
+|---|---:|---:|---:|---:|:---|
+| 팔레트 380 kg, 60 Hz | 11.7 mm | 0.46 mm | 17 % | 0.2 mm | PASS |
+| 팔레트 380 kg, 120 Hz | 9.7 mm | 1.26 mm | 24 % | 5.7 mm | PASS |
+| 팔레트 110 kg, 60 Hz | 11.6 mm | 0.39 mm | 7 % | 1.0 mm | PASS |
+| 오버팩 380 / 110 kg, 60 Hz | 11.7 / 11.6 mm | 0.46 / 0.39 mm | 17 / 7 % | 0.2 / 1.0 mm | PASS |
+| 팔레트 380 kg, 60 Hz, 든 채 J6 180° (최고 25 · 35 · 45 · 67°/s) | 11.7 mm | ≤ 0.49 mm | 17 % | 0.8 ~ 0.9 mm | PASS |
+| 팔레트 110 kg, 60 Hz, 든 채 J6 180° (최고 25 · 67°/s) | 11.5 / 11.4 mm | ≤ 0.42 mm | 7 % | 1.5 / 1.7 mm | PASS |
+
+든 채 회전은 이송 높이에서 멈춘 채 J6 만 돌린 값입니다 (시설은 상하 이동과 겹쳐 돌림).
 
 ## 그리퍼 v2 (산업용 형상)
 

@@ -1,7 +1,12 @@
 """G11/G13: 로봇이 직접 200L 드럼을 받침대에서 집어 J1 90° 로 옮겨 팔레트(2x2, 3칸 점유) 또는 320L 오버팩에 놓는다 (headless).
 실행: ~/isaacsim/python.sh isaacsim/fanuc_m900ib700e/sim/test_gripper_g11_transfer.py <pallet|overpack> [이송 시간 s, 기본 4.0] [질량 kg, 기본 380]
-결과: isaacsim/fanuc_m900ib700e/artifacts/gripper_g11_<mode>_<이송 s>s_<kg>.log
+결과: isaacsim/fanuc_m900ib700e/artifacts/gripper_g11_<mode>_<이송 s>s_<kg>[_<Hz>hz][_spin<각>at<도/s>].log
 이송 시간을 바꿔 가며 돌리면 이송 속도 시험 (G13) 이 된다.
+환경 변수 (시설 시뮬레이션 조건 맞추기, 2026-12-17):
+  G11_PHYSICS_HZ   물리 스텝 (기본 120, 반입 라인은 60)
+  G11_SPIN_DEG     이송 뒤 놓을 자리 위에서 드럼을 든 채 J6 를 이만큼 돌림 (기본 0 = 안 돌림, 라벨 바깥 돌리기는 180)
+  G11_SPIN_PEAK    그 회전의 smoothstep 최고 속도 [도/s] (기본 25 = facility_arm_controller.LOAD_SPIN_PEAK_DEG_S)
+  선회 시간: 시설은 1.5 x J1 각 / 45 도/s (J1_LOADED_PEAK_DEG_S) 이므로 90 도면 이송 시간 3.0 s 와 같다.
 
 장면 (값은 아래 상수, 모두 assumed (팀 확인 TODO)):
   받침대 윗면 z 0.50 m, (1.70, 0) 위에 드럼. 놓는 자리 (0, 1.70) = J1 +90°. 이송 높이는 플랜지 z 2.25 m.
@@ -14,6 +19,7 @@
 판정: G11a 픽업 · G11b 경로 추종 · G11c~g 놓기 (모드별) · G13a~e 이송 중 드럼 걸림 · 손목 토크 · 관절 속도
 """
 import math
+import os
 import sys
 from collections import deque
 from pathlib import Path
@@ -34,6 +40,13 @@ if len(sys.argv) < 2 or sys.argv[1] not in ("pallet", "overpack"):
 MODE = sys.argv[1]
 TRANSFER_SEC = float(sys.argv[2]) if len(sys.argv) > 2 else 4.0
 MASS = int(float(sys.argv[3])) if len(sys.argv) > 3 else 380
+PHYSICS_HZ = int(os.environ.get("G11_PHYSICS_HZ", "120"))
+SPIN_DEG = float(os.environ.get("G11_SPIN_DEG", "0"))
+SPIN_PEAK = float(os.environ.get("G11_SPIN_PEAK", "25"))
+if PHYSICS_HZ <= 0 or SPIN_PEAK <= 0:
+    print("G11_PHYSICS_HZ 와 G11_SPIN_PEAK 는 양수여야 합니다")
+    sys.exit(2)
+SPIN_SEC = 1.5 * abs(SPIN_DEG) / SPIN_PEAK              # smoothstep 최고 속도 = 1.5 x 각 / 시간
 
 # ---- 장면 상수: assumed (팀 확인 TODO) ----
 PICK_XY = (1.70, 0.0)            # assumed (팀 확인 TODO): 받침대 중심 = 집는 드럼 중심
@@ -67,7 +80,8 @@ Z_APP = STAND_TOP + H + DRUM_TOP_TCP + APPROACH_ABOVE
 Z_CLOSE = STAND_TOP + H + DRUM_TOP_TCP - SEAT_DROP
 
 rig.ART_DIR.mkdir(parents=True, exist_ok=True)
-LOG = open(rig.ART_DIR / f"gripper_g11_{MODE}_{TRANSFER_SEC:g}s_{MASS}.log", "w")
+SUFFIX = (f"_{PHYSICS_HZ}hz" if PHYSICS_HZ != 120 else "") + (f"_spin{SPIN_DEG:g}at{SPIN_PEAK:g}" if SPIN_DEG else "")
+LOG = open(rig.ART_DIR / f"gripper_g11_{MODE}_{TRANSFER_SEC:g}s_{MASS}{SUFFIX}.log", "w")
 fails = []
 
 
@@ -115,16 +129,27 @@ try:
     q_trav_pick = K.ik_down(chain, target_xyz=(*PICK_XY, TRAVEL_Z_EE), yaw_deg=YAW_PICK, q0_deg=seed(YAW_PICK))
     q_app = K.ik_down(chain, target_xyz=(*PICK_XY, Z_APP), yaw_deg=YAW_PICK, q0_deg=seed(YAW_PICK))
     q_trav_place = K.ik_down(chain, target_xyz=(*PLACE_XY, TRAVEL_Z_EE), yaw_deg=YAW_PLACE, q0_deg=seed(YAW_PLACE))
+    # 든 채 돌리기: 이송 끝 자세에서 J6 만 SPIN_DEG 돌린 자세 -> 그 공구 방향 그대로 내려간다 (ee 위치는 그대로)
+    q_spun = dict(q_trav_place, J6=q_trav_place["J6"] + SPIN_DEG)
+    R_spun = K.fk(chain, q_deg=q_spun)[:3, :3] @ np.asarray(K.tool_x_axis(chain), float)
+    yaw_place_spun = math.degrees(math.atan2(R_spun[1], R_spun[0]))
     pick_desc = [arr(q) for q in K.line_down(chain, xy=PICK_XY, z_from=Z_APP, z_to=Z_CLOSE, yaw_deg=YAW_PICK,
                                              q0_deg=q_app, step_m=STEP_M)]
     pick_up_rev = [arr(q) for q in K.line_down(chain, xy=PICK_XY, z_from=TRAVEL_Z_EE, z_to=Z_CLOSE, yaw_deg=YAW_PICK,
                                                q0_deg=q_trav_pick, step_m=STEP_M)]
-    place_desc = [arr(q) for q in K.line_down(chain, xy=PLACE_XY, z_from=TRAVEL_Z_EE, z_to=Z_PLACE_END, yaw_deg=YAW_PLACE,
-                                              q0_deg=q_trav_place, step_m=STEP_M)]
+    place_desc = [arr(q) for q in K.line_down(chain, xy=PLACE_XY, z_from=TRAVEL_Z_EE, z_to=Z_PLACE_END, yaw_deg=yaw_place_spun,
+                                              q0_deg=q_spun, step_m=STEP_M)]
 except Exception as e:  # noqa: BLE001  (ValueError: 수렴 실패 · 도달 불가)
     check("G11 IK 도달", False, repr(e))
     finish_fail()
-Q_APP, Q_TRAV_PICK, Q_TRAV_PLACE = arr(q_app), arr(q_trav_pick), arr(q_trav_place)
+Q_APP, Q_TRAV_PICK, Q_TRAV_PLACE, Q_SPUN = arr(q_app), arr(q_trav_pick), arr(q_trav_place), arr(q_spun)
+spin_gap = float(np.abs(place_desc[0] - Q_SPUN).max())
+out(f"조건: 물리 {PHYSICS_HZ} Hz, 이송 {TRANSFER_SEC:g} s (J1 최고 {1.5 * abs(Q_TRAV_PLACE[0] - Q_TRAV_PICK[0]) / TRANSFER_SEC:.1f} 도/s), "
+    f"든 채 회전 {SPIN_DEG:g} 도 / 최고 {SPIN_PEAK:g} 도/s ({SPIN_SEC:.2f} s), 놓기 공구 방향 {yaw_place_spun:.1f} 도, "
+    f"회전 끝 자세와 놓기 하강 첫 해의 최대 관절 차 {spin_gap:.3f} deg")
+if spin_gap > 1.0:
+    check("G11 IK 해 연속 (회전 끝 vs 놓기 하강 시작)", False, f"{spin_gap:.2f} deg")
+    finish_fail()
 # 상승 경로: 하강 끝 자세에서 시작해 위로 (위로 가는 IK 는 아래로 가는 경로를 뒤집어 쓴다)
 pick_up = [pick_desc[-1]] + pick_up_rev[::-1][1:]
 gap = float(np.abs(pick_desc[-1] - pick_up_rev[-1]).max())
@@ -168,7 +193,6 @@ TP_PLACE_UP = time_param(place_desc[::-1], lambda z: SPEED_FAST)
 
 # ---- Isaac ----
 from isaacsim import SimulationApp  # noqa: E402
-import os  # noqa: E402
 GUI = os.environ.get("ISAAC_GUI") == "1"            # 화면 띄우기: ISAAC_GUI=1 DISPLAY=:1
 app = SimulationApp({"headless": not GUI})
 rig.import_gripper()
@@ -185,7 +209,7 @@ def tilt_deg(q):
     return math.degrees(math.acos(max(-1.0, min(1.0, rig.quat_axis_z(q)[2]))))
 
 
-DT = 1.0 / 120.0
+DT = 1.0 / PHYSICS_HZ
 world = World(stage_units_in_meters=1.0, physics_dt=DT, rendering_dt=DT)
 world.scene.add_default_ground_plane()
 root, info = rig.build()
@@ -430,6 +454,10 @@ REL0, REL0_ANG = rel_pose()
 M["stat"] = True
 smooth_move(Q_CMD, Q_TRAV_PLACE, TRANSFER_SEC)
 hold(0.5)
+if SPIN_DEG:                                          # 이송 중 걸림을 따로 적고, 든 채 J6 회전 (G13f)
+    out(f"swing only: lateral_max={M['lat'] * 1000:.2f}mm axial_max={M['axial'] * 1000:.2f}mm tilt_change={M['tilt']:.3f}deg")
+    smooth_move(Q_CMD, Q_SPUN, SPIN_SEC)
+    hold(0.5)
 M["touch"] = True
 M["neigh"] = True
 M["track"] = True
@@ -442,7 +470,7 @@ wp = "{" + ", ".join(f"{n}:{M['peak'][n]:.0f}" for n in SPEC_NM) + "}"
 pct = "{" + ", ".join(f"{n}:{100 * M['peak'][n] / SPEC_NM[n]:.1f}" for n in SPEC_NM) + "}"
 jv = "{" + ", ".join(f"{n}:{M['vel'][n]:.1f}" for n in ARM_N) + "}"
 remaining = ENGAGEMENT_MM - M["lat"] * 1000
-out(f"transfer: T={TRANSFER_SEC:g}s lateral_max={M['lat'] * 1000:.2f}mm axial_max={M['axial'] * 1000:.2f}mm "
+out(f"transfer: T={TRANSFER_SEC:g}s spin={SPIN_DEG:g}@{SPIN_PEAK:g} hz={PHYSICS_HZ} lateral_max={M['lat'] * 1000:.2f}mm axial_max={M['axial'] * 1000:.2f}mm "
     f"remaining_engagement={remaining:.2f}mm tilt_change={M['tilt']:.3f}deg wrist_peak={wp} spec%={pct} joint_vel_peak_deg_s={jv}")
 check("G13a 남은 걸림 ≥ 6 mm", remaining >= 6.0, f"{remaining:.2f} mm (걸림 {ENGAGEMENT_MM} - 옆 이동 {M['lat'] * 1000:.2f})")
 check("G13b 축 방향 들림 ≤ 2 mm", M["axial"] <= 0.002, f"{M['axial'] * 1000:.2f} mm")

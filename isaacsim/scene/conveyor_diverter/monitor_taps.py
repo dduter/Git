@@ -226,8 +226,11 @@ class StageTaps:
             checks.append(_check("나르는 동안 최대 기울기", _num(record.get("max_carry_tilt_deg"), 1, "도")))
         error, height, tilt = record.get("place_error_m"), record.get("place_height_error_m"), record.get("place_tilt_deg")
         if error is not None:
+            precise = getattr(spec, "place_precise_tolerance", None)
             checks += [_check("놓은 자리 오차", _mm(error), f"≤ {spec.place_tolerance * 1000.0:.0f} mm",
                               error <= spec.place_tolerance),
+                       _check("정밀 놓기", _mm(error), "-" if precise is None else f"≤ {precise * 1000.0:.0f} mm",
+                              None if precise is None else error <= precise, "넘어도 팔레트에 그대로 둠 (기록만)"),
                        _check("놓은 높이 오차", _mm(height, sign=True), f"± {PLACE_HEIGHT_M * 1000.0:.0f} mm",
                               None if height is None else abs(height) < PLACE_HEIGHT_M),
                        _check("놓은 기울기", _num(tilt, 1, "도"), f"< {PLACE_TILT_DEG:.0f} 도",

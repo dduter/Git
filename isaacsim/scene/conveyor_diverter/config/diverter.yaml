@@ -120,8 +120,10 @@ palletizer:
   deck_top_z_m: 0.16              # 팔레트 윗면 (바닥 0.01 + 팔레트 0.15)
   deck_size_m: [1.36, 1.36, 0.15]
   settle_s: 0.6                   # 드럼이 멈춘 뒤 집기 시작까지
-  transfer_s: 4.0                 # 넘기기 시간 (계획기 하한 4 초)
+  transfer_s: 1.5                 # 선회 시간 하한. 실제 시간은 J1 회전각 / 최고 45 도/s (facility_arm_controller.J1_LOADED_PEAK_DEG_S, G13) 로 정함
   min_lift_m: 0.05                # 시험 들기(100 mm)에서 드럼이 이만큼 따라 올라와야 잡은 것으로 봅니다
   max_attempts: 2                 # 못 잡으면 다시 집어 보는 횟수. 넘으면 대역이 치웁니다
-  place_tolerance_m: 0.08         # 내려놓은 자리 오차 허용
+  place_tolerance_m: 0.08         # 내려놓은 자리 오차 허용 (넘으면 놓친 것으로 보고 치움)
+  place_precise_tolerance_m: 0.015  # 정밀 놓기 기준 ±15 mm (2026-12-17 결정). 자리 간격 0.64 m - 드럼 지름 0.60 m = 옆 드럼과 40 mm.
+                                  # 넘어도 0.08 안이면 그대로 두고 place_precise=false 로 기록
   exchange_after_s: 4.0           # 팔레트 4 자리가 찬 뒤 비우기까지 (지게차 교체 대역)

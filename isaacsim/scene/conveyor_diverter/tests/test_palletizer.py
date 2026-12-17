@@ -28,7 +28,8 @@ def test_spec_follows_the_facility():
 
 def test_spec_rejects_bad_values(tmp_path):
     cfg = yaml.safe_load(pz.CONFIG.read_text(encoding="utf-8"))
-    for key, value in (("max_attempts", 0), ("min_lift_m", 0.0), ("deck_top_z_m", 0.05)):
+    for key, value in (("max_attempts", 0), ("min_lift_m", 0.0), ("deck_top_z_m", 0.05),
+                       ("place_precise_tolerance_m", 0.0), ("place_precise_tolerance_m", 0.09)):
         bad = dict(cfg, palletizer=dict(cfg["palletizer"], **{key: value}))
         path = tmp_path / f"{key}.yaml"
         path.write_text(yaml.safe_dump(bad), encoding="utf-8")
@@ -39,6 +40,19 @@ def test_spec_rejects_bad_values(tmp_path):
     path.write_text(yaml.safe_dump(bad), encoding="utf-8")
     with pytest.raises(ValueError):
         pz.load_spec(path)
+
+
+def test_precise_place_tolerance_is_15_mm_and_inside_the_drum_gap():
+    """정밀 놓기 기준 ±15 mm (2026-12-17 결정): 옆 드럼과의 틈 (자리 간격 - 드럼 지름) 의 절반보다 작아야
+    이웃한 두 드럼이 서로 쪽으로 기준만큼 어긋나도 닿지 않는다. 놓친 것으로 보는 place_tolerance 보다는 작다."""
+    spec = pz.load_spec()
+    assert spec.place_precise_tolerance == pytest.approx(0.015)
+    assert spec.place_precise_tolerance < spec.place_tolerance
+    containers = yaml.safe_load((SCENE_DIR / "facility" / "config" / "drum_specs.yaml").read_text(encoding="utf-8"))["containers"]
+    offsets = containers["pallet"]["slot_offsets_2x2_m"]
+    pitch = abs(offsets[1][0] - offsets[0][0])
+    diameter = containers["drum_200l"]["outer_diameter_m"]
+    assert 2.0 * spec.place_precise_tolerance < pitch - diameter
 
 
 def test_every_slot_is_reachable_with_the_heaviest_drum():
@@ -476,6 +490,105 @@ def test_pallet_refill_line_speed_scale_shortens_only_free_moves():
     fast = planner.plan_arm1_pallet_refill("A", (16.30, 24.15), line_speed_scale=1.6, **kw)
     seg = lambda plan: {s.name: s.duration_sec for s in plan.segments}  # noqa: E731
     s, f = seg(slow), seg(fast)
-    assert fast.total_duration_sec < slow.total_duration_sec - 10.0
+    assert fast.total_duration_sec < slow.total_duration_sec - 5.0     # 빈 공구 이동은 기본으로도 빨라져 차이가 줄었음
     assert f["TEST_LIFT_ASCENT"] == pytest.approx(s["TEST_LIFT_ASCENT"])          # 시험 들기는 그대로
     assert f["RETREAT_VERTICAL"] < s["RETREAT_VERTICAL"]
+
+
+def test_loaded_swing_respects_g13_j1_peak_for_both_arms():
+    """[한글] 드럼을 든 선회의 J1 최고 속도 <= J1_LOADED_PEAK_DEG_S (G13 PASS 45 도/s), ARM #1 · ARM #2 모두.
+    작은 각은 고정 4 s 보다 빨라지고, 접촉 직전 0.05 m/s 구간과 드럼을 든 상하 속도는 그대로다."""
+    import numpy as np
+
+    fac, planner = _planner()
+    planner.clean_pickup_xy = planner.nominal_clean_pickup_xy
+
+    def peak_j1(plan):
+        return max(np.abs(np.diff(s.joints_deg[:, 0]) / np.diff(s.times_sec)).max()
+                   for s in plan.segments if s.name.startswith("SWING"))
+
+    for grade in "AB":
+        for slot in range(4):
+            plan = planner.plan_arm1_palletize(grade, slot, drum_mass_kg=220.0, transfer_sec=1.5)
+            assert peak_j1(plan) <= fac.J1_LOADED_PEAK_DEG_S + 0.5
+    near = planner.plan_arm1_palletize("A", 2, drum_mass_kg=220.0, transfer_sec=1.5)
+    assert sum(s.duration_sec for s in near.segments if s.name.startswith("SWING")) < 4.0     # 43 도: 4 s 보다 빠름
+    arm2 = planner.plan_arm2_overpack("BYPASS", drum_mass_kg=260.0, transfer_sec=4.5)
+    assert peak_j1(arm2) <= fac.J1_LOADED_PEAK_DEG_S + 0.5                                  # 162 도: 예전 약 54 도/s
+
+
+def test_empty_tool_lines_faster_but_contact_zone_unchanged():
+    import numpy as np
+
+    fac, planner = _planner()
+    planner.clean_pickup_xy = planner.nominal_clean_pickup_xy
+    plan = planner.plan_arm1_palletize("A", 2, drum_mass_kg=220.0, transfer_sec=1.5)
+    seg = {s.name: s for s in plan.segments}
+
+    def tcp_speed(s):
+        xyz = np.array([planner.tool_world_xyz("arm_1", q) for q in s.joints_deg])
+        return np.linalg.norm(np.diff(xyz, axis=0), axis=1) / np.diff(s.times_sec)
+
+    retreat = tcp_speed(seg["RETREAT_VERTICAL"])
+    assert retreat.max() <= fac.EMPTY_LINE_SPEED_MAX_MPS + 0.02 and retreat.max() > 0.17      # 예전 0.16 m/s
+    pick = tcp_speed(seg["DESCEND_PICK"])
+    assert pick.min() <= 0.055                                                               # 접촉 직전 0.05 m/s 유지
+    carry = tcp_speed(seg["ASCEND_PICK_CLEAR"])
+    assert carry.max() <= 0.16 + 0.02                                                        # 드럼을 든 구간은 그대로
+
+
+def test_label_spin_shared_with_vertical_moves():
+    """[한글] 라벨 회전을 들고 올라가기 · 내려가기에도 나눠 실어도, 든 구간의 공중 회전 <= 상한, 공구 끝 위치는 그대로,
+    접촉 0.30 m 아래에서는 돌지 않고, 남쪽 자리 시간이 선회만으로 돌릴 때(약 38 s)보다 짧다."""
+    import numpy as np
+
+    fac, planner = _planner()
+    planner.clean_pickup_xy = planner.nominal_clean_pickup_xy
+    tool_yaw, turn = planner.label_outward_turn(0, 90.0)
+    plan = planner.plan_arm1_palletize("A", 0, drum_mass_kg=220.0, tool_yaw_deg=tool_yaw, place_turn_deg=turn, transfer_sec=1.5)
+    seg = {s.name: s for s in plan.segments}
+    for name in ("ASCEND_PICK_CLEAR", "DESCEND_PLACE_ZERO_DROP") + tuple(n for n in seg if n.startswith("SWING")):
+        s = seg[name]
+        spin = np.abs(np.diff(s.joints_deg[:, 0] + s.joints_deg[:, 5]) / np.diff(s.times_sec))
+        assert spin.max() <= fac.LOAD_SPIN_PEAK_DEG_S + 0.5, name
+    xy = np.array([planner.tool_world_xyz("arm_1", q)[:2] for q in seg["ASCEND_PICK_CLEAR"].joints_deg])
+    assert np.ptp(xy, axis=0).max() < 1e-3
+    d = seg["DESCEND_PLACE_ZERO_DROP"]
+    z = np.array([planner.tool_world_xyz("arm_1", q)[2] for q in d.joints_deg])
+    low = z < z.min() + 0.25
+    assert np.ptp(d.joints_deg[low, 5]) < 1e-6                                 # 놓기 직전에는 돌지 않음
+    assert abs(seg["RETREAT_VERTICAL"].joints_deg[-1, 5] - seg["RETREAT_VERTICAL"].joints_deg[0, 5]) < 0.5   # IK 의 작은 J6 변화만 (예전엔 -72 도 되돌림)
+    assert plan.total_duration_sec < 33.0
+
+
+def test_arm2_uses_arm1_swing_settings():
+    """[한글] ARM #2 도 ARM #1 과 같은 선회 시간 하한 (1.5 s, 실제는 회전각 / 45 도/s) 을 쓰고, 덮개를 돌려 놓을 때
+    회전을 들고 올라가기 · 놓으러 내려가기에도 나눠 싣는다: 든 구간 공중 회전 <= 상한, 공구 끝 위치 그대로,
+    접촉 근처에서는 돌지 않음, 덮개 180 도 회전이 선회만으로 돌릴 때 (약 52 s) 보다 짧다."""
+    import numpy as np
+    from conveyor_diverter import lid_seal, overpack_cell
+
+    fac, planner = _planner()
+    assert overpack_cell.load_cell().transfer == pytest.approx(pz.load_spec().transfer)
+    assert lid_seal.load_seal().lid_transfer == pytest.approx(pz.load_spec().transfer)
+    for turn in (0.0, 90.0, 180.0):
+        plan = planner.plan_arm2_lid_place(stand_collar_top_z_m=1.10, seated_collar_top_z_m=1.40, lid_mass_kg=6.0,
+                                           transfer_sec=1.5, place_turn_deg=turn)
+        seg = {s.name: s for s in plan.segments}
+        for name in ("ASCEND_PICK_CLEAR", "DESCEND_PLACE_ZERO_DROP") + tuple(n for n in seg if n.startswith("SWING")):
+            s = seg[name]
+            spin = np.abs(np.diff(s.joints_deg[:, 0] + s.joints_deg[:, 5]) / np.diff(s.times_sec))
+            assert spin.max() <= fac.LOAD_SPIN_PEAK_DEG_S + 0.5, (turn, name)
+            j1 = np.abs(np.diff(s.joints_deg[:, 0]) / np.diff(s.times_sec))
+            assert j1.max() <= fac.J1_LOADED_PEAK_DEG_S + 0.5, (turn, name)
+        xy = np.array([planner.tool_world_xyz("arm_2", q)[:2] for q in seg["ASCEND_PICK_CLEAR"].joints_deg])
+        assert np.ptp(xy, axis=0).max() < 1e-3, turn
+        d = seg["DESCEND_PLACE_ZERO_DROP"]
+        z = np.array([planner.tool_world_xyz("arm_2", q)[2] for q in d.joints_deg])
+        low = z < z.min() + 0.25
+        assert np.ptp(d.joints_deg[low, 5]) < 1e-6, turn                      # 덮기 직전에는 돌지 않음
+        if turn == 180.0:
+            assert plan.total_duration_sec < 46.0
+    over = planner.plan_arm2_overpack("BYPASS", drum_mass_kg=360.0, transfer_sec=1.5)
+    assert over.total_duration_sec == pytest.approx(
+        planner.plan_arm2_overpack("BYPASS", drum_mass_kg=360.0, transfer_sec=4.5).total_duration_sec, abs=0.05)

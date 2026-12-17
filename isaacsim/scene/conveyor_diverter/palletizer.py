@@ -57,11 +57,12 @@ class PalletizerSpec:
     deck_top_z: float                       # 팔레트 윗면 높이 (m)
     deck_size: Tuple[float, float, float]   # 팔레트 충돌체 크기 (m)
     settle: float                           # 드럼이 멈춘 뒤 집기 시작까지 (s)
-    transfer: float                         # 넘기기 시간 (s). 계획기가 4 초 아래로는 내리지 않습니다
+    transfer: float                         # 선회 시간 하한 (s). 실제 시간은 J1 회전각 / J1_LOADED_PEAK_DEG_S
     min_lift: float                         # 시험 들기에서 드럼이 이만큼 올라와야 잡은 것 (m)
     max_attempts: int                       # 한 드럼을 집어 보는 횟수. 넘으면 대역이 치웁니다
-    place_tolerance: float                  # 내려놓은 자리 오차 허용 (m)
+    place_tolerance: float                  # 내려놓은 자리 오차 허용 (m). 넘으면 놓친 것으로 보고 치움
     exchange_after: float                   # 팔레트가 찬 뒤 비우기까지 (s)
+    place_precise_tolerance: float = 0.015  # 정밀 놓기 기준 (m). 넘어도 place_tolerance 안이면 두고 place_precise=False
 
 
 def load_spec(config_path: Optional[Path] = None, enabled: Optional[bool] = None) -> PalletizerSpec:
@@ -78,11 +79,14 @@ def load_spec(config_path: Optional[Path] = None, enabled: Optional[bool] = None
         robot_path=str(cfg["robot_path"]), gripper_path=str(cfg["gripper_path"]), pallets=pallets,
         deck_top_z=float(cfg["deck_top_z_m"]), deck_size=size, settle=float(cfg["settle_s"]),
         transfer=float(cfg["transfer_s"]), min_lift=float(cfg["min_lift_m"]), max_attempts=int(cfg["max_attempts"]),
-        place_tolerance=float(cfg["place_tolerance_m"]), exchange_after=float(cfg["exchange_after_s"]))
+        place_tolerance=float(cfg["place_tolerance_m"]), exchange_after=float(cfg["exchange_after_s"]),
+        place_precise_tolerance=float(cfg.get("place_precise_tolerance_m", 0.015)))
     if len(size) != 3 or min(size) <= 0.0 or spec.deck_top_z < size[2]:
         raise ValueError("palletizer.deck_size_m 은 양수 셋이고 deck_top_z_m 은 그 두께보다 커야 합니다")
     if spec.max_attempts < 1 or spec.min_lift <= 0.0 or spec.settle < 0.0 or spec.exchange_after < 0.0:
         raise ValueError("palletizer: max_attempts >= 1, min_lift_m > 0, settle_s >= 0, exchange_after_s >= 0")
+    if not 0.0 < spec.place_precise_tolerance <= spec.place_tolerance:
+        raise ValueError("palletizer.place_precise_tolerance_m 은 0 보다 크고 place_tolerance_m 이하여야 합니다")
     return spec
 
 
@@ -613,10 +617,12 @@ class Palletizer:
             job["max_tilt"] = max(job["max_tilt"], self._tilt(pose))
         if job["grasped"] is None and phase in ("ASCEND_PICK_CLEAR", "SWING_TRANSFER", "SWING_TRANSFER_ARC_1") and pose is not None:
             job["lift"], job["lift_tilt"] = float(pose[0][2]) - job["z0"], self._tilt(pose)       # 시험 들기가 끝난 시점
+            job["lift_offset"] = (float(pose[0][0]) - job["pick_xy"][0], float(pose[0][1]) - job["pick_xy"][1])   # 집은 자리에서 밀린 x, y
             job["grasped"] = job["lift"] >= self.spec.min_lift
             if job["grasped"]:
                 self.notify(f"[intake] t={time:6.1f}s 팔레타이저: 드럼 #{job['index']} 시험 들기 통과 "
-                            f"(들림 {job['lift'] * 1000.0:.0f} mm, 기울기 {job['lift_tilt']:.1f} 도)")
+                            f"(들림 {job['lift'] * 1000.0:.0f} mm, 기울기 {job['lift_tilt']:.1f} 도, 집은 자리에서 "
+                            f"x {job['lift_offset'][0] * 1000.0:+.0f} · y {job['lift_offset'][1] * 1000.0:+.0f} mm)")
             else:
                 self.grasp_failures += 1
                 self.notify(f"[intake] t={time:6.1f}s 팔레타이저: 드럼 #{job['index']} 을 잡지 못함 "
@@ -629,6 +635,7 @@ class Palletizer:
                       started_at=round(job["started_at"], 3), finished_at=round(time, 3), attempt=self.attempts[job["index"]],
                       lift_m=None if job["lift"] is None else round(job["lift"], 4), grasped=bool(job["grasped"]),
                       max_carry_tilt_deg=round(job["max_tilt"], 2), placed=False, place_error_m=None, place_tilt_deg=None,
+                      lift_offset_m=None if job.get("lift_offset") is None else [round(v, 4) for v in job["lift_offset"]],
                       aborted=self.executor.aborted_reason or None)
         if self.remote is not None:                             # ROS 2 제어: 결과만 알리고 다음 일은 arm1 노드가 정함
             self._remote_done(job, record, pose, time)
@@ -642,10 +649,12 @@ class Palletizer:
         if pose is not None:
             (x, y, z), _ = pose
             record["place_error_m"] = round(math.hypot(x - job["place_xy"][0], y - job["place_xy"][1]), 4)
+            record["place_offset_m"] = [round(x - job["place_xy"][0], 4), round(y - job["place_xy"][1], 4)]   # 세계 x, y 방향 오차
             record["place_height_error_m"] = round(z - self.spec.deck_top_z, 4)
             record["place_tilt_deg"] = round(self._tilt(pose), 2)
             record["placed"] = bool(record["place_error_m"] <= self.spec.place_tolerance and record["place_tilt_deg"] < 3.0
                                     and abs(record["place_height_error_m"]) < 0.03)
+            record["place_precise"] = bool(record["placed"] and record["place_error_m"] <= self.spec.place_precise_tolerance)
         self.records.append(record)
         if record["placed"]:
             self.book.place(job["grade"], job["slot"], job["index"])
@@ -653,7 +662,8 @@ class Palletizer:
             self._settle(job["path"])
             count = len(self.book.placed[job["grade"]])
             self.notify(f"[intake] t={time:6.1f}s 팔레타이저: 드럼 #{job['index']} Load {job['grade']} 자리 {job['slot']} 에 내려놓음 "
-                        f"(오차 {record['place_error_m'] * 1000.0:.0f} mm, 기울기 {record['place_tilt_deg']:.1f} 도, "
+                        f"(오차 {record['place_error_m'] * 1000.0:.0f} mm, x {record['place_offset_m'][0] * 1000.0:+.0f} · "
+                        f"y {record['place_offset_m'][1] * 1000.0:+.0f} mm{self._precise_note(record)}, 기울기 {record['place_tilt_deg']:.1f} 도, "
                         f"{count}/{SLOTS})")
             if self.book.full(job["grade"]):
                 self._exchange_at[job["grade"]] = time + self.spec.exchange_after
@@ -666,6 +676,9 @@ class Palletizer:
             self.notify(f"[intake] t={time:6.1f}s 팔레타이저: 드럼 #{job['index']} 을 제자리에 놓지 못함 ({where}) -> 치움")
             self._remove([job["path"]])
 
+    def _precise_note(self, record: Dict) -> str:
+        return "" if record.get("place_precise") else f", 정밀 기준 ±{self.spec.place_precise_tolerance * 1000.0:.0f} mm 밖"
+
     def _remote_done(self, job: Dict, record: Dict, pose, time: float) -> None:
         record.update(job=job.get("job"), pick_source=job.get("pick_source"))
         outcome = "not_grasped"
@@ -673,16 +686,19 @@ class Palletizer:
             if pose is not None:
                 (x, y, z), _ = pose
                 record["place_error_m"] = round(math.hypot(x - job["place_xy"][0], y - job["place_xy"][1]), 4)
+                record["place_offset_m"] = [round(x - job["place_xy"][0], 4), round(y - job["place_xy"][1], 4)]
                 record["place_height_error_m"] = round(z - self.spec.deck_top_z, 4)
                 record["place_tilt_deg"] = round(self._tilt(pose), 2)
                 record["placed"] = bool(record["place_error_m"] <= self.spec.place_tolerance and record["place_tilt_deg"] < 3.0
                                         and abs(record["place_height_error_m"]) < 0.03)
+                record["place_precise"] = bool(record["placed"] and record["place_error_m"] <= self.spec.place_precise_tolerance)
             if record["placed"]:
                 outcome = "placed"
                 self._paths[job["index"]] = job["path"]
                 self._settle(job["path"])
                 self.notify(f"[intake] t={time:6.1f}s 팔레타이저: 드럼 #{job['index']} Load {job['grade']} 자리 {job['slot']} 에 "
-                            f"내려놓음 (오차 {record['place_error_m'] * 1000.0:.0f} mm, 기울기 {record['place_tilt_deg']:.1f} 도)")
+                            f"내려놓음 (오차 {record['place_error_m'] * 1000.0:.0f} mm{self._precise_note(record)}, "
+                            f"기울기 {record['place_tilt_deg']:.1f} 도)")
             else:
                 outcome = "dropped"
                 self.dropped += 1
@@ -717,6 +733,7 @@ class Palletizer:
             dropped=self.dropped, on_pallet={g: dict(sorted(self.book.placed[g].items())) for g in GRADES},
             exchanges=dict(self.book.exchanges),
             max_place_error_m=max((r["place_error_m"] for r in placed), default=0.0),
+            imprecise=sum(1 for r in placed if not r.get("place_precise")),    # 정밀 기준 (place_precise_tolerance) 밖에 놓은 수
             max_place_tilt_deg=max((r["place_tilt_deg"] for r in placed), default=0.0),
             max_carry_tilt_deg=max((r["max_carry_tilt_deg"] for r in done), default=0.0),
             min_lift_m=min((r["lift_m"] for r in done), default=None),

@@ -69,6 +69,15 @@ GRID_ALIGNED_TOOL_YAW_DEG: float = 0.0  # Keeps 4 diagonal hooks at 45 deg to X/
 #   J6_PEAK_DEG_S         손목 J6 관절 자체
 LOAD_SPIN_PEAK_DEG_S: float = 25.0
 J6_PEAK_DEG_S: float = 60.0
+# [한글] 드럼을 든 선회의 J1 최고 속도: G13 (README, 380 kg, 90 도) 에서 PASS 한 가장 빠른 값 45 도/s (3 s).
+# 선회 시간은 고정 4 s 대신 회전각으로 정합니다 (작은 각은 빨라지고, 135 ~ 162 도는 시험 범위 안으로 느려짐).
+J1_LOADED_PEAK_DEG_S: float = 45.0
+J1_PEAK_DEG_S: float = 64.0          # 빈 공구 (80 도/s 의 80 %)
+MIN_SWING_SEC: float = 1.5           # 선회 시간 하한 (설정 transfer_s 가 이보다 크면 그 값이 하한)
+# [한글] 빈 공구 상하 직선 이동 (집으러 내려가기의 빠른 구간, 놓은 뒤 올라가기): 짐이 없어 미끄러짐 위험이 없으므로
+# 1.6 배, 최고 0.30 m/s. 접촉 직전 0.05 m/s 구간은 그대로. 드럼을 든 구간은 시험 (2 단계) 전까지 그대로.
+EMPTY_LINE_SPEED_SCALE: float = 1.6
+EMPTY_LINE_SPEED_MAX_MPS: float = 0.30
 FANUC_ARM_YELLOW_RGB: Tuple[float, float, float] = (0.97, 0.78, 0.02)
 FANUC_JOINT_BLACK_RGB: Tuple[float, float, float] = (0.08, 0.08, 0.09)
 HIGH_CLEARANCE_EE_Z_WORLD_M: float = 2.38  # Drum bottom = 1.296m (> 1.194m standing drums + 102mm; > 0.65m conveyor + 646mm!)
@@ -513,8 +522,9 @@ class DualFanucSafetyPlanner:
         if not ok:
             raise ValueError(f"{arm_id} payload check rejected: {reason}")
 
-        # Minimum 4.0s S-curve transfer to protect 2 mm drum V-band from dynamic bending overload
-        safe_transfer_sec = max(4.0, float(transfer_sec))
+        # 선회 시간 하한. 실제 시간은 move() 의 J1 · J6 · 공중 회전 상한이 회전각으로 정함 (J1_LOADED_PEAK_DEG_S)
+        safe_transfer_sec = max(MIN_SWING_SEC, float(transfer_sec))
+        empty_fast = lambda v: min(v * EMPTY_LINE_SPEED_SCALE, max(v, EMPTY_LINE_SPEED_MAX_MPS))  # noqa: E731
 
         z_close_w = float(pick_surface_z_m) + self.drum_h + self.drum_top_tcp - self.seat_drop
         z_contact_w = float(place_floor_z_m) + self.drum_h + self.drum_top_tcp
@@ -535,14 +545,14 @@ class DualFanucSafetyPlanner:
         q_place_app = self._ik_local(place_local, local_yaw_place)
 
         def move(name, start, end, seconds, hook):
-            if arm1:
-                # Smoothstep peaks at 1.5 × average speed. Limit J1 to 80% of 80°/s.
-                seconds = max(seconds, 1.5 * abs(end[0] - start[0]) / 64.0)
-                # 손목 J6 와, 들고 있는 물체가 공중에서 도는 속도 (J1 + J6) 를 제한합니다
-                seconds = max(seconds, 1.5 * abs(end[5] - start[5]) / J6_PEAK_DEG_S)
-                if abs(hook - HOOK_TARGETS_M["grip"]) < 1e-9:                # 들고 있을 때만
-                    spin = abs((end[0] - start[0]) + (end[5] - start[5]))
-                    seconds = max(seconds, 1.5 * spin / LOAD_SPIN_PEAK_DEG_S)
+            # 두 팔 공통 (ARM #1 · ARM #2 같은 로봇 · 그리퍼). Smoothstep peaks at 1.5 x average speed.
+            loaded = abs(hook - HOOK_TARGETS_M["grip"]) < 1e-9                     # 들고 있을 때
+            seconds = max(seconds, 1.5 * abs(end[0] - start[0]) / (J1_LOADED_PEAK_DEG_S if loaded else J1_PEAK_DEG_S))
+            # 손목 J6 와, 들고 있는 물체가 공중에서 도는 속도 (J1 + J6) 를 제한합니다
+            seconds = max(seconds, 1.5 * abs(end[5] - start[5]) / J6_PEAK_DEG_S)
+            if loaded:
+                spin = abs((end[0] - start[0]) + (end[5] - start[5]))
+                seconds = max(seconds, 1.5 * spin / LOAD_SPIN_PEAK_DEG_S)
             return _smoothstep_segment(name, start, end, seconds, hook)
 
         pick_desc = K.line_down(
@@ -644,6 +654,7 @@ class DualFanucSafetyPlanner:
                 swing_segs[0] = move("SWING_TRANSFER_ARC_1", q_up_end, q_mid, safe_transfer_sec * 0.5, h_grip)
                 transfer_start = q_mid
 
+        place_retreat = None
         if task_type == "PALLETIZE_CLEAN":
             # [한글] 드럼을 돌려 놓을 때 (라벨 정렬): 같은 자세가 되는 J6 (360 도 단위) 중 손목이 가장 적게 도는 것을 고르고,
             # 드럼이 공중에서 도는 양(J1 + J6)을 두 호에 반씩 나눠 한 구간에 몰리지 않게 합니다 (LOAD_SPIN_PEAK_DEG_S).
@@ -657,6 +668,34 @@ class DualFanucSafetyPlanner:
                 if turn:
                     place_desc = [{**q, "J6": q["J6"] + 360.0 * turn} for q in place_desc]
                     q_place_start = _q_dict_to_arr(place_desc[0])
+
+        if task_type in ("PALLETIZE_CLEAN", "PLACE_LID"):
+            # [한글] 든 물체의 회전 (ARM #1 라벨 정렬, ARM #2 덮개 볼트 방위) 을 들고 올라가기 · 놓으러 내려가기에도 나눠 싣습니다
+            # (선회만으로 돌리면 선회가 길어짐). 공구가 아래를 볼 때 J6 는 수직축이라 J6 만 바꿔도 공구 끝 위치는 그대로입니다.
+            # 각 구간에서 회전 속도는 LOAD_SPIN_PEAK_DEG_S 의 80 % 이하, 내려가기는 접촉 0.30 m 위에서 회전을 끝냅니다
+            # (놓기 직전에는 돌지 않음). 오버팩 넣기는 드럼을 돌리지 않으므로 (공구 방위 그대로) 해당 없음.
+            wrist_index = ARM_JOINT_NAMES.index("J6")
+            spin_total = (q_place_start[0] - q_up_end[0]) + (q_place_start[wrist_index] - q_up_end[wrist_index])
+            if abs(spin_total) > 1.0:
+                sgn = 1.0 if spin_total > 0 else -1.0
+                rate = 0.8 * LOAD_SPIN_PEAK_DEG_S
+                t_up = _time_param_line_segment(self.chain, "_", pick_up_2, lambda _z: 0.16 * fast, h_grip).duration_sec
+                k = 1
+                while k < len(place_desc) and \
+                        float(K.fk(self.chain, q_deg=place_desc[k])[:3, 3][2]) > z_contact_loc + 0.30:
+                    k += 1
+                t_dn = (_time_param_line_segment(self.chain, "_", place_desc[:k], lambda _z: 0.18 * fast, h_grip).duration_sec
+                        if k >= 2 else 0.0)
+                up_part = min(rate * t_up, 0.4 * abs(spin_total))
+                dn_part = min(rate * t_dn, 0.4 * abs(spin_total))
+                n = len(pick_up_2)
+                pick_up_2 = [{**q, "J6": q["J6"] + sgn * up_part * i / max(1, n - 1)} for i, q in enumerate(pick_up_2)]
+                if k >= 2:
+                    place_retreat = place_desc                  # 놓은 뒤 올라가기는 회전 없이 (빈 공구)
+                    place_desc = [({**q, "J6": q["J6"] - sgn * dn_part * (1.0 - i / (k - 1))} if i < k else q)
+                                  for i, q in enumerate(place_desc)]
+                q_up_end = _q_dict_to_arr(pick_up_2[-1])
+                q_place_start = _q_dict_to_arr(place_desc[0])
             if swing_segs:
                 q_mid = np.array(swing_segs[0].joints_deg[-1], dtype=float)
                 spin = (q_place_start[0] - q_up_end[0]) + (q_place_start[wrist_index] - q_up_end[wrist_index])
@@ -675,7 +714,7 @@ class DualFanucSafetyPlanner:
                 self.chain,
                 "DESCEND_PICK",
                 pick_desc,
-                lambda z: 0.05 if z < (z_close_loc + 0.05) else 0.14 * fast,
+                lambda z: 0.05 if z < (z_close_loc + 0.05) else empty_fast(0.14 * fast),
                 h_open,
             ),
             _hold_segment("CLOSE_HOOKS", _q_dict_to_arr(pick_desc[-1]), 1.6, h_grip),
@@ -694,11 +733,11 @@ class DualFanucSafetyPlanner:
             _time_param_line_segment(
                 self.chain,
                 "RETREAT_VERTICAL",
-                list(reversed(place_desc)),
-                lambda _z: 0.16 * fast,
+                list(reversed(place_retreat if place_retreat is not None else place_desc)),
+                lambda _z: empty_fast(0.16 * fast),
                 h_rel,
             ),
-            move("RETURN_STANDBY", _q_dict_to_arr(place_desc[0]), q_zero, 2.4, h_open),
+            move("RETURN_STANDBY", _q_dict_to_arr((place_retreat if place_retreat is not None else place_desc)[0]), q_zero, 2.4, h_open),
         ]
 
         return ArmTrajectoryPlan(
