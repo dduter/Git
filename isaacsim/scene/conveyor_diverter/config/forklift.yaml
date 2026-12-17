@@ -39,13 +39,21 @@ forklift:
   pallet_top_tcp_m: 0.189
   refill_transfer_s: 10.0            # 선회 이송 시간 (15 -> 10 s: 빈 팔레트 55 kg, 드럼 이송 4 s 보다는 길게)
   refill_line_speed_scale: 1.6       # 상하 직선 이동 속도 배율 (0.14~0.18 -> 0.22~0.29 m/s). 접촉 직전 0.05 m/s 구간 · 시험 들기는 그대로
-  refill_clear_s: 1.0               # 지게차가 ARM #1 작업 범위(2.55 m)와 적재 자리에서 이만큼 벗어나 있어야 보충 시작
+  refill_clear_s: 0.5               # 커튼 두 개가 모두 빈 뒤 이만큼 지나야 보충 시작 (1.0 -> 0.5 s, 2026-12-18)
   # 새 팔레트는 팔레트 공급 컨베이어에서 한 장씩 전진합니다. 먼 보충 스택은 사용하지 않습니다.
   restock: false
   restock_count: 5
   # 저장 칸이 다 찬 뒤 같은 칸에 다시 보낼 때 교체 명령을 내는 순간 먼저 있던 팔레트를 치웁니다 (반출 대역). false 면 그대로 겹쳐 둠
   storage_clear: true
   step_dt_max_s: 0.10               # 지게차 제어 한 번의 시간 상한 (화면이 멈칫했을 때)
+  # 출입 연동 (entry_gate.py): ARM #1 펜스 라이트 커튼 출입구 앞에서 출입 요청 -> ARM #1 이 하던 일을 마치고 대기 자세 -> 진입 허가.
+  # 셀 수준 연동 (관제는 상태만 봄). 뮤팅 라이트 커튼은 허가 없이 들어오는 것 · 사람을 막는 두 번째 방호로 그대로 둡니다.
+  entry_gate:
+    enabled: true
+    hold_depth_m: 1.5                # 커튼 선 바깥 이만큼부터는 허가 없이 못 들어감 (바깥 뮤팅 센서 0.30 · 0.60 m 보다 바깥)
+    notice_depth_m: 6.0              # 이만큼 앞에서 미리 요청 (지게차가 오는 동안 ARM #1 이 하던 일을 마침)
+    margin_m: 0.5                    # 출입구 묶음 양 끝에서 이만큼 넓게
+    clear_s: 0.5                     # 허가 뒤 지게차가 멈춤 구역 (커튼 바깥 hold_depth_m) 을 이만큼 벗어나 있으면 ARM #1 재개
   # 목적지 주행 (forklift_c/goal_nav/config/goal_nav.yaml 을 덮어씀)
   nav:
     # home: [19.20, 10.20, 90.0]     # 대기 자리 (P x, y, 포크 방향 도). 없으면 facility_zones 의 robots.forklift_b

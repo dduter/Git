@@ -49,6 +49,7 @@ scene/
 │   ├── config/                   구역 · 드럼 규격 yaml (ros2_ws/src/nuclear_fleet_nav/config · ros2_ws/src/nuclear_manager/config 와 같은 내용)
 │   ├── facility_builder.py 외    빌더, 자동문, 컨베이어, 팔레트, 평면도 렌더
 │   ├── safety_fence.py           ARM #1 안전 펜스 기하 · 뮤팅 라이트 커튼 판정 (Isaac Sim 없이 import)
+│   ├── estop_buttons.py          ARM #1 펜스 비상정지 버튼 모형 (위치 계산은 Isaac Sim 없이 import)
 │   ├── sim_runner.py             Isaac Sim 실행 진입점
 │   ├── test_facility.py          단위 테스트
 │   └── tests/                    반입 라인 연결 · 팔레트 배치 · 작업 위치 비전 · 펜스 · 뮤팅 단위 테스트

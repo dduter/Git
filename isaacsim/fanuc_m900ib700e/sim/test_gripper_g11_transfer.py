@@ -7,6 +7,9 @@
   G11_SPIN_DEG     이송 뒤 놓을 자리 위에서 드럼을 든 채 J6 를 이만큼 돌림 (기본 0 = 안 돌림, 라벨 바깥 돌리기는 180)
   G11_SPIN_PEAK    그 회전의 smoothstep 최고 속도 [도/s] (기본 25 = facility_arm_controller.LOAD_SPIN_PEAK_DEG_S)
   선회 시간: 시설은 1.5 x J1 각 / 45 도/s (J1_LOADED_PEAK_DEG_S) 이므로 90 도면 이송 시간 3.0 s 와 같다.
+  G11_STOP_AT      선회 시작에서 이 초 뒤 보호정지 (제어 정지, 시설 ArmTaskExecutor 와 같은 궤적 시간 배율 감속). 없으면 안 멈춤
+  G11_STOP_RAMP    감속 · 재가속 시간 [s] (기본 0.16 = facility_arm_controller.PROTECTIVE_STOP_RAMP_SEC)
+  G11_STOP_HOLD    멈춰 있는 시간 [s] (기본 4)
 
 장면 (값은 아래 상수, 모두 assumed (팀 확인 TODO)):
   받침대 윗면 z 0.50 m, (1.70, 0) 위에 드럼. 놓는 자리 (0, 1.70) = J1 +90°. 이송 높이는 플랜지 z 2.25 m.
@@ -47,6 +50,12 @@ if PHYSICS_HZ <= 0 or SPIN_PEAK <= 0:
     print("G11_PHYSICS_HZ 와 G11_SPIN_PEAK 는 양수여야 합니다")
     sys.exit(2)
 SPIN_SEC = 1.5 * abs(SPIN_DEG) / SPIN_PEAK              # smoothstep 최고 속도 = 1.5 x 각 / 시간
+STOP_AT = float(os.environ["G11_STOP_AT"]) if os.environ.get("G11_STOP_AT") else None
+STOP_RAMP = float(os.environ.get("G11_STOP_RAMP", "0.16"))
+STOP_HOLD = float(os.environ.get("G11_STOP_HOLD", "4"))
+if STOP_AT is not None and not (0.0 < STOP_AT < TRANSFER_SEC and STOP_RAMP > 0.0 and STOP_HOLD >= 0.0):
+    print("G11_STOP_AT 은 0 과 이송 시간 사이, G11_STOP_RAMP > 0, G11_STOP_HOLD >= 0")
+    sys.exit(2)
 
 # ---- 장면 상수: assumed (팀 확인 TODO) ----
 PICK_XY = (1.70, 0.0)            # assumed (팀 확인 TODO): 받침대 중심 = 집는 드럼 중심
@@ -80,7 +89,8 @@ Z_APP = STAND_TOP + H + DRUM_TOP_TCP + APPROACH_ABOVE
 Z_CLOSE = STAND_TOP + H + DRUM_TOP_TCP - SEAT_DROP
 
 rig.ART_DIR.mkdir(parents=True, exist_ok=True)
-SUFFIX = (f"_{PHYSICS_HZ}hz" if PHYSICS_HZ != 120 else "") + (f"_spin{SPIN_DEG:g}at{SPIN_PEAK:g}" if SPIN_DEG else "")
+SUFFIX = (f"_{PHYSICS_HZ}hz" if PHYSICS_HZ != 120 else "") + (f"_spin{SPIN_DEG:g}at{SPIN_PEAK:g}" if SPIN_DEG else "") + (
+    f"_stop{STOP_AT:g}r{STOP_RAMP:g}" if STOP_AT is not None else "")
 LOG = open(rig.ART_DIR / f"gripper_g11_{MODE}_{TRANSFER_SEC:g}s_{MASS}{SUFFIX}.log", "w")
 fails = []
 
@@ -380,6 +390,49 @@ def smooth_move(q_from, q_to, sec):
         tick(q_from + (q_to - q_from) * s, moving=(k < n - 1))
 
 
+def swing_with_stop(q_from, q_to, sec):
+    """관절 공간 smoothstep 선회를 STOP_AT 초에 제어 정지 (궤적 시간 배율 1 -> 0, STOP_RAMP 초) -> STOP_HOLD 멈춤 ->
+    다시 0 -> 1. 시설 ArmTaskExecutor.step 의 보호정지와 같은 방식. 정지 구간 (감속 시작 ~ 재가속 끝) 의 걸림 · 토크를 따로 잼."""
+    tau, scale, t, phase, held = 0.0, 1.0, 0.0, "run", 0.0
+    q_prev = q_from.copy()
+    stop_j1 = None
+    while tau < sec - 1e-9:
+        t += DT
+        if phase == "run" and t >= STOP_AT:
+            phase = "decel"
+            for k_ in ("lat", "axial", "tilt", "hook"):
+                M[k_ + "_before_stop"] = M[k_]
+            M["peak_before_stop"] = dict(M["peak"])
+            stop_j1 = float(q_prev[0])
+            out(f"  보호정지 시작: t={t:.3f}s 선회 {100 * tau / sec:.0f} %, J1 {stop_j1:.2f} deg")
+        if phase == "decel":
+            scale = max(0.0, scale - DT / STOP_RAMP)
+            if scale <= 0.0:
+                phase, held = "hold", 0.0
+                out(f"  멈춤: J1 {float(q_prev[0]):.2f} deg (정지 시작에서 {float(q_prev[0]) - stop_j1:+.2f} deg)")
+        elif phase == "hold":
+            held += DT
+            if held >= STOP_HOLD:
+                phase = "accel"
+        elif phase == "accel":
+            scale = min(1.0, scale + DT / STOP_RAMP)
+            if scale >= 1.0:
+                phase = "after"
+        tau = min(sec, tau + DT * scale)
+        s_ = tau / sec
+        s_ = 3 * s_ * s_ - 2 * s_ * s_ * s_
+        q = q_from + (q_to - q_from) * s_
+        tick(q, moving=phase in ("run", "decel", "accel", "after") and tau < sec)
+        if phase == "after" and "lat_after_restart" not in M:
+            M["lat_after_restart"] = True
+            out(f"  재가속 끝: 정지 구간 옆 이동 최대 {M['lat'] * 1000:.2f}mm (정지 전 {M['lat_before_stop'] * 1000:.2f}), "
+                f"축 들림 {M['axial'] * 1000:.2f}mm (정지 전 {M['axial_before_stop'] * 1000:.2f}), "
+                f"갈고리 {M['hook'] * 1000:.3f}mm, 손목 { {n: round(M['peak'][n]) for n in SPEC_NM} } "
+                f"(정지 전 { {n: round(M['peak_before_stop'][n]) for n in SPEC_NM} }) N*m")
+        q_prev = q
+    tick(q_to)
+
+
 def play(tp, seg=None):
     """시간 매개화된 경로를 따라 간다 (이웃 IK 해 사이 선형 보간)."""
     ts, qs, _ = tp
@@ -452,7 +505,10 @@ hold(0.5)
 # 3. 이송: 관절 보간 J1 90° (T 초) + 놓을 자리 수직 하강. 걸림 · 토크 · 속도 기록
 REL0, REL0_ANG = rel_pose()
 M["stat"] = True
-smooth_move(Q_CMD, Q_TRAV_PLACE, TRANSFER_SEC)
+if STOP_AT is None:
+    smooth_move(Q_CMD, Q_TRAV_PLACE, TRANSFER_SEC)
+else:
+    swing_with_stop(Q_CMD.copy(), Q_TRAV_PLACE, TRANSFER_SEC)
 hold(0.5)
 if SPIN_DEG:                                          # 이송 중 걸림을 따로 적고, 든 채 J6 회전 (G13f)
     out(f"swing only: lateral_max={M['lat'] * 1000:.2f}mm axial_max={M['axial'] * 1000:.2f}mm tilt_change={M['tilt']:.3f}deg")
@@ -470,7 +526,8 @@ wp = "{" + ", ".join(f"{n}:{M['peak'][n]:.0f}" for n in SPEC_NM) + "}"
 pct = "{" + ", ".join(f"{n}:{100 * M['peak'][n] / SPEC_NM[n]:.1f}" for n in SPEC_NM) + "}"
 jv = "{" + ", ".join(f"{n}:{M['vel'][n]:.1f}" for n in ARM_N) + "}"
 remaining = ENGAGEMENT_MM - M["lat"] * 1000
-out(f"transfer: T={TRANSFER_SEC:g}s spin={SPIN_DEG:g}@{SPIN_PEAK:g} hz={PHYSICS_HZ} lateral_max={M['lat'] * 1000:.2f}mm axial_max={M['axial'] * 1000:.2f}mm "
+out(f"transfer: T={TRANSFER_SEC:g}s spin={SPIN_DEG:g}@{SPIN_PEAK:g} hz={PHYSICS_HZ} "
+    f"stop={'none' if STOP_AT is None else f'{STOP_AT:g}s/ramp{STOP_RAMP:g}s/hold{STOP_HOLD:g}s'} lateral_max={M['lat'] * 1000:.2f}mm axial_max={M['axial'] * 1000:.2f}mm "
     f"remaining_engagement={remaining:.2f}mm tilt_change={M['tilt']:.3f}deg wrist_peak={wp} spec%={pct} joint_vel_peak_deg_s={jv}")
 check("G13a 남은 걸림 ≥ 6 mm", remaining >= 6.0, f"{remaining:.2f} mm (걸림 {ENGAGEMENT_MM} - 옆 이동 {M['lat'] * 1000:.2f})")
 check("G13b 축 방향 들림 ≤ 2 mm", M["axial"] <= 0.002, f"{M['axial'] * 1000:.2f} mm")

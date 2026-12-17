@@ -1842,6 +1842,12 @@ def build_facility_scene(
 
     # 9b. ARM #1 안전 펜스 (사람이 로봇 작업 반경에 들어가지 못하게)
     _build_arm1_safety_fence(stage, root_path, cfg, mats)
+    # 9c. 펜스 출입구 옆 비상정지 버튼 (모형만, facility/estop_buttons.py)
+    from facility.estop_buttons import build_estop_buttons
+
+    build_estop_buttons(stage, f"{root_path}/SafetyFence/ARM1_EStop",
+                        (cfg.get("cells", {}).get("kuka_1_sorter", {}) or {}).get("safety_fence"),
+                        _add_box, _add_cyl, _preview_mat)
 
     # 10. Closed concrete roof and a lower sealed hot-cell lid. Keep render visibility
     # separate from collision so an overhead diagnostic cutaway does not open the cell.

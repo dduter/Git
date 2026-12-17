@@ -44,7 +44,7 @@ seal:
   lid_stand_hide: ["Lid_", "GuidePost_"]
   lid_rest_radius_m: 0.30
   lid_settle_s: 1.0               # 받침에 올린 덮개가 가라앉기를 기다리는 시간
-  lid_transfer_s: 1.5             # ARM #2 선회 시간 하한 (ARM #1 과 같음). 실제 시간은 J1 회전각 / 최고 45 도/s 와 공중 회전 상한으로 정함
+  lid_transfer_s: 1.5             # ARM #2 선회 시간 하한 (ARM #1 과 같음). 실제 시간은 J1 회전각 / 최고 30 도/s 와 공중 회전 상한으로 정함
   lid_seat_tolerance_m: 0.004     # 덮은 뒤 덮개 높이 · 중심이 본체 자리에서 벗어나도 되는 폭
   lid_max_attempts: 3             # ARM #2 가 덮은 자리가 허용치 밖이면 덮개를 다시 집어 덮는 횟수 (다 쓰면 대역이 놓고 요약에 남김)
   lid_regrasp_tilt_deg: 3.0       # 다시 집을 수 있는 덮개 기울기

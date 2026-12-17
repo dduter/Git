@@ -224,6 +224,40 @@ def test_payload_guard_and_executor_safety_interlocks():
     assert not door_ctrl.request_open("hotcell_exit_airlock", "forklift_b", lid_sealed=ex2.overpack_lid_sealed).approved
 
 
+def test_protective_stop_is_controlled_category_2_and_estop_is_immediate():
+    """[한글] 라이트 커튼 · 지게차 인터록 = 제어 정지 (IEC 60204-1 Stop Category 2): 궤적을 따라 PROTECTIVE_STOP_RAMP_SEC 동안
+    감속해 멈추고 (한 스텝에 0 이 되지 않음), 풀리면 같은 시간 동안 다시 가속한다. 비상정지는 그 스텝에 바로 멈춘다."""
+    from fanuc_m900ib700e.facility_arm_controller import PROTECTIVE_STOP_RAMP_SEC
+
+    planner = DualFanucSafetyPlanner(load_facility_config())
+    plan = planner.plan_arm1_palletize("B", 3, drum_mass_kg=360.0, transfer_sec=1.5)
+    dt = 1.0 / 60.0
+    ex = ArmTaskExecutor("arm_1")
+    ex.start_plan(plan)
+    while not ex.current_phase.startswith("SWING_TRANSFER"):                # 드럼을 든 선회 한가운데쯤까지
+        ex.step(dt)
+    for _ in range(40):
+        q_prev, _, _ = ex.step(dt)
+    speeds, q_last = [], q_prev
+    for _ in range(int(round(PROTECTIVE_STOP_RAMP_SEC / dt)) + 10):
+        q, _, moving = ex.step(dt, forklift_in_dock_roi=True)
+        speeds.append(float(np.abs(q - q_last).max()) / dt)
+        q_last = q
+    assert speeds[0] > 5.0                                                     # 첫 스텝에 멈추지 않음 (감속 중)
+    assert ex.paused_reason == "ISO10218_FORKLIFT_DOCK_INTERLOCK" and moving is False and speeds[-1] == 0.0
+    stop_steps = next(i for i, v in enumerate(speeds) if v == 0.0)
+    assert stop_steps * dt == pytest.approx(PROTECTIVE_STOP_RAMP_SEC, abs=2 * dt)
+    assert np.abs(q_last[0] - q_prev[0]) < 15.0                                # 멈출 때까지 J1 이 더 도는 양 (45 도/s x 0.2 s 정도)
+    resume = []
+    for _ in range(int(round(PROTECTIVE_STOP_RAMP_SEC / dt))):
+        q, _, _ = ex.step(dt)
+        resume.append(float(np.abs(q - q_last).max()) / dt)
+        q_last = q
+    assert ex.paused_reason == "" and resume[0] < resume[-1]                  # 풀리면 천천히 다시 가속
+    q_e, _, mv_e = ex.step(dt, estop_active=True)
+    assert mv_e is False and np.allclose(q_e, q_last)                          # 비상정지는 즉시
+
+
 def test_v3_drum_assets_label_tex_and_quatd_orient(monkeypatch):
     """Verify v3 `drum_overpack_band` pure asset folder, Code128 label composer, and native Quatd orientation."""
     import math

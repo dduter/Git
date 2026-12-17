@@ -71,13 +71,21 @@ LOAD_SPIN_PEAK_DEG_S: float = 25.0
 J6_PEAK_DEG_S: float = 60.0
 # [한글] 드럼을 든 선회의 J1 최고 속도: G13 (README, 380 kg, 90 도) 에서 PASS 한 가장 빠른 값 45 도/s (3 s).
 # 선회 시간은 고정 4 s 대신 회전각으로 정합니다 (작은 각은 빨라지고, 135 ~ 162 도는 시험 범위 안으로 느려짐).
-J1_LOADED_PEAK_DEG_S: float = 45.0
+# 2026-12-18: 45 -> 30 도/s. 45 도/s 로 360 kg 을 나르다 보호정지 0.16 s (ISO 13855 안전 거리) 로 멈추면 G11 에서 손목 J4 110 %,
+# 갈고리 1.54 mm 로 사양 밖 (README G13 "선회 중 정지"). 정지 감속도는 속도에 비례하므로 속도를 낮춤.
+J1_LOADED_PEAK_DEG_S: float = 30.0
 J1_PEAK_DEG_S: float = 64.0          # 빈 공구 (80 도/s 의 80 %)
 MIN_SWING_SEC: float = 1.5           # 선회 시간 하한 (설정 transfer_s 가 이보다 크면 그 값이 하한)
 # [한글] 빈 공구 상하 직선 이동 (집으러 내려가기의 빠른 구간, 놓은 뒤 올라가기): 짐이 없어 미끄러짐 위험이 없으므로
 # 1.6 배, 최고 0.30 m/s. 접촉 직전 0.05 m/s 구간은 그대로. 드럼을 든 구간은 시험 (2 단계) 전까지 그대로.
 EMPTY_LINE_SPEED_SCALE: float = 1.6
 EMPTY_LINE_SPEED_MAX_MPS: float = 0.30
+# [한글] 보호정지 (라이트 커튼 · 지게차 적재 자리 인터록) = 제어 정지 IEC 60204-1 Stop Category 2: 궤적을 따라 이 시간 동안
+# 속도 배율을 1 -> 0 으로 줄여 멈추고, 풀리면 같은 시간 동안 0 -> 1 로 다시 올립니다 (경로를 벗어나지 않음).
+# 정지 시간은 ISO 13855 안전 거리에서: 커튼 선 ~ ARM #1 작업 반경 끝 S = 0.48 m, S = 2000 T + 8 (d - 14) (S < 500 mm),
+# 커튼 해상도 d = 30 mm -> T <= 0.176 s, 커튼 반응 약 15 ms 를 빼 로봇 정지 0.16 s. 선회 중 (J1 45 도/s) 이면 J1 이 약 3.6 도 더 돎.
+# 비상정지는 즉시 그 자리 (그대로).
+PROTECTIVE_STOP_RAMP_SEC: float = 0.16
 FANUC_ARM_YELLOW_RGB: Tuple[float, float, float] = (0.97, 0.78, 0.02)
 FANUC_JOINT_BLACK_RGB: Tuple[float, float, float] = (0.08, 0.08, 0.09)
 HIGH_CLEARANCE_EE_Z_WORLD_M: float = 2.38  # Drum bottom = 1.296m (> 1.194m standing drums + 102mm; > 0.65m conveyor + 646mm!)
@@ -966,6 +974,7 @@ class ArmTaskExecutor:
         self.last_completed_task_type: str = ""
         self.overpack_lid_sealed: bool = False
         self.test_lift_checked_for_plan: bool = False
+        self.speed_scale: float = 1.0       # 궤적 시간 배율 (제어 정지 · 재기동 때 0 과 1 사이를 오감)
 
     @property
     def is_busy(self) -> bool:
@@ -1013,15 +1022,23 @@ class ArmTaskExecutor:
         """Advance trajectory by `dt` seconds. Returns `(q6_deg, hook_target_m, is_moving)`."""
         if estop_active:
             self.paused_reason = "GLOBAL_ESTOP_SELF_LOCK_HOLD"
+            self.speed_scale = 0.0                                    # 풀리면 제어 정지처럼 천천히 다시 올림
             return (self.current_q_deg.copy(), self.current_hook_m, False)
 
         if self.active_plan is None:
             self.paused_reason = ""
+            self.speed_scale = 1.0
             return (self.current_q_deg.copy(), self.current_hook_m, False)
 
+        # 보호정지 (라이트 커튼 · 지게차 인터록): 제어 정지 (Stop Category 2). 궤적을 따라 감속해 멈추고, 풀리면 다시 가속
+        ramp = max(0.0, float(dt)) / max(1e-6, PROTECTIVE_STOP_RAMP_SEC)
         if forklift_in_dock_roi:
-            self.paused_reason = "ISO10218_FORKLIFT_DOCK_INTERLOCK"
-            return (self.current_q_deg.copy(), self.current_hook_m, False)
+            self.speed_scale = max(0.0, self.speed_scale - ramp)
+            if self.speed_scale <= 0.0:
+                self.paused_reason = "ISO10218_FORKLIFT_DOCK_INTERLOCK"
+                return (self.current_q_deg.copy(), self.current_hook_m, False)
+        else:
+            self.speed_scale = min(1.0, self.speed_scale + ramp)
 
         if arm3_in_shared_zone and self.arm_id == "arm_2":
             self.paused_reason = "ISO10218_ARM3_HOTCELL_ZONE_INTERLOCK"
@@ -1044,7 +1061,7 @@ class ArmTaskExecutor:
             if not self.verify_test_lift(live_test_lift_feedback[0], live_test_lift_feedback[1]):
                 return (self.current_q_deg.copy(), self.current_hook_m, False)
 
-        self.seg_elapsed += max(0.0, float(dt))
+        self.seg_elapsed += max(0.0, float(dt)) * self.speed_scale
         while self.active_plan is not None and self.seg_elapsed >= seg.duration_sec:
             overflow = self.seg_elapsed - seg.duration_sec
             self.current_q_deg = seg.joints_deg[-1].copy()

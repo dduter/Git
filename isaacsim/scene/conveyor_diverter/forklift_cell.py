@@ -80,6 +80,7 @@ class ForkliftCellSpec:
     nav: Dict = field(default_factory=dict)           # forklift.nav: goal_nav 설정 덮어쓰기 · 대기 자리 · 문 · 인터록
     handling: Dict = field(default_factory=dict)      # forklift.handling: 포크 넣기 · 들기 (pallet_ops.ForkHandling)
     refill_line_speed: float = 1.0  # ARM #1 빈 팔레트 보충의 상하 직선 이동 속도 배율 (접촉 구간 · 시험 들기는 그대로)
+    entry_gate: Dict = field(default_factory=dict)    # forklift.entry_gate: 출입 요청 -> ARM #1 안전 자세 -> 진입 허가 (entry_gate.py)
 
 
 def load_spec(config_path: Optional[Path] = None) -> ForkliftCellSpec:
@@ -95,7 +96,8 @@ def load_spec(config_path: Optional[Path] = None) -> ForkliftCellSpec:
         refill_line_speed=float(cfg.get("refill_line_speed_scale", 1.0)), restock=bool(cfg.get("restock", True)),
         restock_count=int(cfg.get("restock_count", 5)), storage_clear=bool(cfg.get("storage_clear", True)),
         step_dt_max=float(cfg.get("step_dt_max_s", 0.10)),
-        usd_url=str(cfg.get("usd_url") or ""), nav=dict(cfg.get("nav") or {}), handling=dict(cfg.get("handling") or {}))
+        usd_url=str(cfg.get("usd_url") or ""), nav=dict(cfg.get("nav") or {}), handling=dict(cfg.get("handling") or {}),
+        entry_gate=dict(cfg.get("entry_gate") or {}))
     for path in (spec.forklift_path, spec.pallets_path, *spec.hide):
         if not path.startswith("/") or "//" in path:
             raise ValueError(f"forklift: prim 경로가 아닙니다: {path!r}")
@@ -577,8 +579,20 @@ class ForkliftCell:
         # ARM #1 지게차 출입구의 뮤팅 라이트 커튼 (facility/safety_fence.py): 뮤팅 없이 가려지면 ARM #1 보호정지
         from facility.safety_fence import build_muting_curtains
 
-        self.curtains = build_muting_curtains((self.cfg.get("cells", {}).get("kuka_1_sorter", {}) or {}).get("safety_fence"))
+        fence_cfg = (self.cfg.get("cells", {}).get("kuka_1_sorter", {}) or {}).get("safety_fence")
+        self.curtains = build_muting_curtains(fence_cfg)
         self.curtain_trips = 0
+        # 출입 연동 (entry_gate.py): 출입구 앞에서 요청 -> ARM #1 이 하던 일을 마치고 대기 자세 -> 진입 허가. 팔레타이저가
+        # 프레임마다 arm_ready (작업 없음 · 팔이 서 있음) 를 넣고 gate.arm_hold 를 읽어 새 작업을 미룹니다.
+        from .entry_gate import EntryGate, GateSpec
+
+        self.gate = EntryGate(fence_cfg, GateSpec.from_cfg(self.spec.entry_gate))
+        self.arm_ready = True
+        # 시험: INTAKE_CURTAIN_TEST=<커튼 이름>:<초>[:<선회 시작 뒤 초>] (예 LoadA:4:0.8) 면 ARM #1 이 드럼을 들고 선회할 때 한 번, 사람 크기 상자가
+        # 그 커튼 선 가운데를 그 시간 동안 가립니다 (뮤팅 없이 -> 보호정지 -> ARM #1 제어 정지). 기본은 꺼짐
+        self.arm_phase = ""
+        self._intrusion: Optional[Dict] = None
+        self._intrusion_read = False
         self._curtains_clear_since: Optional[float] = None       # 두 커튼이 모두 빈 때부터
         self._hidden: List[str] = []                            # 대역이 반출해 숨긴 팔레트 (닫을 때 되살림)
         self.rig = None
@@ -857,6 +871,7 @@ class ForkliftCell:
             st = rig.plant.state()
         with S.timed("arm1>forklift>doors"):
             hold = self._doors_step(dt) or self.estop
+        hold = self._step_gate(time) or hold                    # 출입 허가 전에는 출입구 앞에서 멈춤
         events: List[Dict] = []
         self._control_acc += dt
         if self._control_acc + 1e-6 >= self._control_dt:          # 제어는 control_dt 마다 (관절 목표는 그 사이 그대로)
@@ -886,7 +901,7 @@ class ForkliftCell:
         self.status = dict(rig.missions.interlock(rig.plant.origin, self.carried is not None, self.arm1_xy, self.dock_xy,
                                                   float((self.spec.nav.get("interlock") or {}).get("arm1_reach_m", 2.55)),
                                                   float((self.spec.nav.get("interlock") or {}).get("dock_m", 1.0))),
-                           phase=self._phase, lift_m=round(rig.plant.lift_q, 3), **self._drive_status)
+                           phase=self._phase, lift_m=round(rig.plant.lift_q, 3), entry=self.gate.state, **self._drive_status)
         if self.status.get("handoff_interlock_arm1"):
             self._clear_since = None
         elif self._clear_since is None:
@@ -1279,10 +1294,10 @@ class ForkliftCell:
         """뮤팅 라이트 커튼이 보호정지 중인가 (리셋 전까지 ARM #1 정지)."""
         return any(c.state == "tripped" for c in self.curtains)
 
-    def _step_curtains(self, time: float) -> None:
-        """지게차 차체 바닥 사각형으로 출입구 커튼 · 뮤팅 센서를 판정하고, 상태가 바뀌면 알리고 표시등을 바꿉니다."""
-        if not self.curtains or self.rig is None:
-            return
+    def _footprint(self):
+        """지게차 차체 (+ 실은 팔레트) 바닥 사각형과 (원점 x, y, 방향, 앞 길이). 지게차가 없으면 (None, None)."""
+        if self.rig is None:
+            return None, None
         from facility.safety_fence import rect_footprint
 
         ox, oy, heading = self.rig.plant.origin                 # USD 원점 (몸체 x 0), 포크 쪽 +X
@@ -1291,8 +1306,97 @@ class ForkliftCell:
         if self.carried is not None:                            # 실은 팔레트 앞 가장자리까지
             front = max(front, self.rig.missions.handling.hold_x_m + 0.5 * self.spec.pallet.size)
             half = max(half, 0.5 * self.spec.pallet.size)
+        return rect_footprint((ox, oy), heading, front, -model.body_rear_x_m, half), (ox, oy, heading, front)
+
+    def _step_gate(self, time: float) -> bool:
+        """출입 연동 한 프레임: 상태가 바뀌면 알리고, 지게차를 세워야 하면 True."""
+        shape, _ = self._footprint()
+        change = self.gate.update(time, shape, self.arm_ready)
+        if change is not None:
+            state = change["state"]
+            if state == "requested":
+                self.notify(f"[intake] t={time:6.1f}s 출입 연동: Forklift C 가 ARM #1 출입구 앞 -> 출입 요청 "
+                            f"(ARM #1 은 하던 일을 마치고 대기 자세로, 새 작업 미룸)")
+            elif state == "granted":
+                self.notify(f"[intake] t={time:6.1f}s 출입 연동: ARM #1 대기 자세 -> 진입 허가 (기다림 {change['wait_s']:.1f} s)")
+            elif change.get("reason") == "cleared":
+                self.notify(f"[intake] t={time:6.1f}s 출입 연동: Forklift C 가 출입구 앞을 벗어남 -> ARM #1 작업 재개")
+            else:
+                self.notify(f"[intake] t={time:6.1f}s 출입 연동: Forklift C 가 허가 전에 떠남 -> 요청 취소")
+        return self.gate.hold_forklift
+
+    @property
+    def entry_hold(self) -> bool:
+        """ARM #1 이 새 작업을 미룰지 (출입 요청 · 허가 중). 지게차를 못 쓰면 (대역) 연동하지 않음."""
+        return self.failed is None and self.gate.arm_hold
+
+    def _intrusion_cfg(self) -> Optional[Dict]:
+        raw = os.environ.get("INTAKE_CURTAIN_TEST", "").strip()
+        if not raw:
+            return None
+        name, _, rest = raw.partition(":")
+        sec, _, delay = rest.partition(":")
+        curtain = next((c for c in self.curtains if c.name == name), None)
+        if curtain is None:
+            self.errors.append(f"INTAKE_CURTAIN_TEST: 커튼 {name!r} 이 없음 ({[c.name for c in self.curtains]})")
+            return None
+        (ax, ay), (bx, by) = curtain.beam(0.0)
+        half = 0.5 * min(curtain.spec.sensor_offsets_m) * 0.8      # 뮤팅 센서에는 닿지 않게 (커튼만 가림)
+        cx, cy = 0.5 * (ax + bx), 0.5 * (ay + by)
+        return dict(curtain=name, sec=float(sec or 4.0), delay=float(delay or 0.0), xy=(cx, cy), half=half, start=None,
+                    swing_at=None, done=False)
+
+    def _intruder(self, time: float) -> List:
+        """시험 침입 상자 (켜져 있으면 바닥 사각형 하나). 드럼을 든 선회가 처음 시작할 때 sec 초 동안."""
+        if not self._intrusion_read:
+            self._intrusion_read, self._intrusion = True, self._intrusion_cfg()
+        job = self._intrusion
+        if job is None or job["done"]:
+            return []
+        if job["start"] is None:
+            if job["swing_at"] is None:
+                if not self.arm_phase.startswith("SWING_TRANSFER"):
+                    return []
+                job["swing_at"] = time
+            if time - job["swing_at"] < job["delay"]:              # 선회 시작에서 delay 초 뒤 (선회 한가운데 등)
+                return []
+            job["start"] = time
+            self.notify(f"[intake] t={time:6.1f}s 시험: 드럼 이송 중 라이트 커튼 {job['curtain']} 에 침입 상자 ({job['sec']:g} s)")
+            self._show_intruder(job, True)
+        if time - job["start"] > job["sec"]:
+            job["done"] = True
+            self._show_intruder(job, False)
+            self.notify(f"[intake] t={time:6.1f}s 시험: 침입 상자가 커튼 {job['curtain']} 에서 빠짐")
+            return []
+        (cx, cy), h = job["xy"], job["half"]
+        return [[(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]]
+
+    def _show_intruder(self, job: Dict, on: bool) -> None:
+        try:
+            from pxr import Gf, Usd, UsdGeom
+
+            path = "/World/CurtainTestIntruder"
+            with Usd.EditContext(self.stage, self.stage.GetRootLayer()):
+                if not self.stage.GetPrimAtPath(path):
+                    cube = UsdGeom.Cube.Define(self.stage, path)
+                    cube.GetSizeAttr().Set(1.0)
+                    cube.CreateDisplayColorAttr([Gf.Vec3f(0.9, 0.1, 0.1)])
+                    xf = UsdGeom.Xformable(cube)
+                    xf.AddTranslateOp().Set(Gf.Vec3d(job["xy"][0], job["xy"][1], 0.85))
+                    xf.AddScaleOp().Set(Gf.Vec3f(2 * job["half"], 2 * job["half"], 1.7))
+                    self._made.append(path)
+                img = UsdGeom.Imageable(self.stage.GetPrimAtPath(path))
+                img.MakeVisible() if on else img.MakeInvisible()
+        except Exception as exc:
+            self.errors.append(f"시험 침입 상자 표시: {exc!r}")
+
+    def _step_curtains(self, time: float) -> None:
+        """지게차 차체 바닥 사각형으로 출입구 커튼 · 뮤팅 센서를 판정하고, 상태가 바뀌면 알리고 표시등을 바꿉니다."""
+        if not self.curtains or self.rig is None:
+            return
+        shape, (ox, oy, heading, front) = self._footprint()
         self._trace(time, ox, oy, heading, front)
-        shapes = [rect_footprint((ox, oy), heading, front, -model.body_rear_x_m, half)]
+        shapes = [shape, *self._intruder(time)]
 
         for curtain in self.curtains:
             before = curtain.state
@@ -1529,5 +1633,6 @@ class ForkliftCell:
                     overpacks_stored=self.overpacks_stored, overpacks_waiting=len(self.overpacks),
                     waiting_refill=list(self.waiting_refill), storage={f"{z}{s}{'-2F' if lv else ''}": len(b["items"]) for (z, s, lv), b in self.storage.items()},
                     curtains={c.name: c.state for c in self.curtains}, curtain_trips=self.curtain_trips,
+                    entry_gate=self.gate.summary(),
                     curtain_events=[e for c in self.curtains for e in c.events],
                     records=self.records, errors=self.errors)

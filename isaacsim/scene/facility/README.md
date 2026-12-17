@@ -40,7 +40,7 @@ ROS_DOMAIN_ID=129 ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
 
 # 5) 단위 테스트 (ROS 2 미포함 순수 Python 격리 검증)
 env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
-  python3 -m pytest -q isaacsim/scene/facility/test_facility.py isaacsim/scene/facility/tests/test_safety_fence.py
+  python3 -m pytest -q isaacsim/scene/facility/test_facility.py isaacsim/scene/facility/tests/test_safety_fence.py isaacsim/scene/facility/tests/test_estop_buttons.py
 
 # 6) 선택형 물리 반입 라인(--intake-line) 통합 실행 (conveyor_diverter + intake_inspection 연동)
 env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
@@ -73,6 +73,7 @@ env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH \
 | 그 밖의 개구부 | 서쪽 본선 컨베이어 (y 23.40 ~ 24.60), 북벽 팔레트 공급 투입구. 사람 침입 방호는 아직 없음 |
 | 점검용 문 | 동쪽 y 21.60 ~ 22.50, 바깥으로 열림, ISO 14119 잠금 인터록 스위치 (닫힌 상태만 모델링, 지도에서는 벽) |
 | 충돌 방지 볼라드 | 남쪽 펜스 바깥 모서리 (11.70, 20.85) · (17.50, 20.85), 높이 1.2 m |
+| 비상정지 버튼 (모형) | `estop_buttons.py`: 출입할 수 있는 곳 (지게차 출입구 · 점검용 문 · 컨베이어 개구부) 마다 하나, 펜스 바깥 면, 개구부 가장자리에서 0.35 m, 높이 1.10 m (0.6 ~ 1.7 m), 노란 함 + 빨간 버섯형 Ø50 mm. ISO 13850 · IEC 60204-1 10.7 을 참고해 배치. 위치는 펜스 설정에서 계산 (설정 없음). **모형만: 눌러도 아무것도 멈추지 않습니다** (비상정지는 관제 -> `line_cmd` 의 `estop`) |
 
 뮤팅 판정 (`MutingLightCurtain`, 순수 파이썬): 이웃 센서가 `t_seq_min_s` ~ `t_seq_max_s` 차이로 차례로 가려지면 뮤팅, 센서가 모두 풀리면 끝, `max_mute_s` 초과 또는 뮤팅 없이 커튼이 가려지면 보호정지 (커튼이 빈 뒤 `reset_after_clear_s` 에 리셋 = 시뮬레이션 대역). 반입 라인에서는 커튼 A · B 중 하나라도 감지하면 ARM #1 이 멈춥니다 (`conveyor_diverter/README.md` 의 "인터록"). 시설 실행기(`sim_runner.py`)의 Forklift B 에는 커튼을 아직 잇지 않았습니다.
 

@@ -286,8 +286,8 @@ class Palletizer:
             self._watch_refill(time)
         elif self.job is not None:
             self._watch(time, give_up)
-        elif self.cell is not None and self.cell.curtain_stop:
-            pass                                                # 라이트 커튼이 무언가를 감지하는 동안 새 작업을 시작하지 않음
+        elif self.cell is not None and (self.cell.curtain_stop or self.cell.entry_hold):
+            pass                                                # 라이트 커튼이 무언가를 감지하거나 지게차 출입 연동 중이면 새 작업을 시작하지 않음
         elif self._start_refill(time):                          # 빈 팔레트를 기다리는 적재 자리가 먼저
             pass
         elif waiting is not None and time - waiting["stopped_at"] >= self.spec.settle:
@@ -300,6 +300,10 @@ class Palletizer:
         if self.cell is None:
             return
         self.cell.estop = self.estop
+        self.cell.arm_phase = self.phase if self.job is not None else ""     # 시험 침입 (INTAKE_CURTAIN_TEST) 시점
+        # 출입 연동 (entry_gate.py): 작업 · 계획 · 궤적이 없으면 팔이 대기 자세에 서 있음 (못 쓰는 팔도 움직이지 않음)
+        self.cell.arm_ready = self.failed is not None or self._handle is None or (
+            self.job is None and self.refill is None and self._planning is None and not self.executor.is_busy)
         self.cell.update(time, steps)
         grade = self.refill["grade"] if self.refill is not None else (self.job["grade"] if self.job is not None else None)
         busy = self.refill is not None or self.job is not None
@@ -321,6 +325,8 @@ class Palletizer:
     def _start_refill(self, time: float) -> bool:
         """팔레트가 떠난 적재 자리에 공급 컨베이어 끝의 빈 팔레트를 물리로 옮기기 시작합니다 (궤적 계산을 맡겼으면 True)."""
         if self.cell is None or self._planning is not None or self.executor.is_busy or self._handle is None or self.failed is not None:
+            return False
+        if self.cell.entry_hold:                                # 지게차 출입 연동 중에는 보충을 시작하지 않음
             return False
         request = self.cell.next_refill(time)
         if request is None:
@@ -476,6 +482,7 @@ class Palletizer:
                                                job=None if self.job is None else self.job.get("job"),
                                                index=None if self.job is None else self.job["index"], estop=self.estop,
                                                paused=self.executor.paused_reason or None,
+                                               entry=None if self.cell is None else self.cell.gate.state,
                                                refill=None if self.refill is None else self.refill["grade"]))
         return give_up
 
@@ -487,6 +494,8 @@ class Palletizer:
             return "로봇 준비 중"
         if self.job is not None or self._planning is not None or self.executor.is_busy:
             return "다른 작업 중"
+        if self.cell is not None and self.cell.entry_hold:     # arm1 노드가 retry_s 뒤 다시 보냄
+            return "지게차 출입 연동 중 (ARM #1 대기 자세)"
         index, grade, slot = int(order["index"]), str(order["grade"]), int(order["slot"])
         drum = drums.get(index)
         if drum is None or drum["stopped_at"] is None:

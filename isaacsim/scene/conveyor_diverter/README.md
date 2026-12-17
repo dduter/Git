@@ -50,6 +50,7 @@ conveyor_diverter/
 ├── line_runtime.py             재생 중 동작: 드럼 투입, 게이트 판정, 센서 → 암, 벨트 끝에서 드럼 치우기
 ├── palletizer.py               본선 끝 팔레타이저: 픽업 지점의 드럼을 ARM #1 이 집어 등급별 팔레트에 쌓기 (자리 장부, 재생 중 구동)
 ├── palletizer_usd.py           ARM #1 (FANUC M-900iB/700E) + 갈고리 그리퍼, 팔레트 충돌체를 재생용 USD 에 얹기
+├── entry_gate.py               지게차 출입 연동: 출입 요청 -> ARM #1 안전 자세 -> 진입 허가 (Isaac Sim 없이 씀)
 ├── forklift_cell.py            팔레트 교체: Forklift C 관절 구동 · 팔레트 묶음 옮기기 · 자동문 · 인터록, ARM #1 빈 팔레트 보충 요청 (주행 계산은 forklift_drive.py)
 ├── forklift_drive.py           Forklift C 주행 계산 (Isaac Sim · ROS 2 없이): 계획 격자 · 임무 단계 · Hybrid A* + MPC · 순찰 로봇 양보 (ForkliftDriver),
 │                               ROS 2 로 맡길 때 Isaac Sim 쪽 (RemoteDriver) 과 노드 쪽 (DriveService)
@@ -504,7 +505,12 @@ ARM #1 이 드럼을 집기 시작할 때의 궤적 계획 (170 ~ 250 ms, `plan_
      놓은 팔레트가 적재 자리에 서면 (물리 자세 그대로 등록) 공급 컨베이어 입구(북벽 투입구)에서 새 팔레트를 하나 만들어 0.45 m/s 로 끝까지 보냅니다 (`ForkliftCell._start_supply_feed` · `_step_supply_feed`). 픽업 자리에는 벨트 윗면 높이의 정적 받침(`SupplyPickupSupport`, 보이지 않음)을 둡니다.
   4. 새 팔레트가 서면 그 등급의 자리 장부를 비우고 다시 채웁니다. 그동안 그 등급 드럼은 픽업 지점에서 기다립니다 (다른 등급은 계속).
   5. 먼 빈 팔레트 더미(`empty_pallet_stack`)에서 지게차가 가져오는 보충(`RESTOCK`)은 쓰지 않습니다 (`restock: false`). 코드는 남아 있어 `restock: true` 면 예전처럼 돕니다.
-- **인터록 (뮤팅 라이트 커튼)**: ARM #1 둘레 안전 펜스(`facility/safety_fence.py`, 설정은 `facility_zones.yaml` 의 `cells.kuka_1_sorter.safety_fence`)의 지게차 출입구는 적재 자리마다 하나 (Load A · Load B, 폭 1.98 m) 이고 뮤팅 라이트 커튼이 있습니다. **커튼 A · B 중 하나라도 무언가를 감지하면(뮤팅 중 · 보호정지) ARM #1 은 그 자리에서 멈추고 새 작업을 시작하지 않습니다** (`ForkliftCell.curtain_stop`). 두 커튼이 비면 다시 움직입니다.
+- **인터록 (뮤팅 라이트 커튼)**: ARM #1 둘레 안전 펜스(`facility/safety_fence.py`, 설정은 `facility_zones.yaml` 의 `cells.kuka_1_sorter.safety_fence`)의 지게차 출입구는 적재 자리마다 하나 (Load A · Load B, 폭 1.98 m) 이고 뮤팅 라이트 커튼이 있습니다. **커튼 A · B 중 하나라도 무언가를 감지하면(뮤팅 중 · 보호정지) ARM #1 은 제어 정지하고 새 작업을 시작하지 않습니다** (`ForkliftCell.curtain_stop`). 제어 정지 = IEC 60204-1 Stop Category 2: 궤적을 따라 0.16 s 동안 감속해 멈추고 (`facility_arm_controller.PROTECTIVE_STOP_RAMP_SEC`, 드럼을 든 선회 중이면 J1 이 약 3.6 도 더 돎), 두 커튼이 비면 같은 시간 동안 다시 가속합니다. 0.16 s 는 ISO 13855 안전 거리에서 정했습니다: 커튼 선 ~ ARM #1 작업 반경 끝 0.48 m, S = 2000 T + 8 (d - 14), 커튼 해상도 30 mm -> 0.176 s 에서 커튼 반응 약 15 ms 를 뺌. 비상정지 (`line_cmd` 의 `estop`) 는 그 자리에서 바로 멈춥니다.
+- **출입 연동 (출입 요청 -> ARM #1 안전 자세 -> 진입 허가, `entry_gate.py`)**: 셀 수준 연동입니다 (실제의 셀 안전 PLC 와 AGV 직접 신호, 관제는 상태만 봄). 설정은 `config/forklift.yaml` 의 `entry_gate`.
+  - Forklift C 차체가 커튼 선 바깥 `notice_depth_m` (6 m) 안에 들어오면 **출입 요청**: ARM #1 은 새 작업 (적재 · 빈 팔레트 보충, ROS 2 제어면 arm1 노드 작업을 `rejected` 로 돌려 `retry_s` 뒤 다시) 을 시작하지 않고 하던 일을 마쳐 대기 자세로 갑니다.
+  - 지게차는 커튼 선 바깥 `hold_depth_m` (1.5 m, 바깥 뮤팅 센서보다 바깥) 에서 **허가가 날 때까지 멈춥니다** (주행 `hold`, 로컬 · ROS 2 주행 같음).
+  - ARM #1 에 작업 · 궤적이 없으면 **진입 허가**: 지게차가 들어가 팔레트를 들고 나옵니다 (커튼은 뮤팅). 허가 뒤 지게차가 멈춤 구역 (커튼 바깥 1.5 m) 을 `clear_s` (0.5 s) 동안 벗어나면 ARM #1 이 다시 작업합니다 (나가는 지게차는 요청 구역을 다 벗어날 때까지 다시 요청하지 않음). 빈 팔레트 보충은 두 커튼이 빈 뒤 `refill_clear_s` (0.5 s) 에 시작합니다.
+  - 상태는 `arm1/state` 의 `entry` (closed · requested · granted) 와 요약 `forklift.entry_gate` (요청 수, 허가까지 기다린 시간) 로 나옵니다. 뮤팅 라이트 커튼은 허가 없이 들어오는 것 · 사람을 막는 두 번째 방호로 그대로 둡니다.
   - 뮤팅: 커튼 선 바깥 S1 · S2, 안쪽 S3 · S4 (선에서 0.30 · 0.60 m) 중 이웃 두 센서가 0.05 ~ 10 s 차이로 차례로 가려지면 지게차로 보고 뮤팅합니다 (기둥 위 표시등 `MutingLamp_LoadA/B` 켬). 센서가 모두 풀리면 끝, 180 s 를 넘기면 보호정지. 뮤팅 없이 커튼이 가려지면 보호정지 (커튼이 빈 뒤 3 s 에 리셋하는 것은 시뮬레이션 대역, 실제는 펜스 밖 수동 리셋). 보호정지 동안은 ARM #1 이 하던 일도 멈춥니다 (`arm_lock`).
   - 판정은 매 프레임 Forklift C 차체 바닥 사각형 (USD 원점 기준 앞 `body_front_x_m` · 뒤 `body_rear_x_m` · 반폭, 짐을 실으면 짐 끝까지) 으로 합니다. `INTAKE_FORKLIFT_TRACK=<csv 경로>` 면 지게차 자세를 0.1 s 마다 적습니다. 비상 정지는 지게차 · 자동문에도 걸립니다.
 - **순찰 로봇 양보**: 순찰 Nova Carter (아래 "순찰") 가 지게차 차체에서 `nav.others.body_clear_m` 안이거나 주행 경로 앞 `look_ahead_m` 안에 있으면 지게차가 서고, `replan_after_s` 뒤 Carter 를 장애물로 넣어 다시 계획합니다. Carter 쪽은 지게차가 임무 중이면 (`ForkliftCell.forklift_busy`: 지금 · 기다리는 임무가 있음) 제자리에서 서지 않고 가장 가까운 순찰 에어락 안으로 비켜 섰다가 (`REFUGE_FOR_FORKLIFT`) 지게차가 쉬면 순찰을 이어 갑니다 (`nova_carter/standalone_patrol_driver.py`). 쉬는 지게차가 2.6 m 안에 오면 예전처럼 섭니다. ROS 2 순찰(`--patrol ros`)에는 아직 넘기지 않습니다.

@@ -114,6 +114,14 @@ python3 -m pytest -q isaacsim/scene/conveyor_diverter/tests isaacsim/fanuc_m900i
 - 계획기 (Isaac 없이): 덮개 놓기 회전 0 · 90 · 180 도 = 41.0 · 44.1 · 51.8 s → 39.1 · 41.3 · 43.9 s. 오버팩 넣기는 J1 상한이 정해 35.4 s 그대로.
 - 테스트 `test_arm2_uses_arm1_swing_settings`. **Isaac 미확인** (덮개를 돌리며 올라가기 · 내려가기, 오버팩 넣기 축 어긋남 ≤ 5 mm).
 
+## 7-3. 보호정지 · 출입 연동과 J1 30 도/s (2026-12-18)
+
+- 라이트 커튼 정지를 제어 정지 (Stop Category 2) 로: 0.16 s 감속 (ISO 13855: 커튼 선 ~ 작업 반경 끝 0.48 m, 커튼 해상도 30 mm 가정 -> T <= 0.176 s).
+- G11 선회 중 정지 (360 kg): 45 도/s 는 손목 J4 110 % · 갈고리 1.54 mm 로 FAIL -> **J1_LOADED_PEAK_DEG_S 45 -> 30 도/s** 에서 J4 76 %, 갈고리 0.96 mm, 걸림 7.4 mm 로 PASS (README G13 「선회 중 보호정지」).
+- 그 대가: 계획기 ARM #1 평균 32.1 -> 33.4 s (360 kg, 8 자리, 최대 33.8 -> 36.1 s).
+- 지게차 출입 연동 (`conveyor_diverter/entry_gate.py`), 펜스 비상정지 버튼 모형 (`facility/estop_buttons.py`), 커튼 침입 시험 `INTAKE_CURTAIN_TEST`.
+- 남은 일: 갈고리 0.96 mm 는 한도 1 mm 에 가까움. 커튼 선을 바깥으로 옮기거나 출입구 근처 감속이면 여유가 생김 (맵을 안 바꾸는 쪽은 후자).
+
 ## 8. 실행 중 본 경고 (이번 변경과 무관해 보임)
 
 - `경로 계획 계산 프로세스: 보내지 못함 (BrokenPipeError) -> 메인 스레드에서 계산` — 매 실행.
