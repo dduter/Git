@@ -5,12 +5,15 @@
 #   pallet_zones.arm1_pallet_stack        ARM #1 빈 팔레트 보충 스택 (자리 · 처음 장수 initial_count)
 #   pallet_zones.empty_pallet_stack       스택이 비면 지게차가 빈 팔레트 묶음을 가져오는 곳 (dispense_xy)
 #   storage_zones.A / B                   꽉 찬 팔레트를 내려놓는 저장 칸 (forklift_cell.storage_slots: 바닥 구획선이 있으면
-#                                         모형 팔레트가 없는 앞줄 구획, 없으면 slots_xy)
+#                                         모형 팔레트가 없는 앞줄 구획, 없으면 slots_xy. forklift_b 는 구획 4 칸 모두:
+#                                         nav.forklift_b.storage_fill_order)
 #   robots.forklift_b                     지게차 대기 자리 (home_xy, fork_heading_deg). nav.home 이 있으면 그 값
-# 지게차 주행은 forklift_c/goal_nav (Hybrid A* + MPC + 속도 PID, 설정 config/goal_nav.yaml) 이고, 포크 넣기 · 들기 · 내리기 ·
-# 빼기는 forklift_c/goal_nav/pallet_ops.py 입니다. 아래 nav 는 goal_nav.yaml 을 이 라인에서만 덮어쓰는 값입니다.
-# project 의 Forklift B 코드 (forklift_b/forklift_rig.py · forklift_safety.py) 는 쓰지 않습니다.
+# 기본(vehicle: forklift_c) 지게차 주행은 forklift_c/goal_nav (Hybrid A* + MPC + 속도 PID, 설정 config/goal_nav.yaml) 이고,
+# 포크 넣기 · 들기 · 내리기 · 빼기는 forklift_c/goal_nav/pallet_ops.py 입니다.
+# INTAKE_FORKLIFT_VEHICLE=forklift_b (또는 vehicle: forklift_b) 로 전환하면 같은 Forklift C 차체를 forklift_b 의 계획기 · 안전 감독기 ·
+# 애커먼 구동 (forklift_b/forklift_safety.py · forklift_rig.py, 연결은 forklift_b_cell.py) 으로 움직입니다 (재생용 USD 자동 재생성).
 forklift:
+  vehicle: forklift_c
   forklift_path: "/World/Robots/ForkliftC"
   pallets_path: "/World/Robots/IntakePallets"       # 적재 자리 · 보충 스택의 팔레트 (지게차 · ARM #1 이 옮김)
   # 지게차 USD: forklift_c/goal_nav/cache_forklift_c.py 로 받은 사본 (scene/ 기준, 약 500 MB, git 에 올리지 않음).
@@ -66,13 +69,12 @@ forklift:
       reverse_max_mps: 0.75
     control_dt_s: 0.0333             # 조향 제어기 (MPC) · 속도 PID 주기 (화면 갱신마다 쌓아서 이 주기로 돌림)
     open_doors: ["clean_auto_door", "quarantine_auto_door"]  # 지게차가 지나는 자동문: 격자에 넣지 않고, 가까이 오면 엶 (문짝 충돌체는 USD 에서 끔)
-    # 오버팩 셀 출구 도크 (롤러 윗면 0.09 m, 팔레트 1.14 x 1.14 x 0.31 m) 의 봉인된 오버팩 -> 격리 저장 Q1 · Q2 (forklift_cell.Missions.overpack)
+    # 오버팩 셀 출구 도크 (롤러 윗면 0.09 m, 팔레트 1.14 x 1.14 x 0.31 m) 의 봉인된 오버팩 -> 격리 저장 Q1 북쪽 가로라인 (forklift_cell.Missions.overpack)
     overpack:
       fork: "-x"                     # 도크에 동쪽에서 서쪽으로 포크를 넣음 (도크 서쪽은 핫셀 출구 에어록)
-      storage_fork: "+y"             # 뒷줄 (y 9.0: Q1-1, Q1-2) 은 남쪽 통로에서 북쪽으로 내려놓음
-      front_storage_fork: "50"       # 앞줄 (y 6.2: Q1-3, Q1-4, Q2-3, Q2-4) 은 남서쪽 50도 진입으로 이웃 칸·남벽 간섭 없이 독립 출입
+      storage_fork: "+y"             # 북쪽 가로라인 (y 9.0: Q1-1, Q1-2) 에 남쪽 통로에서 북쪽으로 내려놓음
       storage_run_in_m: 1.0          # 격리 저장 칸에 곧게 들어가는 거리 (기본 2.5 m 면 접근 자세의 차체 뒤가 건물 남벽 y 0.8 에 닿음)
-      zones: ["Q1", "Q2"]            # 초기 적재(Q2-1, Q2-2) 제외 Q1-1..4, Q2-3..4 총 6개 빈 칸 (초기 2 + 빈 6 = 8개)
+      zones: ["Q1", "Q2"]            # 북쪽 가로라인 총 4칸: 초기 적재(Q2-1, Q2-2) 제외 Q1-1, Q1-2 빈 2칸 (만차 시 Q1 FIFO '폐기 완료')
       pallet_size_m: 1.14            # 오버팩 전용 팔레트 변 길이 (격자 장애물 사각형 크기)
       entry_lift_m: 0.08             # 포크 판 0.184 ~ 0.222 m: 롤러(0.09 m) 위 0.31 m 팔레트 포크 구멍 (0.120 ~ 0.348 m) 중앙
       carry_lift_m: 0.26             # 들고 다닐 높이 (팔레트가 ~0.18 m 들림)
@@ -80,6 +82,24 @@ forklift:
       end_stop: "/World/Robots/ARM2_OverpackCell/Lane/Guides/ExitEnd"   # 레인 끝 막음판 (z 0.25 ~ 0.40: 포크 높이). 집는 동안 충돌을 끔
     amr_clear: []                    # AMR 지도에는 있지만 이 라인이 끈 것 (conveyors 이름). 팔레트 공급 컨베이어는 이 라인도 씀
     pallet_stacks: []                # 고정 장애물로 넣는 팔레트 더미 (보충 자리 · 적재 자리 · 저장 칸은 놓인 대로 다시 그림)
+    forklift_b:                      # vehicle: forklift_b (또는 INTAKE_FORKLIFT_VEHICLE=forklift_b) 일 때만 사용
+      speed_scale: 6.0               # 주행 · 리프트 속도 배율 (sim_runner --forklift-speed 기본과 같음)
+      loaded_corner_mps: 0.95        # 짐을 든 호 (U 턴 · 코너) 상한 (forklift_safety 기본 0.70)
+      kturn_boost_max: 3.0           # K 턴 정렬 중 배속 상한 (기본 1.8)
+      turn_slow_deg: 4.0             # 호 끝 이 각도 안에서만 배속 없이 돎 (기본 10)
+      max_wheel_velocity_radps: 8.0  # 애커먼 바퀴 회전 상한 (앞바퀴 0.325 m 기준 직선 약 2.1 m/s)
+      storage_fill_order: [[0, 0], [1, 0], [0, 1], [1, 1], [2, 0], [3, 0], [2, 1], [3, 1]]
+      hide_storage_mockups:
+        - "/World/Facility/StorageMockups/CleanPalletInstancer"
+        - "/World/Facility/StorageMockups/BlockColliders/Collider_A_0"
+        - "/World/Facility/StorageMockups/BlockColliders/Collider_A_1"
+        - "/World/Facility/StorageMockups/BlockColliders/Collider_B_0"
+        - "/World/Facility/StorageMockups/QuarantineOverpackInstancer"
+        - "/World/Facility/StorageMockups/BlockColliders/Collider_Q2_0"
+        - "/World/Facility/StorageMockups/BlockColliders/Collider_Q2_1"
+        - "/World/Facility/PalletInspection"
+      # 격리 북쪽 가로라인 4 칸 (1 단): Q1 0 · 1 -> Q2 0 · 1. 다 차면 지우지 않고 출구 도크에서 대기
+      overpack_slots_xy: [[33.20, 9.00], [35.60, 9.00], [38.00, 9.00], [40.40, 9.00]]
     load_dock_exit_m: 2.50           # Load A/B 에서 든 뒤 곧게 후진하는 거리 (펜스 · 라이트 커튼 밖으로 나온 뒤 저장 칸으로 계획)
     stage_skip:                      # 격자의 장면 충돌체에서 뺄 것 (움직이는 것. ARM #1 은 받침대 ARM1_Pedestal 만 남김:
       - "/World/Facility/Conveyors/IntakeLine/Drums"     #  처음 자세의 링크가 적재 자리 위에 걸쳐 있어 길을 막음)

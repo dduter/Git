@@ -21,7 +21,7 @@ from forklift_b.forklift_rig import (  # noqa: E402
     install_lift_collision_shapes,
     load_lift_collision,
 )
-from forklift_b.forklift_safety import FORK_CENTER_FROM_ORIGIN_M, FORK_TOP_ABOVE_LIFT_ORIGIN_M  # noqa: E402
+from forklift_b.forklift_safety import FORK_CENTER_FROM_ORIGIN_M, FORK_TOP_ABOVE_LIFT_ORIGIN_F702_M  # noqa: E402
 
 DATA = load_lift_collision()
 L2V = np.array(DATA["lift_to_vehicle"])
@@ -72,7 +72,7 @@ def test_forks_match_the_rig_constants():
         P = np.vstack([vehicle(h["points"]) for h in hulls((group,))])
         blade = P[P[:, 0] < -1.2]
         assert P[:, 0].min() == pytest.approx(-2.146, abs=0.005)               # 포크 끝
-        assert blade[:, 2].max() == pytest.approx(FORK_TOP_ABOVE_LIFT_ORIGIN_M, abs=0.005)
+        assert blade[:, 2].max() == pytest.approx(FORK_TOP_ABOVE_LIFT_ORIGIN_F702_M, abs=0.005)
         assert blade[:, 2].min() > 0.17                                         # 리프트 0 에서 바닥에 닿지 않음
         assert np.all(sign * P[:, 1] > 0.24) and np.all(sign * P[:, 1] < 0.37)  # 포크 사이 0.5 m
 

@@ -446,25 +446,21 @@ storage_zones:
     lane: "QUARANTINE"
     entry_xy: [33.85, 3.00]
     nominal_drum_doses_msvh: [0.48]
-    slots_xy: []                            # 격리(Q1): 비움 (향후 서쪽 4열 확장 자리)
-    floor_slot_markers_xy:                  # 1단 오버팩 배치 구획선 (Q1 4칸)
+    slots_xy: []                            # 격리(Q1): 비움 (북쪽 가로라인 2칸 신규 적재 자리)
+    floor_slot_markers_xy:                  # 1단 오버팩 배치 구획선 (Q1 북쪽 2칸)
       - [33.20, 9.00]
       - [35.60, 9.00]
-      - [33.20, 6.20]
-      - [35.60, 6.20]
   Q2:
     grade: "quarantine_backup"
     lane: "QUARANTINE"
     entry_xy: [39.20, 3.00]
     nominal_drum_doses_msvh: [0.46, 0.50]
     slots_xy:
-      - [38.00, 9.00]                       # 격리 동쪽(Q2): 앞줄 4개·뒷줄 4개 1단 확장 기준 동쪽 2슬롯 배치
+      - [38.00, 9.00]                       # 격리 동쪽(Q2): 북쪽 가로라인 1단 동쪽 2슬롯 초기 적재
       - [40.40, 9.00]
-    floor_slot_markers_xy:                  # 1단 오버팩 배치 구획선 (Q2 4칸 -> 격리 총 8칸)
+    floor_slot_markers_xy:                  # 1단 오버팩 배치 구획선 (Q2 북쪽 2칸 -> 격리 총 4칸)
       - [38.00, 9.00]
       - [40.40, 9.00]
-      - [38.00, 6.20]
-      - [40.40, 6.20]
 
 lanes:
   clean_lane:

@@ -165,6 +165,12 @@ def _build(facility_usd: Path, out_usd: Path, repack: bool = False, seal: bool =
         from nova_carter.intake_patrol import attach_patrol
 
         print(f"[intake_line] 순찰: {attach_patrol(stage, out_usd)}", flush=True)
+    if forklift:                                                 # vehicle=forklift_b 일 때만 청정·격리 모형 팔레트 · 순찰 라벨 끔 (기본 forklift_c 는 그대로)
+        from conveyor_diverter.forklift_cell_usd import hide_storage_mockups
+
+        hidden_mockups = hide_storage_mockups(stage)
+        if hidden_mockups:
+            print(f"[intake_line] 저장 구역 모형 끔: {hidden_mockups}", flush=True)
     if repack:
         from conveyor_diverter.bypass_tunnel_usd import attach_tunnel
 

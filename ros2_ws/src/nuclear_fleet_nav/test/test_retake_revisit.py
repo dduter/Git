@@ -213,8 +213,8 @@ def test_hybrid_manifest_empty_markers_and_lidar_unregistered_detection():
     occ = provider.occupied_slots(("A", "B"))
     assert len(occ) == 3 and isinstance(occ[0], SlotRecord)
     empties = provider.empty_markers(("A", "B", "Q1", "Q2"))
-    # 청정 8칸 중 3칸 적재 -> 5칸 빈칸, 격리 8칸 중 2칸 적재 -> 6칸 빈칸 => 총 11빈칸
-    assert len(empties) == 11
+    # 청정 8칸 중 3칸 적재 -> 5칸 빈칸, 격리 4칸(북쪽 가로라인) 중 2칸 적재 -> 2칸 빈칸 => 총 7빈칸
+    assert len(empties) == 7
     target_zone, target_xy = empties[0]
     pose = (target_xy[0] - 1.5, target_xy[1], 0.0)
     # 로봇 앞 1.5 m 위치(target_xy)에 팔레트 크기 점군 12개 시뮬레이션

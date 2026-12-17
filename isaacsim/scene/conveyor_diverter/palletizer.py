@@ -450,8 +450,9 @@ class Palletizer:
                     where = self.cell.request_exchange(grade, [self._paths.pop(i) for i in gone if i in self._paths], gone,
                                                        job=job_id)
                     goes = (f"저장 구역 {where['zone']} 칸 {where['slot']}" if where.get("slot") is not None
+                            else f"저장 구역 {where['zone']} 이 다 차서 기다림" if where.get("by") == "full"
                             else "저장 칸은 nuclear_manager 가 정함")
-                    self._event(dict(reply, outcome="started", grade=grade, indices=gone, detail=f"Forklift C -> {goes}"))
+                    self._event(dict(reply, outcome="started", grade=grade, indices=gone, detail=f"{getattr(self.cell, 'vehicle_name', 'Forklift C')} -> {goes}"))
                 elif op == "exchange":
                     grade = str(job["grade"])
                     gone = [int(i) for i in job.get("indices") or []]
@@ -677,7 +678,7 @@ class Palletizer:
             if self.book.full(job["grade"]):
                 self._exchange_at[job["grade"]] = time + self.spec.exchange_after
                 self.notify(f"[intake] t={time:6.1f}s 팔레타이저: Load {job['grade']} 가 찼습니다 -> "
-                            f"{self.spec.exchange_after:g} s 뒤 팔레트 교체 ({'Forklift C' if self.cell is not None else '대역'})")
+                            f"{self.spec.exchange_after:g} s 뒤 팔레트 교체 ({getattr(self.cell, 'vehicle_name', 'Forklift C') if self.cell is not None else '대역'})")
         else:
             self.dropped += 1
             where = "자세를 읽지 못함" if pose is None else (f"자리에서 {record['place_error_m']:.2f} m, 높이 오차 "

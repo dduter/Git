@@ -116,7 +116,7 @@ echo load_a | nc -q1 127.0.0.1 47820                                    # nc 로
   - `arm1_stack` (ARM #1 보충 스택, 서향)
   - `empty_stack` (빈 팔레트 스택)
   - `storage_a1`, `a2` · `storage_b1`, `b2` (청정 저장 칸 앞줄), `storage_b3` (B 뒷줄 서쪽)
-  - `storage_q1` ~ `q4` (격리 Q1 앞줄 · 뒷줄), `storage_q5`, `q6` (격리 Q2 앞줄)
+  - `storage_q1`, `q2` (격리 Q1 북쪽 가로라인 2칸)
   - 저장 칸은 `facility_zones.yaml` 의 바닥 구획선 칸 (`floor_slot_markers_xy`) 중 지금 맵에서 비어 있는 칸입니다. 모형 팔레트가 놓인 칸 (`slots_xy`) 은 뺐습니다.
   - 격리 앞줄 칸 (y 6.20) 은 진입 구간을 1.5 m 로 줄였습니다 (`run_in_m`). 2.5 m 면 진입 시작 자세에서 차체 뒤가 남쪽 벽에 닿습니다.
   - 자리는 모두 `facility_zones.yaml` 을 읽으므로 맵이 바뀌면 따라갑니다. 지금 맵은 project 순찰 개편 + minjin 북쪽 4 m 확장 (43.2 × 28 m) 입니다. 적재 자리는 y 22.45, 청정 저장 앞줄은 y 21.85 입니다.

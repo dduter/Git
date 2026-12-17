@@ -1894,7 +1894,8 @@ def main() -> int:
                             "items": [],
                         }
                         if forklift_rig is not None and (auto_forklift_dispatch or args.manager_dispatch):
-                            q_slot = bay_slot_cursor["Q1"] % 4
+                            q_cap = max(1, len(zones_cfg["storage_zones"]["Q1"].get("floor_slot_markers_xy") or ()) or 2)
+                            q_slot = bay_slot_cursor["Q1"] % q_cap
                             bay_slot_cursor["Q1"] += 1
                             q_res = dispatch_forklift(
                                 {

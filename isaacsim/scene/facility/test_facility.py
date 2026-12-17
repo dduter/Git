@@ -50,7 +50,8 @@ def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots
     assert len(cfg["storage_zones"]["B"]["slots_xy"]) == 1
     assert len(cfg["storage_zones"]["Q1"]["slots_xy"]) == 0
     assert len(cfg["storage_zones"]["Q2"]["slots_xy"]) == 2
-    assert all(len(cfg["storage_zones"][z]["floor_slot_markers_xy"]) == 4 for z in ("A", "B", "Q1", "Q2"))
+    assert all(len(cfg["storage_zones"][z]["floor_slot_markers_xy"]) == 4 for z in ("A", "B"))
+    assert all(len(cfg["storage_zones"][z]["floor_slot_markers_xy"]) == 2 for z in ("Q1", "Q2"))
     bounds = cfg["facility"]["bounds_m"]
     assert all(
         bounds["x_min"] <= x <= bounds["x_max"] and bounds["y_min"] <= y <= bounds["y_max"]

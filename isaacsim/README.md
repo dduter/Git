@@ -27,7 +27,7 @@ scene/
 │                                 물리 벨트, 분기점 두 곳(우회 터널 · 제염)의 광전 센서(Lightbeam Sensor)와 스윙 암, 끝 구간 정지(끝 빔 → 벨트 정지), 드럼 투입,
 │                                 모델 연동 실행 (diverter*.py, line_runtime.py, intake_line_behavior.py, build_intake_line.py, open_intake_line.py)
 │                                 · 본선 끝 팔레타이저: ARM #1 이 드럼을 집어 팔레트에 쌓음 (palletizer*.py, pickup_camera.py, pallet_camera.py)
-│                                 · 팔레트 교체: Forklift C 가 꽉 찬 팔레트를 저장 구역으로 (forklift_c/goal_nav 주행, 적재 자리에서 2.50 m 곧게 후진), ARM #1 이 공급 컨베이어의 빈 팔레트 보충 (forklift_cell*.py, config/forklift.yaml).
+│                                 · 팔레트 교체: Forklift C 가 꽉 찬 팔레트를 저장 구역으로 (기본 forklift_c/goal_nav 주행, INTAKE_FORKLIFT_VEHICLE=forklift_b 면 forklift_b_cell.py 경유 forklift_b 제어), ARM #1 이 공급 컨베이어의 빈 팔레트 보충 (forklift_cell*.py, forklift_b_cell.py, config/forklift.yaml).
 │                                 · pickup_guide.py: 벨트 끝 픽업 가이드 (깔때기 · 평행 레일 · 멈춤판, ARM #1 · ARM #2), steel_pallet_v2.py: v2 갈고리 진입구가 있는 강철 팔레트
 │                                   주행 계산은 forklift_drive.py (--control ros 면 ROS 2 노드 forklift_node.py 가)
 │                                 · 순찰: Nova Carter 를 함께 띄움 (nova_carter/intake_patrol.py, --patrol on|ros|off)
@@ -95,6 +95,9 @@ nova_carter/
 forklift_b/
 ├── forklift_rig.py               무센서 자율 지게차 컨트롤러 및 무진동 1.36 m 슬랫형 물리 팔레트 빌더
 ├── forklift_safety.py            ISO 3691-4 안전 감독기, 3단계 바퀴 제염, 무센서 자율 경로 플래너
+├── forklift_clearance.py         차체와 벽·기둥·팔레트 사이의 SAT 여유거리 검사기 (CPU 전용)
+├── forklift_sensors.py           경량 2D LiDAR · 온디맨드 도킹 카메라 모듈
+├── docs/                         지게차 제어 흐름 설명 문서 (forklift_flow.html)
 ├── test_forklift_b.py            CPU 단위 테스트
 ├── path_tracking/                빈 바닥 위 경로 추종 비교 · 벤치마크 (Pure Pursuit · Stanley · LQI · MPC · 도킹 · G2 · ILC): 궤적 생성, 기구학 · 외란 모델, 제어기, QP, 평가, CPU · Isaac 실행기, config/, tests/
 ├── lift_collision/               리프트 링크 충돌 형상 생성기 (원본 메시 → 볼록 조각), tests/
@@ -121,7 +124,7 @@ forklift_c/
 └── artifacts/                    실행 결과 (Git 제외)
 ```
 
-로봇 USD 는 NVIDIA 에셋 서버의 `Isaac/Robots/IsaacSim/ForkliftC/forklift_c.usd` 를 실행 중에 참조합니다 (받아 두면 그 사본). 반입 라인 (`scene/conveyor_diverter/forklift_cell*.py`) 의 지게차도 이 기종 · 주행을 씁니다 (Forklift B 의 `forklift_rig` · `forklift_safety` 는 쓰지 않음).
+로봇 USD 는 NVIDIA 에셋 서버의 `Isaac/Robots/IsaacSim/ForkliftC/forklift_c.usd` 를 실행 중에 참조합니다 (받아 두면 그 사본). 반입 라인 (`scene/conveyor_diverter/forklift_cell*.py`) 의 지게차도 기본으로 이 기종 · 주행을 쓰며, `INTAKE_FORKLIFT_VEHICLE=forklift_b` 로 `forklift_b` 제어기(`forklift_b_cell.py`)로 전환할 수 있습니다.
 
 ## fanuc_m900ib700e
 

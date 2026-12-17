@@ -129,18 +129,14 @@ destinations:
   arm1_stack:  {kind: pickup, at: pallet_zones.arm1_pallet_stack.center_xy, fork: pallet_zones.arm1_pallet_stack.refill_approach_dir, label: "ARM #1 보충 스택"}
   empty_stack: {kind: pickup, at: pallet_zones.empty_pallet_stack.center_xy, fork: "+y", label: "빈 팔레트 스택"}
   # 저장 칸: facility_zones 의 바닥 구획선 칸 (floor_slot_markers_xy) 중 지금 맵에서 비어 있는 칸만. 모형 팔레트가 있는 칸 (slots_xy) 은 뺌
-  # 격리 앞줄 (y 6.20) 은 진입 구간 시작 자리에서 차체 뒤가 남쪽 벽에 닿지 않게 run_in_m 을 줄임 (청정 칸은 4 m 확장 맵에서 여유가 있어 기본 2.5 m)
+  # 격리는 북쪽 가로라인 1줄(y 9.00, 총 4칸: Q1-1/Q1-2 빈 2칸, Q2-1/Q2-2 초기 적재 2칸)만 사용
   storage_a1:  {kind: drop,   at: storage_zones.A.floor_slot_markers_xy.2,  fork: "+y", label: "저장 A 앞줄 서쪽"}
   storage_a2:  {kind: drop,   at: storage_zones.A.floor_slot_markers_xy.3,  fork: "+y", label: "저장 A 앞줄 동쪽"}
   storage_b1:  {kind: drop,   at: storage_zones.B.floor_slot_markers_xy.2,  fork: "+y", label: "저장 B 앞줄 서쪽"}
   storage_b2:  {kind: drop,   at: storage_zones.B.floor_slot_markers_xy.3,  fork: "+y", label: "저장 B 앞줄 동쪽"}
   storage_b3:  {kind: drop,   at: storage_zones.B.floor_slot_markers_xy.0,  fork: "+y", label: "저장 B 뒷줄 서쪽"}
-  storage_q1:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.2, fork: "+y", run_in_m: 1.5, label: "격리 Q1 앞줄 서쪽"}
-  storage_q2:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.3, fork: "+y", run_in_m: 1.5, label: "격리 Q1 앞줄 동쪽"}
-  storage_q3:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.0, fork: "+y", label: "격리 Q1 뒷줄 서쪽"}
-  storage_q4:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.1, fork: "+y", label: "격리 Q1 뒷줄 동쪽"}
-  storage_q5:  {kind: drop,   at: storage_zones.Q2.floor_slot_markers_xy.2, fork: "+y", run_in_m: 1.5, label: "격리 Q2 앞줄 서쪽"}
-  storage_q6:  {kind: drop,   at: storage_zones.Q2.floor_slot_markers_xy.3, fork: "+y", run_in_m: 1.5, label: "격리 Q2 앞줄 동쪽"}
+  storage_q1:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.0, fork: "+y", run_in_m: 1.5, label: "격리 Q1 서쪽"}
+  storage_q2:  {kind: drop,   at: storage_zones.Q1.floor_slot_markers_xy.1, fork: "+y", run_in_m: 1.5, label: "격리 Q1 동쪽"}
 
 start_pose: [19.20, 10.20, 90.0]                     # 시작 자세 (P x, y, 도). --start 가 우선
 

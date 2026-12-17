@@ -127,3 +127,22 @@ def test_immediate_grant_in_notice_before_entering_hold_does_not_deadlock():
     assert gate.state == eg.GRANTED and not gate.in_hold
     assert gate.update(10.0 + SPEC.clear_s, out, arm_ready=True)["reason"] == "cleared"
     assert gate.state == eg.CLOSED
+
+
+def test_forklift_swinging_out_and_back_into_hold_requests_again():
+    """허가 뒤 정렬하다 멈춤 구역을 clear_s 넘게 벗어났다 다시 들어오면 (Forklift B 의 호 · K 턴 접근) 영영 서지 않고 다시 요청한다."""
+    gate = eg.EntryGate(FENCE, SPEC)
+    dock = ZONES["pallet_zones"]["load_a"]["center_xy"]
+    dest = MISSIONS.pickup("load_a", dock, MISSIONS.dock_dir["A"])
+    ax, ay, ah = dest.approach
+    fx, fy, fh = dest.final
+    gate.update(0.0, _shape(ax, ay, ah), arm_ready=True)
+    assert gate.state == eg.GRANTED
+    gate.update(0.1, _shape(fx, fy, fh), arm_ready=True)          # 멈춤 구역 안
+    gate.update(0.2, _shape(ax, ay, ah), arm_ready=True)          # 정렬하다 잠깐 바깥 (notice 안)
+    gate.update(0.2 + SPEC.clear_s + 0.1, _shape(ax, ay, ah), arm_ready=True)
+    assert gate.state == eg.CLOSED
+    gate.update(2.0, _shape(fx, fy, fh), arm_ready=False)         # 다시 멈춤 구역: 요청, ARM #1 이 일을 마칠 때까지 섬
+    assert gate.state == eg.REQUESTED and gate.hold_forklift
+    gate.update(3.0, _shape(fx, fy, fh), arm_ready=True)
+    assert gate.state == eg.GRANTED and not gate.hold_forklift

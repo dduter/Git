@@ -336,7 +336,8 @@ build_line() {      # build_line <재생용 USD> <기록 폴더> [build_intake_l
     local stale=$REBUILD source
     local record="$log_dir/build_intake_line.args"     # 지난번에 만든 인자: INTAKE_SEAL=off 처럼 기능을 바꾸면 다시 만듭니다
     mkdir -p "$log_dir"
-    if [[ ! -f "$usd" || ! -f "$record" || "$(cat "$record")" != "$*" ]]; then
+    local recorded="$* vehicle=${INTAKE_FORKLIFT_VEHICLE:-config}"   # 지게차 차종을 바꾸면 (USD 의 구동 · 자리가 다름) 다시 만듦
+    if [[ ! -f "$usd" || ! -f "$record" || "$(cat "$record")" != "$recorded" ]]; then
         stale=1
     else
         for source in "$FACILITY_USD" "$FEATURE_DIR/build_intake_line.py" "$FEATURE_DIR/diverter.py" "$FEATURE_DIR/diverter_usd.py" \
@@ -347,6 +348,7 @@ build_line() {      # build_line <재생용 USD> <기록 폴더> [build_intake_l
                       "$SCENE_DIR/assets/overpack_320l_flange/flange_closure.json" "$SCENE_DIR/flange_closure/screw_joint.py" \
                       "$SCENE_DIR/../doosan_p3020/bolt_runner/p3020_bolt_runner.py" "$FEATURE_DIR/repack_camera.py" "$FEATURE_DIR/repack_camera_usd.py" "$FEATURE_DIR/config/repack_camera.yaml" \
                       "$FEATURE_DIR/forklift_cell.py" "$FEATURE_DIR/forklift_cell_usd.py" "$FEATURE_DIR/config/forklift.yaml" \
+                      "$SCENE_DIR/../forklift_b/forklift_rig.py" \
                       "$FEATURE_DIR/decon_loop.py" "$FEATURE_DIR/decon_loop_usd.py" "$FEATURE_DIR/config/decon.yaml" \
                       "$SCENE_DIR/../forklift_c/goal_nav/forklift_c_model.py" "$SCENE_DIR/../forklift_c/goal_nav/isaac_plant.py" \
                       "$SCENE_DIR/../forklift_c/goal_nav/config/goal_nav.yaml" "$SCENE_DIR/../nova_carter/intake_patrol.py" \
@@ -360,7 +362,7 @@ build_line() {      # build_line <재생용 USD> <기록 폴더> [build_intake_l
         say "재생용 USD 를 만듭니다 (facility/$(basename "$usd"))"
         "$ISAAC_PYTHON" "$FEATURE_DIR/build_intake_line.py" --out-usd "$usd" "$@" > "$log_dir/build_intake_line.log" 2>&1 \
             || die "재생용 USD 를 만들지 못했습니다. 기록: $log_dir/build_intake_line.log"
-        printf '%s\n' "$*" > "$record"
+        printf '%s\n' "$recorded" > "$record"
     fi
 }
 [[ $CALIBRATE_ONLY -eq 1 ]] || build_line "$LINE_USD" "$LOG_DIR" "${BUILD_ARGS[@]}"

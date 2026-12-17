@@ -797,7 +797,27 @@ class FacilitySafetyEngine:
                 "capacity_slots": len(floor_slots),
                 "floor_slots": floor_slots,
             }
-        return bays_out, merge_drum_db(db_drums, self.drum_db_path, grade_meta)
+        merged = merge_drum_db(db_drums, self.drum_db_path, grade_meta)
+        by_base_slot: Dict[str, List[Dict]] = {}
+        for d in merged:
+            sid = str(d.get("slot_id") or "")
+            if not sid or sid in ("폐기 완료", "적재 대기", "오버팩 대기", "벨트 이송 중"):
+                continue
+            parts = sid.split("-")
+            base = f"{parts[0]}-{parts[1]}" if len(parts) >= 2 and parts[0] in ("A", "B", "Q1", "Q2") else sid
+            by_base_slot.setdefault(base, []).append(d)
+        for zid, bay in bays_out.items():
+            for slot in bay["floor_slots"]:
+                live = by_base_slot.get(slot["slot_id"])
+                if not live:
+                    continue
+                slot["occupied"] = True
+                slot["tiers"] = max(int(slot.get("tiers", 0)), max(int(x.get("tier") or 1) for x in live))
+                slot["drum_count"] = max(int(slot.get("drum_count", 0)), len(live))
+                if not slot.get("serials"):
+                    slot["serials"] = [str(x["serial"]) for x in live if x.get("serial")]
+            bay["occupied_slots"] = sum(1 for s in bay["floor_slots"] if s["occupied"])
+        return bays_out, merged
 
     def build_facility_layout_spec(self) -> Dict:
         """Export YAML-driven facility geometry so scene updates sync the HMI automatically."""
@@ -1098,11 +1118,14 @@ class FacilitySafetyEngine:
         return True, float(data.get("human_dose_saved_msv", 0.0))
 
     def build_dashboard_snapshot(self, human_dose_saved_msv: float) -> dict:
+        layout_spec = self.build_facility_layout_spec()
+        bays = layout_spec.get("storage_bays", {})
         zones_summary = {}
         for z_id, slots in self.validator.zone_slots.items():
+            bay = bays.get(z_id, {})
             zones_summary[z_id] = {
-                "occupied": sum(1 for s in slots if s is not None),
-                "capacity": len(slots),
+                "occupied": max(sum(1 for s in slots if s is not None), int(bay.get("occupied_slots", 0))),
+                "capacity": int(bay.get("capacity_slots") or len(slots)),
                 "slots": [s or "" for s in slots],
                 "cumulative_msv": round(self.zone_cumulative_msv.get(z_id, 0.0), 6),
             }

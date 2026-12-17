@@ -13,7 +13,8 @@
   requested  지게차가 notice 에 있음: ARM #1 은 새 작업을 시작하지 않고 하던 것을 마침. 지게차는 hold 앞에서 기다림
   granted    ARM #1 이 대기 자세 (작업 없음): 지게차가 들어가고 나옴. ARM #1 은 계속 새 작업을 시작하지 않음
   허가 뒤 지게차가 hold 를 clear_s 동안 벗어나 있으면 closed 로 (ARM #1 재개, 커튼 바로 바깥에서 풀림). 그 지게차가 notice 를
-  다 벗어날 때까지는 다시 요청하지 않습니다 (나가는 길). 요청 중에 지게차가 떠나도 closed.
+  다 벗어날 때까지는 다시 요청하지 않습니다 (나가는 길). 단 그 사이 hold 에 다시 들어오면 새로 요청합니다 (돌아 들어오는 길).
+  요청 중에 지게차가 떠나도 closed.
 뮤팅 라이트 커튼은 그대로 둡니다 (허가 없이 들어오는 것 · 사람을 막는 두 번째 방호).
 """
 from __future__ import annotations
@@ -148,6 +149,10 @@ class EntryGate:
         self.in_hold = bool(poly) and any(touches(r, poly) for r in self.zones["hold"])
         before = len(self.events)
         if self._leaving and not self.in_notice:
+            self._leaving = False
+        if self._leaving and self.in_hold:
+            # 나가던 지게차가 다시 멈춤 구역으로 들어옴 (호 · K 턴으로 적재 자리에 붙는 Forklift B 는 정렬 중에 멈춤 구역을 잠깐
+            # 벗어남): 다시 요청한다. 전에는 notice 를 다 벗어나기 전까지 요청하지 않아 허가 없이 멈춤 구역에서 영영 섰다 (2026-12-17)
             self._leaving = False
         if self.state == CLOSED and self.in_notice and not self._leaving:
             self.requests += 1

@@ -49,12 +49,20 @@ def _start_top_recorder(stage):
         if not ffmpeg:
             print("[intake] TOP 녹화 생략: ffmpeg 를 찾지 못했습니다", flush=True)
             return None
-        w, h = 1280, 800
+        res_env = os.environ.get("INTAKE_RECORD_RES", "").strip().lower()
+        if "x" in res_env:
+            rw, rh = res_env.split("x", 1)
+            w, h = max(320, int(rw)), max(240, int(rh))
+        else:
+            w, h = 1280, 800
         fps = max(1.0, float(os.environ.get("INTAKE_RECORD_TOP_FPS", "10")))
+        director_on = os.environ.get("INTAKE_DIRECTOR_CAM", "off").lower() in ("1", "on", "true", "yes")
+        live_shm = os.environ.get("INTAKE_RECORD_LIVE_SHM", "").strip()
         out_file = Path(out_path).expanduser().resolve()
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
         cam_path = "/World/TopRecordCam"
+        cam_xf_op = None
         with Usd.EditContext(stage, stage.GetSessionLayer()):
             roof = stage.GetPrimAtPath("/World/Facility/Roof")
             if roof and roof.IsValid():
@@ -65,13 +73,18 @@ def _start_top_recorder(stage):
                     if p.GetName() in ("Housing", "Diffuser"):
                         UsdGeom.Imageable(p).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
             cam = UsdGeom.Camera.Define(stage, cam_path)
-            cam.GetFocalLengthAttr().Set(28.0)
+            cam.GetFocalLengthAttr().Set(24.0 if director_on else 28.0)
             cam.GetHorizontalApertureAttr().Set(36.0)
-            cam.GetVerticalApertureAttr().Set(22.5)
+            cam.GetVerticalApertureAttr().Set(36.0 * float(h) / float(w))
             cam.GetClippingRangeAttr().Set(Gf.Vec2f(0.5, 200.0))
             xf = UsdGeom.Xformable(cam)
             xf.ClearXformOpOrder()
-            xf.AddTranslateOp().Set(Gf.Vec3d(21.6, 14.0, 36.0))
+            if director_on:
+                cam_xf_op = xf.AddTransformOp()
+                m0 = Gf.Matrix4d().SetLookAt(Gf.Vec3d(14.5, 31.0, 6.5), Gf.Vec3d(12.5, 25.0, 1.0), Gf.Vec3d(0.0, 0.0, 1.0))
+                cam_xf_op.Set(m0.GetInverse())
+            else:
+                xf.AddTranslateOp().Set(Gf.Vec3d(21.6, 14.0, 36.0))
 
         product = rep.create.render_product(cam_path, (w, h))
         annot = rep.AnnotatorRegistry.get_annotator("rgb", device="cuda")
@@ -85,8 +98,58 @@ def _start_top_recorder(stage):
         ]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         q: queue.Queue = queue.Queue(maxsize=2)
-        state = {"frames": 0, "last": 0.0, "closed": False}
+        state = {"frames": 0, "last": 0.0, "closed": False, "fps_t": time.monotonic(), "fps_n": 0, "fps": 0.0, "hud": ""}
         interval = 1.0 / fps
+        show_hud = os.environ.get("INTAKE_RECORD_TOP_HUD", "on").lower() not in ("0", "off", "false", "no")
+
+        def _read_sys_hud() -> str:
+            vram = ""
+            try:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
+                    text=True, timeout=0.8,
+                ).strip().splitlines()[0]
+                used, total, util = [s.strip() for s in out.split(",")]
+                vram = f"VRAM {int(used)/1024:.1f}/{int(total)/1024:.1f}GB ({util}%)"
+            except Exception:
+                vram = ""
+            ram = ""
+            try:
+                info = {}
+                with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                    for ln in fh:
+                        k, v = ln.split(":", 1)
+                        info[k] = int(v.strip().split()[0])
+                tot_g = info["MemTotal"] / 1048576.0
+                used_g = (info["MemTotal"] - info.get("MemAvailable", 0)) / 1048576.0
+                ram = f"RAM {used_g:.1f}/{tot_g:.0f}GB"
+            except Exception:
+                ram = ""
+            return "  |  ".join(p for p in (vram, ram) if p)
+
+        def _hud_worker():
+            while not state["closed"]:
+                state["hud"] = _read_sys_hud()
+                time.sleep(1.0)
+
+        if show_hud:
+            threading.Thread(target=_hud_worker, name="top_mp4_hud", daemon=True).start()
+
+        def _draw_hud(img):
+            try:
+                import cv2
+                tl = omni.timeline.get_timeline_interface()
+                sim_t = float(tl.get_current_time()) if tl is not None else 0.0
+                text = f"FPS {state['fps']:.1f}  |  Sim t={sim_t:.1f}s"
+                if state["hud"]:
+                    text = f"{text}  |  {state['hud']}"
+                if director_on:
+                    text = f"{text}  |  CAM:{cam_state['mode'].upper()}"
+                cv2.rectangle(img, (10, 8), (min(w - 10, 14 + len(text) * 10), 38), (12, 16, 22), -1)
+                cv2.putText(img, text, (16, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (235, 245, 255), 1, cv2.LINE_AA)
+            except Exception:
+                pass
+            return img
 
         def _writer():
             try:
@@ -113,16 +176,98 @@ def _start_top_recorder(stage):
         th = threading.Thread(target=_writer, name="top_mp4_writer", daemon=True)
         th.start()
 
+        cam_state = {
+            "eye": [14.5, 31.0, 6.5],
+            "tgt": [12.5, 25.0, 1.0],
+            "mode": "gate",
+        }
+        cam_presets = {
+            "gate": ([16.5, 21.2, 7.5], [12.0, 24.5, 1.0]),
+            "arm1": ([19.8, 15.5, 6.2], [14.2, 21.0, 1.0]),
+            "hotcell": ([16.8, 1.6, 6.2], [11.8, 5.2, 1.0]),
+            "storage": ([27.5, 13.5, 11.0], [36.5, 16.5, 0.8]),
+            "overview": ([22.0, 13.5, 22.0], [22.0, 14.5, 0.0]),
+        }
+
+        def _prim_world_xyz(prim_path: str):
+            try:
+                prim = stage.GetPrimAtPath(prim_path)
+                if prim and prim.IsValid():
+                    t = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+                    return [float(t[0]), float(t[1]), float(t[2])]
+            except Exception:
+                pass
+            return None
+
+        def _update_director_cam():
+            if not director_on or cam_xf_op is None:
+                return
+            mode = cam_state["mode"]
+            try:
+                p = Path("/tmp/demo_cam_mode")
+                if p.exists():
+                    m = p.read_text(encoding="utf-8").strip().lower()
+                    if m:
+                        mode = m
+                        cam_state["mode"] = m
+            except Exception:
+                pass
+            if mode == "forklift":
+                pos = _prim_world_xyz("/World/Robots/ForkliftC")
+                if pos is not None:
+                    want_eye = [max(2.0, min(41.0, pos[0] - 4.8)), max(1.0, min(27.0, pos[1] - 5.5)), 5.8]
+                    want_tgt = [pos[0], pos[1], 1.0]
+                else:
+                    want_eye, want_tgt = cam_presets["storage"]
+            elif mode == "patrol":
+                pos = _prim_world_xyz("/World/Robots/NovaCarter")
+                if pos is not None:
+                    want_eye = [max(2.0, min(41.0, pos[0] - 3.8)), max(1.0, min(27.0, pos[1] - 4.5)), 4.6]
+                    want_tgt = [pos[0], pos[1], 0.6]
+                else:
+                    want_eye, want_tgt = cam_presets["storage"]
+            else:
+                want_eye, want_tgt = cam_presets.get(mode, cam_presets["overview"])
+            a = 0.10
+            cam_state["eye"] = [cam_state["eye"][i] + a * (want_eye[i] - cam_state["eye"][i]) for i in range(3)]
+            cam_state["tgt"] = [cam_state["tgt"][i] + a * (want_tgt[i] - cam_state["tgt"][i]) for i in range(3)]
+            try:
+                with Usd.EditContext(stage, stage.GetSessionLayer()):
+                    mat = Gf.Matrix4d().SetLookAt(
+                        Gf.Vec3d(*cam_state["eye"]), Gf.Vec3d(*cam_state["tgt"]), Gf.Vec3d(0.0, 0.0, 1.0)
+                    )
+                    cam_xf_op.Set(mat.GetInverse())
+            except Exception:
+                pass
+
         def _on_update(_evt):
             if state["closed"] or proc.poll() is not None:
                 return
+            _update_director_cam()
             now = time.monotonic()
+            state["fps_n"] += 1
+            dt_fps = now - state["fps_t"]
+            if dt_fps >= 1.0:
+                state["fps"] = state["fps_n"] / dt_fps
+                state["fps_n"] = 0
+                state["fps_t"] = now
             if now - state["last"] < interval:
                 return
             try:
                 arr = capture_views.host(annot.get_data())
                 if arr.ndim == 3 and arr.shape[0] == h and arr.shape[1] == w and arr.shape[2] >= 3:
-                    raw = np.ascontiguousarray(arr[:, :, :3], dtype=np.uint8).tobytes()
+                    rgb = np.ascontiguousarray(arr[:, :, :3], dtype=np.uint8)
+                    if show_hud:
+                        rgb = _draw_hud(rgb)
+                    if live_shm:
+                        try:
+                            import cv2
+                            tmp_shm = f"{live_shm}.tmp.jpg"
+                            cv2.imwrite(tmp_shm, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                            os.replace(tmp_shm, live_shm)
+                        except Exception:
+                            pass
+                    raw = rgb.tobytes()
                     try:
                         q.put_nowait(raw)
                         state["last"] = now

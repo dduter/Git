@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>지게차 전체 흐름도</title>
+<meta name="claude:search" content="Isaac Sim 방사성 폐기물 시설 시뮬레이션에서 지게차가 팔레트를 받아 격납하기까지의 명령 흐름도. 드럼 적재, 가득 참 감지, 자리 결정, 지게차 대기열, 경로 실행, ROS 2 관리 노드와의 연결을 한 장의 다이어그램으로 보여준다. 흐름도, 아키텍처 다이어그램 형태.">
+<style>
+  :root { color-scheme: light dark; --fg:#1f2328; --bg:#ffffff; --mut:#656d76; --acc:#0969da; --box:#f6f8fa; --ln:#8c959f; --warn:#bc4c00; }
+  @media (prefers-color-scheme: dark){ :root{ --fg:#e6edf3; --bg:#0d1117; --mut:#9198a1; --acc:#58a6ff; --box:#161b22; --ln:#6e7681; --warn:#f0883e; } }
+  body{ margin:0; padding:24px 16px 48px; background:var(--bg); color:var(--fg); font:15px/1.6 system-ui,-apple-system,"Noto Sans KR",sans-serif; }
+  main{ max-width:1000px; margin:0 auto; }
+  h1{ font-size:22px; margin:0 0 4px; }
+  p.sub{ color:var(--mut); margin:0 0 20px; }
+  figure{ margin:0 0 24px; }
+  svg{ max-width:100%; height:auto; display:block; }
+  figcaption{ color:var(--mut); font-size:13px; margin-top:8px; }
+  h2{ font-size:17px; margin:28px 0 8px; }
+  ul{ padding-left:20px; margin:0; }
+  li{ margin:4px 0; }
+  code{ background:var(--box); padding:1px 5px; border-radius:4px; font-size:13px; }
+  .note{ border-left:3px solid var(--warn); padding:6px 12px; background:var(--box); margin-top:16px; }
+  svg text{ fill:currentColor; font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
+  .t{ font-size:13px; } .s{ font-size:11.5px; opacity:.75; } .h{ font-size:14px; font-weight:600; } .lab{ font-size:11.5px; fill:var(--acc); }
+  .box{ fill:var(--box); stroke:var(--ln); stroke-width:1.2; }
+  .hi{ fill:var(--box); stroke:var(--acc); stroke-width:2; }
+  .cont{ fill:none; stroke:var(--ln); stroke-width:1.2; stroke-dasharray:6 4; }
+  .dash{ stroke-dasharray:5 4; }
+  .a{ stroke:currentColor; stroke-width:1.5; fill:none; }
+</style>
+</head>
+<body>
+<main>
+<h1>지게차 전체 흐름도</h1>
+<p class="sub">드럼이 팔레트에 쌓이는 순간부터 지게차가 격납고에 내려놓을 때까지 (코드를 읽어 정리, Isaac에서 새로 돌려 확인한 것은 아님)</p>
+
+<figure>
+<svg viewBox="0 0 1000 740" role="img" aria-label="Isaac Sim 안의 sim_runner가 가득 찬 팔레트를 감지해 지게차 대기열에 명령을 넣고, 기본 경로는 바로, manager 경로는 ROS 2 manager_node를 거쳐 들어간다는 흐름도">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+
+  <rect class="cont" x="20" y="20" width="680" height="700" rx="10"/>
+  <text class="h" x="36" y="42">Isaac Sim 안 (sim_runner.py + forklift_b)</text>
+  <rect class="cont" x="730" y="20" width="250" height="700" rx="10"/>
+  <text class="h" x="746" y="42">ROS 2 (src/)</text>
+
+  <!-- 1 ARM -->
+  <rect class="box" x="60" y="70" width="600" height="70" rx="8"/>
+  <text class="h" x="76" y="94">① 컨베이어 → ARM #1 이 Load A / B 팔레트에 적재</text>
+  <text class="s" x="76" y="114">칸 순서: A 는 1→3→0→2, B 는 3→1→2→0 (시작 때 계산)</text>
+  <text class="s" x="76" y="130">팔레트 4개 차면 "가득 참"</text>
+
+  <!-- 2 router -->
+  <rect class="box" x="60" y="180" width="600" height="70" rx="8"/>
+  <text class="h" x="76" y="204">② conveyor_router</text>
+  <text class="s" x="76" y="224">forklift_dispatch_events 목록에 {grade, pallet_id} 를 쌓음</text>
+  <text class="s" x="76" y="240">이벤트가 여럿이면 쌓인 순서대로 하나씩 꺼냄</text>
+
+  <!-- 3 sim_runner -->
+  <rect class="hi" x="60" y="290" width="600" height="80" rx="8"/>
+  <text class="h" x="76" y="314">③ sim_runner: 격납 자리 결정 + dispatch_forklift(명령)</text>
+  <text class="s" x="76" y="334">storage_fill_order 8자리 (0,1 → 2층 0,1 → 2,3 → 2층 2,3), 가득 차면 Load 에 대기</text>
+  <text class="s" x="76" y="352">Q 칸: Q1-0 → Q1-1 → Q2-0 → Q2-1</text>
+
+  <!-- 4 planner -->
+  <rect class="hi" x="60" y="420" width="600" height="110" rx="8"/>
+  <text class="h" x="76" y="444">④ ForkliftAutonomousPlanner (forklift_safety.py)</text>
+  <text class="t" x="76" y="466">진행 중 임무 active_mission  +  대기열 pending_missions</text>
+  <text class="s" x="76" y="486">우선순위: Load A/B 가 항상 먼저. 오버팩은 집기 전이면 중단하고 양보</text>
+  <text class="s" x="76" y="502">Load 끼리는 들어온 순서. 이미 실은 팔레트는 끝까지 나름</text>
+  <text class="s" x="76" y="518">임무가 끝나면 대기열 맨 앞이 자동으로 시작</text>
+
+  <!-- 5 rig -->
+  <rect class="box" x="60" y="570" width="600" height="60" rx="8"/>
+  <text class="h" x="76" y="594">⑤ forklift_rig: 호 경로 + 장애물 여유 0.15 m 검사 → 바퀴 명령</text>
+  <text class="s" x="76" y="614">반경 2.26 m 호, 전진↔후진 전환 3~5회, 제자리 K턴 없음</text>
+
+  <!-- side boxes -->
+  <rect class="box" x="60" y="660" width="190" height="46" rx="8"/>
+  <text class="t" x="72" y="680">문 연동</text><text class="s" x="72" y="696">청정문 / 격리문 열기·닫기</text>
+  <rect class="box" x="265" y="660" width="190" height="46" rx="8"/>
+  <text class="t" x="277" y="680">순찰로봇 회피</text><text class="s" x="277" y="696">지게차가 바쁘면 에어락으로 피함</text>
+  <rect class="box" x="470" y="660" width="190" height="46" rx="8"/>
+  <text class="t" x="482" y="680">도착 이벤트</text><text class="s" x="482" y="696">DROP_AT_STORAGE / QUARANTINE</text>
+
+  <!-- vertical arrows -->
+  <line class="a" x1="360" y1="140" x2="360" y2="178" marker-end="url(#ar)"/>
+  <line class="a" x1="360" y1="250" x2="360" y2="288" marker-end="url(#ar)"/>
+  <line class="a" x1="360" y1="370" x2="360" y2="418" marker-end="url(#ar)"/>
+  <text class="lab" x="370" y="400">기본: 바로 대기열에 넣음</text>
+  <line class="a" x1="360" y1="530" x2="360" y2="568" marker-end="url(#ar)"/>
+  <line class="a" x1="360" y1="630" x2="360" y2="658"/>
+
+  <!-- ROS side -->
+  <rect class="box dash" x="750" y="70" width="210" height="80" rx="8"/>
+  <text class="h" x="762" y="94">conveyor_node</text>
+  <text class="s" x="762" y="114">src/nuclear_intake</text>
+  <text class="s" x="762" y="130">(origin/project 에만 있음)</text>
+
+  <rect class="box" x="750" y="290" width="210" height="80" rx="8"/>
+  <text class="h" x="762" y="314">manager_node</text>
+  <text class="s" x="762" y="334">src/nuclear_manager</text>
+  <text class="s" x="762" y="350">전체 지휘 · 요청 승인</text>
+
+  <rect class="box" x="750" y="560" width="210" height="80" rx="8"/>
+  <text class="h" x="762" y="584">상태 토픽 소비</text>
+  <text class="s" x="762" y="604">/manager/facility_state</text>
+  <text class="s" x="762" y="620">/manager/status_json</text>
+
+  <!-- ROS arrows -->
+  <line class="a dash" x1="750" y1="110" x2="662" y2="110" marker-end="url(#ar)"/>
+  <text class="lab" x="672" y="100" style="font-size:10.5px">drum_status</text>
+
+  <line class="a dash" x1="662" y1="318" x2="748" y2="318" marker-end="url(#ar)"/>
+  <text class="lab" x="668" y="310" style="font-size:10.5px">--manager-dispatch</text>
+  <text class="lab" x="668" y="334" style="font-size:10.5px">요청</text>
+
+  <polyline class="a dash" points="855,370 855,470 662,470" marker-end="url(#ar)" fill="none"/>
+  <text class="lab" x="700" y="462">/forklift_b/mission_cmd</text>
+
+  <polyline class="a" points="662,600 748,600" marker-end="url(#ar)"/>
+  <text class="lab" x="664" y="590" style="font-size:10.5px">/forklift_b/state</text>
+  <text class="lab" x="664" y="618" style="font-size:10.5px">/forklift_b/odom</text>
+</svg>
+<figcaption>실선은 항상 쓰는 경로, 점선은 ROS 2 쪽 연결입니다. 기본 실행에서는 ③에서 ④로 바로 들어가고, <code>--manager-dispatch</code>를 켠 경우에만 manager_node를 거칩니다.</figcaption>
+</figure>
+
+<h2>Load A 이송 중에 Load B가 가득 차면</h2>
+<ul>
+  <li>Load B 명령은 ④의 <code>pending_missions</code> 맨 뒤(오버팩보다는 앞)에 들어가 대기합니다.</li>
+  <li>이미 실은 Load A는 끝까지 나르고 대기 위치로 돌아온 뒤, 대기열 맨 앞인 Load B가 자동으로 시작됩니다.</li>
+</ul>
+
+<h2>오버팩 흐름 (별도 줄기)</h2>
+<ul>
+  <li>ARM #2/#3 이 봉인한 오버팩이 출고 도크에 나오면 ③과 같은 방식으로 명령이 생깁니다.</li>
+  <li>순서는 Q1-0 → Q1-1 → Q2-0 → Q2-1이고, 4칸이 차면 도크에서 대기합니다.</li>
+  <li>Load A/B가 거의 찼으면(드럼 3개 이상) 오버팩 출발을 최대 120초 미룹니다.</li>
+</ul>
+
+<p class="note">지게차가 어디에 내려놓았는지(격납 자리, 팔레트 칸)는 지금 ROS 2로 나가지 않습니다. 나가는 것은 <code>/forklift_b/state</code>의 임무 이름뿐입니다.</p>
+</main>
+</body>
+</html>

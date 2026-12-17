@@ -125,7 +125,7 @@ def test_destinations_from_facility_zones():
     geom = nt.geometry(cfg)
     fp = nt.footprint_from_config(cfg)
     dests = load_destinations(cfg, zones, fork_ahead_m=geom.fork_ahead_of_ref_m, front_m=fp.front_m)
-    assert {"home", "load_a", "load_b", "storage_a1", "storage_b3", "storage_q6"} <= set(dests)
+    assert {"home", "load_a", "load_b", "storage_a1", "storage_b3", "storage_q1", "storage_q2"} <= set(dests)
     a = dests["load_a"]
     cx, cy = zones["pallet_zones"]["load_a"]["center_xy"]
     half = 0.5 * float(zones["pallet_zones"]["pallet_size_m"][0])

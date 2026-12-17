@@ -134,6 +134,8 @@ def attach_forklift_cell(stage, out_usd: Path, spec=None) -> Dict:
     px, py, deg = home_pose(spec, cfg)
     heading = math.radians(deg)
     ox, oy = origin_from_ref(model, px, py, heading)
+    if spec.vehicle == "forklift_b":                             # forklift_b 계획기의 대기 자리는 USD 원점 (robots.forklift_b.home_xy)
+        ox, oy = px, py
     spawn_z = float((ncfg.get("vehicle") or {}).get("spawn_z_m", 0.02))
     UsdGeom.Xform.Define(stage, "/World/Robots")
     robot = stage.DefinePrim(spec.forklift_path, "Xform")
@@ -142,7 +144,14 @@ def attach_forklift_cell(stage, out_usd: Path, spec=None) -> Dict:
         raise RuntimeError(f"Forklift C USD 를 불러오지 못했습니다 ({spec.forklift_path}). 네트워크가 없으면 "
                            "python3 isaacsim/forklift_c/goal_nav/cache_forklift_c.py 로 먼저 받아 두세요")
     _place_root(robot, ox, oy, spawn_z, heading)
-    prepared = prepare_usd(stage, spec.forklift_path, ncfg)
+    if spec.vehicle == "forklift_b":
+        # forklift_b (ForkliftRig) 는 원본 USD 의 바퀴 구동 · 질량 그대로 튜닝됨: Forklift C 용 덮어쓰기 (prepare_usd) 는 하지 않고
+        # ForkliftRig 가 생성할 때 입히는 포크 · 타이어 마찰만 입힘
+        from forklift_b.forklift_rig import bind_forklift_friction_usd
+
+        prepared = dict(vehicle="forklift_b", friction=bind_forklift_friction_usd(stage, spec.forklift_path))
+    else:
+        prepared = prepare_usd(stage, spec.forklift_path, ncfg)
     roots = [p for p in Usd.PrimRange(robot) if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
     if not roots:
         raise RuntimeError(f"Forklift C USD 에 ArticulationRoot 가 없습니다 ({spec.forklift_path})")
@@ -188,3 +197,19 @@ def attach_forklift_cell(stage, out_usd: Path, spec=None) -> Dict:
                 door_colliders_off=doors,
                 docks={g: f"{spec.pallets_path}/Load{g}" for g in ("A", "B")}, deck_top_z=deck_top,
                 stack=count, hidden=hidden)
+
+
+def hide_storage_mockups(stage, spec=None) -> list:
+    """forklift_b 전용: 청정·격리 저장 구역 뒷줄의 시설 모형 팔레트 · 충돌체 · 순찰 라벨을 끕니다 (vehicle != forklift_b 이면 무동작)."""
+    from .forklift_cell import load_spec
+
+    spec = spec or load_spec()
+    if spec.vehicle != "forklift_b":
+        return []
+    off = []
+    for path in (spec.nav.get("forklift_b") or {}).get("hide_storage_mockups") or ():
+        prim = stage.GetPrimAtPath(str(path))
+        if prim and prim.IsValid() and prim.IsActive():
+            prim.SetActive(False)
+            off.append(str(path))
+    return off

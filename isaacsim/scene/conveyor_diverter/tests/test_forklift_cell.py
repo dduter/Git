@@ -91,12 +91,12 @@ def test_all_marked_clean_16_and_quarantine_8_with_fifo_eviction():
     free_b = sum(2 - s["pre_tiers"] for s in b_specs)
     assert free_a + free_b == 11                                      # 초기 5 + 빈 11 = 총 16 팔레트
 
-    # 격리 Q1+Q2: Q2-1, Q2-2(초기 2) + Q1-1..4, Q2-3..4(빈 6) = 8
+    # 격리 Q1+Q2 북쪽 가로라인 1줄: Q2-1, Q2-2(초기 2) + Q1-1, Q1-2(빈 2) = 총 4
     q_specs = fc.overpack_slot_specs(spec, cfg)
-    assert [s["location"] for s in q_specs] == ["Q1-1", "Q1-2", "Q1-3", "Q1-4", "Q2-3", "Q2-4"]
-    assert [s["fork"] for s in q_specs] == ["+y", "+y", "50", "50", "50", "50"]
-    assert fc.storage_zone_and_location(cfg, "Q1", (38.0, 6.2), 4) == ("Q2", "Q2-3")
-    assert fc.storage_zone_and_location(cfg, "Q1", (40.4, 6.2), 5) == ("Q2", "Q2-4")
+    assert [s["location"] for s in q_specs] == ["Q1-1", "Q1-2"]
+    assert [s["fork"] for s in q_specs] == ["+y", "+y"]
+    assert fc.storage_zone_and_location(cfg, "Q1", (33.2, 9.0), 0) == ("Q1", "Q1-1")
+    assert fc.storage_zone_and_location(cfg, "Q1", (35.6, 9.0), 1) == ("Q1", "Q1-2")
 
     # FIFO 만재 테스트: A의 빈 5자리 모두 채운 뒤에는 초기 적재 (0,0) 을 건드리지 않고 가장 오래된 (0,1) 선택
     fixed_a = fc.preoccupied_levels(cfg, "A", levels=2)
@@ -287,7 +287,7 @@ def test_overpack_mission_steps():
     m = fc.Missions(spec, zones)
     ov = spec.nav["overpack"]
     slots = fc.overpack_slots(spec, zones)
-    assert len(slots) == 6 and slots[:2] == [(33.2, 9.0), (35.6, 9.0)]
+    assert len(slots) == 2 and slots == [(33.2, 9.0), (35.6, 9.0)]
     dock = tuple(map(float, zones["pallet_lanes"]["south_overpack_lane"]["exit_dock_xy"]))
     steps = m.overpack(dock, 1, slots[1])
     steps = [s for s in steps if s.dest is None or "auto_door" not in s.dest.name]
@@ -524,5 +524,6 @@ def test_storage_location_name_maps_free_slots_to_floor_markers():
     assert [fc.storage_location_name(zones, "A", xy, i) for i, xy in enumerate(a_free)] == ["A-2", "A-3", "A-4"]
     assert [fc.storage_location_name(zones, "B", xy, i) for i, xy in enumerate(b_free)] == ["B-1", "B-3", "B-4"]
     assert fc.storage_location_name(zones, "Q1", (33.20, 9.00), 0) == "Q1-1"
-    assert fc.storage_location_name(zones, "Q1", (38.00, 6.20), 4) == "Q2-3"
-    assert fc.storage_location_name(zones, "Q1", (40.40, 6.20), 5) == "Q2-4"
+    assert fc.storage_location_name(zones, "Q1", (35.60, 9.00), 1) == "Q1-2"
+    assert fc.storage_location_name(zones, "Q2", (38.00, 9.00), 0) == "Q2-1"
+    assert fc.storage_location_name(zones, "Q2", (40.40, 9.00), 1) == "Q2-2"
