@@ -267,7 +267,7 @@ def test_ros2_three_nodes_start_stop_estop_reset_and_manifest_sync(tmp_path):
         insp._on_manifest(manifest_msg)
         nav._on_inspect_manifest(manifest_msg)
         assert insp.engine.manifest_source == "manager"
-        assert set(insp.engine.viewpoints.keys()) == {"A2_MID_S", "A2_REAR"}
+        assert set(insp.engine.viewpoints.keys()) == {"A2_FRONT", "A2_REAR"}
         assert len(nav._manager_manifest.occupied_slots(("A", "B"))) == 1
     finally:
         for n in (insp, nav, mgr):

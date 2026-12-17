@@ -175,34 +175,34 @@ def test_demo_case1_and_case3_two_channel_tier2_grade_mismatch_and_single_drum_l
     walls = extract_shielding_walls(DEMO)
     views = {v.vid: v for v in build_viewpoints(DEMO)}
 
-    # 1) 정상 2단(A1_FRONT): 1·2층 모두 중준위 정상 범위(<= 2.0 mSv/h) -> OK
-    a1 = views["A1_FRONT"]
-    a1_lo = evaluate_dose_msvh_at_xy(a1.stand_xy, centers, strengths, sensor_z_m=STORAGE_SENSOR_Z_M, shielding_walls=walls)
-    a1_hi = evaluate_dose_msvh_at_xy(a1.stand_xy, centers, strengths, sensor_z_m=STORAGE_UPPER_SENSOR_Z_M, shielding_walls=walls)
-    a1_chk = estimate_viewpoint_dose(a1, a1_lo, DEMO, sensor_xy=a1.stand_xy, upper_dose_msvh=a1_hi)
-    assert a1_chk["ok"] is True
-    assert set(a1_chk["tier_surface_doses_msvh"].keys()) == {1, 2}
-
-    # 2) 이상 2단(B1_FRONT, 2층 우측 2026200011 = 1.25 mSv/h): 2채널로 GRADE_MISMATCH 즉시 감지
+    # 1) 정상 2단(B1_FRONT): 1·2층 모두 중준위 정상 범위(<= 2.0 mSv/h) -> OK
     b1 = views["B1_FRONT"]
     b1_lo = evaluate_dose_msvh_at_xy(b1.stand_xy, centers, strengths, sensor_z_m=STORAGE_SENSOR_Z_M, shielding_walls=walls)
     b1_hi = evaluate_dose_msvh_at_xy(b1.stand_xy, centers, strengths, sensor_z_m=STORAGE_UPPER_SENSOR_Z_M, shielding_walls=walls)
     b1_chk = estimate_viewpoint_dose(b1, b1_lo, DEMO, sensor_xy=b1.stand_xy, upper_dose_msvh=b1_hi)
-    assert b1_chk["ok"] is False
-    assert b1_chk["alert_type"] == "GRADE_MISMATCH"
-    assert b1_chk["tier_surface_doses_msvh"][1] < 0.35
-    assert b1_chk["tier_surface_doses_msvh"][2] >= 0.50
+    assert b1_chk["ok"] is True
+    assert set(b1_chk["tier_surface_doses_msvh"].keys()) == {1, 2}
 
-    # 3) 좌(-0.34 m)·정면(0.0 m)·우(+0.34 m) 2채널 샘플로 단일 드럼 2026200011 (2단) 정확히 특정
+    # 2) 이상 2단(A1_FRONT, 2층 우측 2026100011 = 1.25 mSv/h): 2채널로 GRADE_MISMATCH 즉시 감지
+    a1 = views["A1_FRONT"]
+    a1_lo = evaluate_dose_msvh_at_xy(a1.stand_xy, centers, strengths, sensor_z_m=STORAGE_SENSOR_Z_M, shielding_walls=walls)
+    a1_hi = evaluate_dose_msvh_at_xy(a1.stand_xy, centers, strengths, sensor_z_m=STORAGE_UPPER_SENSOR_Z_M, shielding_walls=walls)
+    a1_chk = estimate_viewpoint_dose(a1, a1_lo, DEMO, sensor_xy=a1.stand_xy, upper_dose_msvh=a1_hi)
+    assert a1_chk["ok"] is False
+    assert a1_chk["alert_type"] == "GRADE_MISMATCH"
+    assert a1_chk["tier_surface_doses_msvh"][1] < 0.35
+    assert a1_chk["tier_surface_doses_msvh"][2] >= 0.50
+
+    # 3) 좌(-0.34 m)·정면(0.0 m)·우(+0.34 m) 2채널 샘플로 단일 드럼 2026100011 (2단) 정확히 특정
     samples = []
     for dx in (-0.34, 0.0, 0.34):
-        xy = (b1.stand_xy[0] + dx, b1.stand_xy[1])
+        xy = (a1.stand_xy[0] + dx, a1.stand_xy[1])
         lo = evaluate_dose_msvh_at_xy(xy, centers, strengths, sensor_z_m=STORAGE_SENSOR_Z_M, shielding_walls=walls)
         hi = evaluate_dose_msvh_at_xy(xy, centers, strengths, sensor_z_m=STORAGE_UPPER_SENSOR_Z_M, shielding_walls=walls)
         samples.append((xy, lo, hi))
-    loc = localize_hot_drum(b1, samples, DEMO)
+    loc = localize_hot_drum(a1, samples, DEMO)
     assert loc is not None
-    assert loc["serial"] == "2026200011"
+    assert loc["serial"] == "2026100011"
     assert loc["tier"] == 2
     assert 1.10 <= loc["estimated_surface_dose_msvh"] <= 1.40
     assert loc["confidence"] > 0.90
