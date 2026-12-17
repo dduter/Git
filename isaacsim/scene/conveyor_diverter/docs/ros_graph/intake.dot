@@ -1,0 +1,56 @@
+digraph G {
+graph [rankdir=TB,bgcolor="#ffffff",pad="0.35",nodesep="0.35",ranksep="0.65",fontname="Noto Sans CJK KR",compound=true];
+node [shape=box,style="rounded,filled",fillcolor="#ffffff",fontname="Noto Sans CJK KR",fontsize=11,margin="0.16,0.10"];
+edge [fontname="Noto Sans CJK KR",fontsize=9,arrowsize=.65];
+subgraph cluster_manager {
+label="중앙 관리"; color="#475569"; style="rounded";
+manager [id="n_manager",label="nuclear_manager_node",color="#475569",style="rounded,filled"];
+}
+subgraph cluster_line {
+label="반입 제어 · 검사 · 로봇"; color="#167e78"; style="rounded";
+conveyor [id="n_conveyor",label="conveyor",color="#167e78",style="rounded,filled"];
+cam1 [id="n_cam1",label="cam1 · RGB-D + 라벨",color="#167e78",style="rounded,filled"];
+entrance [id="n_entrance",label="entrance · RGB-D",color="#167e78",style="rounded,filled"];
+cam2 [id="n_cam2",label="cam2 · 픽업 깊이",color="#167e78",style="rounded,filled"];
+arm1 [id="n_arm1",label="arm1 · 팔레타이징·팔레트 교체",color="#167e78",style="rounded,filled"];
+arm2 [id="n_arm2",label="arm2 · 오버팩 투입·덮개",color="#167e78",style="rounded,filled"];
+arm3 [id="n_arm3",label="arm3 · Doosan P3020 볼트 8개 체결",color="#167e78",style="rounded,filled"];
+}
+subgraph cluster_motion {
+label="경로 · 주행 계산"; color="#8b6914"; style="rounded";
+forklift [id="n_forklift",label="Forklift C 주행 노드",color="#8b6914",style="rounded,filled"];
+plan [id="n_plan",label="로봇팔 경로 계획 노드",color="#8b6914",style="rounded,filled"];
+}
+subgraph cluster_sim {
+label="시뮬레이션 PC"; color="#45678a"; style="rounded";
+isaac [id="n_isaac",label="Isaac Sim 5.1 · 물리 60 Hz",color="#45678a",style="rounded,filled"];
+}
+manager -> conveyor [constraint=true,id="e_3",color="#64748b",fontcolor="#64748b",style="solid",label="03 · /intake/manager/line_mode"];
+conveyor -> manager [constraint=false,id="e_4",color="#64748b",fontcolor="#64748b",style="solid",label="04 · /intake/conveyor/{status,drum_status,gate_verdict}"];
+isaac -> cam1 [constraint=false,id="e_7",color="#64748b",fontcolor="#64748b",style="solid",label="07 · /intake/cam1/{rgb,depth,camera_info}"];
+cam1 -> conveyor [constraint=false,id="e_8",color="#64748b",fontcolor="#64748b",style="solid",label="08 · /intake/cam1/verdict"];
+isaac -> entrance [constraint=false,id="e_10",color="#64748b",fontcolor="#64748b",style="solid",label="10 · /intake/entrance/{rgb,depth,camera_info}"];
+entrance -> conveyor [constraint=false,id="e_11",color="#64748b",fontcolor="#64748b",style="solid",label="11 · /intake/entrance/verdict"];
+isaac -> cam1 [constraint=false,id="e_13",color="#64748b",fontcolor="#64748b",style="solid",label="13 · /intake/sim/{captures,manifest,layout}"];
+isaac -> entrance [constraint=false,id="e_14",color="#64748b",fontcolor="#64748b",style="solid",label="14 · /intake/sim/{captures,layout}"];
+conveyor -> cam2 [constraint=true,id="e_15",color="#64748b",fontcolor="#64748b",style="solid",label="15 · /intake/cam2/request"];
+cam2 -> isaac [constraint=true,id="e_16",color="#64748b",fontcolor="#64748b",style="solid",label="16 · /intake/sim/cam2/request"];
+isaac -> cam2 [constraint=false,id="e_17",color="#64748b",fontcolor="#64748b",style="solid",label="17 · /intake/sim/{captures,cam2/depth}"];
+cam2 -> conveyor [constraint=false,id="e_18",color="#64748b",fontcolor="#64748b",style="solid",label="18 · /intake/cam2/verdict"];
+conveyor -> arm1 [constraint=true,id="e_19",color="#2467a6",fontcolor="#2467a6",style="bold",label="19 · /intake/arm1/task"];
+arm1 -> isaac [constraint=true,id="e_20",color="#64748b",fontcolor="#64748b",style="solid",label="20 · /intake/sim/arm1/job"];
+isaac -> arm1 [constraint=false,id="e_21",color="#64748b",fontcolor="#64748b",style="solid",label="21 · /intake/sim/arm1/{events,state}"];
+conveyor -> arm2 [constraint=true,id="e_22",color="#2467a6",fontcolor="#2467a6",style="bold",label="22 · /intake/arm2/task"];
+arm2 -> isaac [constraint=true,id="e_23",color="#64748b",fontcolor="#64748b",style="solid",label="23 · /intake/sim/arm2/job"];
+isaac -> arm2 [constraint=false,id="e_24",color="#64748b",fontcolor="#64748b",style="solid",label="24 · /intake/sim/arm2/{events,state}"];
+conveyor -> arm3 [constraint=true,id="e_25",color="#2467a6",fontcolor="#2467a6",style="bold",label="25 · /intake/arm3/task"];
+arm3 -> isaac [constraint=true,id="e_26",color="#64748b",fontcolor="#64748b",style="solid",label="26 · /intake/sim/arm3/job"];
+isaac -> arm3 [constraint=false,id="e_27",color="#64748b",fontcolor="#64748b",style="solid",label="27 · /intake/sim/arm3/{events,state}"];
+isaac -> conveyor [constraint=false,id="e_28",color="#64748b",fontcolor="#64748b",style="solid",label="28 · /intake/sim/{beams,drums,units,actuators,seal}"];
+conveyor -> isaac [constraint=true,id="e_29",color="#64748b",fontcolor="#64748b",style="solid",label="29 · /intake/sim/{line_cmd,routes}"];
+conveyor -> isaac [constraint=true,id="e_30",color="#218456",fontcolor="#218456",style="dashed",label="30 · /intake/sim/feed"];
+isaac -> forklift [constraint=false,id="e_34",color="#64748b",fontcolor="#64748b",style="solid",label="34 · /intake/sim/forklift/{state,layout,mission}"];
+forklift -> isaac [constraint=true,id="e_35",color="#64748b",fontcolor="#64748b",style="solid",label="35 · /intake/sim/forklift/{cmd,events}"];
+isaac -> plan [constraint=false,id="e_36",color="#64748b",fontcolor="#64748b",style="solid",label="36 · /intake/sim/plan/request"];
+plan -> isaac [constraint=true,id="e_37",color="#64748b",fontcolor="#64748b",style="solid",label="37 · /intake/sim/plan/result"];
+}

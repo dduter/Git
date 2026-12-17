@@ -181,3 +181,12 @@ def test_plan_topics_belong_to_arm_parts():
         rc.parse_object(json.dumps(dict(ok=True)), "plan/result")
     with pytest.raises(ValueError):
         rc.parse_object(json.dumps(dict(id="abc:1")), "arm1/job")
+
+
+@pytest.mark.parametrize("event", ["decon_entered", "decon_rejoined"])
+def test_decon_events_cross_the_sim_ros_publisher_boundary(event):
+    sent = []
+    link = rc.SimControlLink.__new__(rc.SimControlLink)
+    link._send = lambda topic, payload: sent.append((topic, json.loads(payload)))
+    link.publish_drum(event, 3, 116.1, decon={"outcome": "pass"})
+    assert sent == [("drums", {"event": event, "index": 3, "t": 116.1, "decon": {"outcome": "pass"}})]

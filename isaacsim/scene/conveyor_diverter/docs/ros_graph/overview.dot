@@ -1,0 +1,57 @@
+digraph G {
+graph [rankdir=TB,bgcolor="#ffffff",pad="0.35",nodesep="0.35",ranksep="0.65",fontname="Noto Sans CJK KR",compound=true];
+node [shape=box,style="rounded,filled",fillcolor="#ffffff",fontname="Noto Sans CJK KR",fontsize=11,margin="0.16,0.10"];
+edge [fontname="Noto Sans CJK KR",fontsize=9,arrowsize=.65];
+subgraph cluster_web {
+label="웹 · 운영자"; color="#b45343"; style="rounded";
+user [id="n_user",label="운영자 · 브라우저",color="#b45343",style="rounded,filled"];
+bridge [id="n_bridge",label="monitor_bridge",color="#b45343",style="rounded,filled"];
+monitor [id="n_monitor",label="monitor_server.py\nHTTP 47615 · feed 47614",color="#b45343",style="rounded,filled"];
+}
+subgraph cluster_manager {
+label="중앙 관리"; color="#475569"; style="rounded";
+manager [id="n_manager",label="nuclear_manager_node",color="#475569",style="rounded,filled"];
+}
+subgraph cluster_line {
+label="반입 제어 · 검사 · 로봇"; color="#167e78"; style="rounded";
+conveyor [id="n_conveyor",label="conveyor",color="#167e78",style="rounded,filled"];
+}
+subgraph cluster_patrol {
+label="순찰 ROS"; color="#9d3f75"; style="rounded";
+patrol [id="n_patrol",label="patrol manager",color="#9d3f75",style="rounded,filled"];
+pinspect [id="n_pinspect",label="patrol inspector",color="#9d3f75",style="rounded,filled"];
+}
+subgraph cluster_motion {
+label="경로 · 주행 계산"; color="#8b6914"; style="rounded";
+forklift [id="n_forklift",label="Forklift C 주행 노드",color="#8b6914",style="rounded,filled"];
+}
+subgraph cluster_sim {
+label="시뮬레이션 PC"; color="#45678a"; style="rounded";
+isaac [id="n_isaac",label="Isaac Sim 5.1 · 물리 60 Hz",color="#45678a",style="rounded,filled"];
+simpatrol [id="n_simpatrol",label="순찰 Sim 연결",color="#45678a",style="rounded,filled"];
+}
+subgraph cluster_data {
+label="DB · 기록 조회"; color="#6d56a4"; style="rounded";
+db [id="n_db",label="drum_db_node",color="#6d56a4",style="rounded,filled"];
+sqlite [id="n_sqlite",label="drums.db · SQLite",color="#6d56a4",style="rounded,filled"];
+dbweb [id="n_dbweb",label="드럼 DB 웹 · Flask 5000",color="#6d56a4",style="rounded,filled"];
+}
+user -> manager [constraint=true,id="e_1",color="#b45343",fontcolor="#b45343",style="dashed",label="01 · HTTP"];
+manager -> monitor [constraint=false,id="e_2",color="#b45343",fontcolor="#b45343",style="dashed",label="02 · HTTP"];
+manager -> conveyor [constraint=true,id="e_3",color="#64748b",fontcolor="#64748b",style="solid",label="03 · TOPIC"];
+conveyor -> manager [constraint=false,id="e_4",color="#64748b",fontcolor="#64748b",style="solid",label="04 · TOPIC"];
+manager -> bridge [constraint=true,id="e_5",color="#64748b",fontcolor="#64748b",style="solid",label="05 · TOPIC"];
+bridge -> monitor [constraint=true,id="e_6",color="#b45343",fontcolor="#b45343",style="dotted",label="06 · TCP"];
+isaac -> conveyor [constraint=false,id="e_28",color="#64748b",fontcolor="#64748b",style="solid",label="28 · TOPIC"];
+conveyor -> isaac [constraint=true,id="e_29",color="#64748b",fontcolor="#64748b",style="solid",label="29 · TOPIC"];
+isaac -> manager [constraint=false,id="e_32",color="#64748b",fontcolor="#64748b",style="solid",label="32 · TOPIC"];
+manager -> forklift [constraint=true,id="e_33",color="#64748b",fontcolor="#64748b",style="solid",label="33 · TOPIC"];
+forklift -> isaac [constraint=true,id="e_35",color="#64748b",fontcolor="#64748b",style="solid",label="35 · TOPIC"];
+manager -> patrol [constraint=true,id="e_38",color="#218456",fontcolor="#218456",style="dashed",label="38 · SERVICE"];
+patrol -> manager [constraint=false,id="e_40",color="#64748b",fontcolor="#64748b",style="solid",label="40 · TOPIC"];
+simpatrol -> pinspect [constraint=false,id="e_50",color="#64748b",fontcolor="#64748b",style="solid",label="50 · TOPIC"];
+conveyor -> db [constraint=true,id="e_54",color="#64748b",fontcolor="#64748b",style="solid",label="54 · TOPIC"];
+db -> sqlite [constraint=true,id="e_55",color="#8b69a5",fontcolor="#8b69a5",style="dotted",label="55 · FILE"];
+sqlite -> dbweb [constraint=true,id="e_56",color="#8b69a5",fontcolor="#8b69a5",style="dotted",label="56 · FILE"];
+user -> dbweb [constraint=false,id="e_57",color="#b45343",fontcolor="#b45343",style="dashed",label="57 · HTTP"];
+}

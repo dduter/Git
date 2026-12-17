@@ -1,0 +1,37 @@
+digraph G {
+graph [rankdir=TB,bgcolor="#ffffff",pad="0.35",nodesep="0.35",ranksep="0.65",fontname="Noto Sans CJK KR",compound=true];
+node [shape=box,style="rounded,filled",fillcolor="#ffffff",fontname="Noto Sans CJK KR",fontsize=11,margin="0.16,0.10"];
+edge [fontname="Noto Sans CJK KR",fontsize=9,arrowsize=.65];
+subgraph cluster_manager {
+label="중앙 관리"; color="#475569"; style="rounded";
+manager [id="n_manager",label="nuclear_manager_node",color="#475569",style="rounded,filled"];
+}
+subgraph cluster_patrol {
+label="순찰 ROS"; color="#9d3f75"; style="rounded";
+patrol [id="n_patrol",label="patrol manager",color="#9d3f75",style="rounded,filled"];
+pnav [id="n_pnav",label="patrol navigator",color="#9d3f75",style="rounded,filled"];
+pinspect [id="n_pinspect",label="patrol inspector",color="#9d3f75",style="rounded,filled"];
+nav2 [id="n_nav2",label="Nav2 · AMCL · costmaps",color="#9d3f75",style="rounded,filled"];
+}
+subgraph cluster_sim {
+label="시뮬레이션 PC"; color="#45678a"; style="rounded";
+isaac [id="n_isaac",label="Isaac Sim 5.1 · 물리 60 Hz",color="#45678a",style="rounded,filled"];
+simpatrol [id="n_simpatrol",label="순찰 Sim 연결",color="#45678a",style="rounded,filled"];
+}
+isaac -> manager [constraint=false,id="e_32",color="#64748b",fontcolor="#64748b",style="solid",label="32 · /intake/sim/forklift/{request,layout,events,storage}"];
+manager -> patrol [constraint=true,id="e_38",color="#218456",fontcolor="#218456",style="dashed",label="38 · /patrol/manager/{start,stop,estop,reset}"];
+manager -> patrol [constraint=true,id="e_39",color="#64748b",fontcolor="#64748b",style="solid",label="39 · /patrol/manager/{command,slot_manifest}"];
+patrol -> manager [constraint=false,id="e_40",color="#64748b",fontcolor="#64748b",style="solid",label="40 · /patrol/manager/{status,alerts,inspection_log} · /vision/p…"];
+patrol -> pnav [constraint=true,id="e_41",color="#64748b",fontcolor="#64748b",style="solid",label="41 · /patrol/inspector/manifest · /patrol/manager/patrol_mode"];
+patrol -> pinspect [constraint=true,id="e_42",color="#64748b",fontcolor="#64748b",style="solid",label="42 · /patrol/inspector/manifest · /patrol/inspector/request"];
+pnav -> pinspect [constraint=false,id="e_43",color="#64748b",fontcolor="#64748b",style="solid",label="43 · /patrol/inspector/request"];
+pinspect -> pnav [constraint=false,id="e_44",color="#64748b",fontcolor="#64748b",style="solid",label="44 · /patrol/inspector/response"];
+pinspect -> patrol [constraint=false,id="e_45",color="#64748b",fontcolor="#64748b",style="solid",label="45 · /patrol/inspector/{verdict,status}"];
+pnav -> nav2 [constraint=true,id="e_46",color="#2467a6",fontcolor="#2467a6",style="bold",label="46 · /nova_carter/navigate_to_pose"];
+nav2 -> simpatrol [constraint=true,id="e_47",color="#64748b",fontcolor="#64748b",style="solid",label="47 · /nova_carter/{cmd_vel,odom,scan,tf,tf_static}"];
+patrol -> simpatrol [constraint=true,id="e_48",color="#64748b",fontcolor="#64748b",style="solid",label="48 · /patrol/sim/{drive_cmd,estop}"];
+pinspect -> simpatrol [constraint=true,id="e_49",color="#64748b",fontcolor="#64748b",style="solid",label="49 · /patrol/sim/cam/request"];
+simpatrol -> pinspect [constraint=false,id="e_50",color="#64748b",fontcolor="#64748b",style="solid",label="50 · /patrol/sim/{cam/captures,dose}"];
+simpatrol -> manager [constraint=false,id="e_51",color="#64748b",fontcolor="#64748b",style="solid",label="51 · /patrol/sim/cam/captures"];
+manager -> simpatrol [constraint=true,id="e_52",color="#64748b",fontcolor="#64748b",style="solid",label="52 · /patrol/sim/facility_estop"];
+}

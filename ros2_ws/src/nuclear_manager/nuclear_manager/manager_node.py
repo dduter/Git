@@ -340,6 +340,7 @@ class NuclearManagerNode(Node):
                 facility_snapshot_cb=self.request_patrol_snapshot,
                 facility_conveyor_cb=self.inject_facility_conveyor_drum,
                 facility_snapshot_file_cb=self.get_facility_snapshot_bytes,
+                intake_control_cb=self.set_intake_running,
             )
             self.dashboard.start()
 
@@ -451,7 +452,11 @@ class NuclearManagerNode(Node):
 
         snap = self.get_dashboard_snapshot()
         live_jpeg = self.get_latest_camera_jpeg()
-        if live_jpeg:
+        patrol_jpeg, capture_meta = self.get_patrol_incident_photo(summary)
+        if patrol_jpeg:
+            jpeg_bytes = patrol_jpeg
+            source = "PATROL_INSPECTION"
+        elif live_jpeg:
             jpeg_bytes = live_jpeg
             source = "CAMERA_LIVE"
         else:
@@ -480,6 +485,7 @@ class NuclearManagerNode(Node):
             "patrol_dose_msvh": pstat.get("latest_dose_msvh"),
             "snapshot_file": saved_name,
             "snapshot_source": source,
+            **capture_meta,
         }
         try:
             with self.incident_log_path.open("a", encoding="utf-8") as f:
@@ -491,6 +497,34 @@ class NuclearManagerNode(Node):
             with self._state_lock:
                 self.safety_engine.attach_latest_alert_snapshot(alert_type, saved_name)
         return saved_name
+
+    def get_patrol_incident_photo(self, summary: str) -> Tuple[Optional[bytes], dict]:
+        """같은 점검 위치에서 최근 수신한 실제 사진을 사건에 연결합니다. 다른 위치 사진은 쓰지 않습니다."""
+        match = re.search(r"\[INSPECT\]\s+([A-Za-z0-9_]+)", str(summary))
+        if match is None:
+            return None, {}
+        viewpoint = match.group(1)
+        now = time.monotonic()
+        with self._state_lock:
+            rows = list(self._facility_snapshots)
+        for record in reversed(rows):
+            if record.get("viewpoint") != viewpoint:
+                continue
+            age = now - float(record.get("received_at", -1e9))
+            if not 0.0 <= age <= 120.0:
+                continue
+            path = self._facility_snapshot_dir / Path(record["filename"]).name
+            try:
+                import io
+                from PIL import Image as PilImage
+                with PilImage.open(path) as image:
+                    buffer = io.BytesIO()
+                    image.convert("RGB").save(buffer, format="JPEG", quality=90)
+                return buffer.getvalue(), {"snapshot_capture_file": path.name,
+                    "snapshot_viewpoint": viewpoint, "snapshot_age_sec": round(age, 2)}
+            except (OSError, ValueError):
+                continue
+        return None, {}
 
     def get_snapshot_bytes(self, filename: str) -> Optional[bytes]:
         safe_name = Path(filename).name
@@ -561,6 +595,13 @@ class NuclearManagerNode(Node):
         except Exception:
             return
 
+    def set_intake_running(self, running: bool, operator_id: str = "OPERATOR") -> Tuple[bool, str]:
+        if self.intake is None:
+            return False, "반입 라인 연결이 꺼져 있습니다"
+        result = self.intake.set_running(running)
+        self.get_logger().info(f"[WEB] {operator_id}: 반입 {'시작' if running else '투입 중지'} — {result[1]}")
+        return result
+
     def get_dashboard_snapshot(self) -> dict:
         with self._state_lock:
             snap = self.safety_engine.build_dashboard_snapshot(self.audit.total_human_dose_saved_msv)
@@ -613,6 +654,7 @@ class NuclearManagerNode(Node):
             data = json.loads(msg.data)
             path = str(data.get("path") or data.get("image") or "")
             reason = str(data.get("reason") or data.get("viewpoint") or "ALERT")
+            viewpoint = str(data.get("viewpoint") or "")
             encoded = data.get("png_base64")
             if path and isinstance(encoded, str) and len(encoded) <= 12 * 1024 * 1024:
                 image = base64.b64decode(encoded, validate=True)
@@ -624,12 +666,15 @@ class NuclearManagerNode(Node):
         except Exception:
             path = str(msg.data)
             reason = "ALERT"
+            viewpoint = ""
         if path:
             with self._state_lock:
                 self._facility_snapshots.append({
                     "filename": Path(path).name,
                     "path": path,
                     "reason": reason,
+                    "viewpoint": viewpoint,
+                    "received_at": time.monotonic(),
                 })
                 if len(self._facility_snapshots) > 50:
                     self._facility_snapshots = self._facility_snapshots[-50:]

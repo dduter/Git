@@ -95,3 +95,78 @@ def test_remote_patrol_snapshot_is_saved_on_dashboard_pc(tmp_path):
     assert (tmp_path / 'patrol.png').read_bytes() == image
     assert receiver._facility_snapshots[0]['filename'] == 'patrol.png'
     assert NuclearManagerNode.get_facility_snapshot_bytes(receiver, 'patrol.png') == image
+
+
+def test_web_intake_controls_follow_ros_rules_and_operator_permissions():
+    import threading
+    from types import SimpleNamespace
+    from nuclear_manager.intake_link import IntakeLink, LineControl
+
+    latched = [False]
+    link = SimpleNamespace(_lock=threading.RLock(), line=LineControl(run=False), facility_latched=lambda: latched[0],
+                           _publish_mode=lambda: None, log=SimpleNamespace(info=lambda text: None))
+    calls = []
+    def control(running, operator):
+        calls.append((running, operator))
+        return IntakeLink.set_running(link, running)
+    dashboard = DashboardServer('127.0.0.1', 0, lambda: {}, *([lambda *args: (True, '')] * 5), intake_control_cb=control)
+    dashboard.start()
+    port = dashboard._server.server_address[1]
+    def post(action, body):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        conn.request('POST', '/api/intake/'+action, json.dumps(body), {'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        status, data = response.status, json.loads(response.read())
+        conn.close()
+        return status, data
+    try:
+        assert post('start', {})[0] == 403
+        assert post('start', {'emp_id': '40001'})[0] == 403
+        assert not calls and not link.line.run
+        operator = {'emp_id': '30001', 'operator_id': '30001 박운전'}
+        assert post('start', operator)[0] == 200 and link.line.run
+        assert calls[-1] == (True, '30001 박운전')
+        assert post('stop', operator)[0] == 200 and not link.line.run
+        latched[0] = True
+        status, result = post('start', operator)
+        assert status == 409 and not result['ok'] and not link.line.run
+        html = get(port, '/')[1].decode()
+        assert '반입 시작' in html and '투입 중지' in html and 'intakeRunState' in html
+    finally:
+        dashboard.stop()
+
+
+def test_incident_uses_same_viewpoint_photo_instead_of_telemetry_fallback(tmp_path):
+    import base64
+    import io
+    import threading
+    import time
+    from types import SimpleNamespace
+    from PIL import Image
+    pytest.importorskip('rclpy')
+    from nuclear_manager.manager_node import NuclearManagerNode
+
+    obj = SimpleNamespace(_facility_snapshot_dir=tmp_path, snapshots_dir=tmp_path,
+        _state_lock=threading.RLock(), _facility_snapshots=[], _incident_seq=0,
+        incident_log_path=tmp_path/'incidents.jsonl',
+        safety_engine=SimpleNamespace(attach_latest_alert_snapshot=lambda *args: None),
+        get_dashboard_snapshot=lambda: {'robots': {'patrol_status': {}}},
+        get_latest_camera_jpeg=lambda: None,
+        _render_telemetry_snapshot_jpeg=lambda *args: b'fallback')
+    obj.get_patrol_incident_photo = lambda summary: NuclearManagerNode.get_patrol_incident_photo(obj, summary)
+    for view, color in [('B1_REAR', 'red'), ('A2_REAR', 'blue')]:
+        buffer = io.BytesIO()
+        Image.new('RGB', (10, 10), color).save(buffer, format='PNG')
+        msg = SimpleNamespace(data=json.dumps({'path': f'/other_pc/{view}.png', 'viewpoint': view,
+            'png_base64': base64.b64encode(buffer.getvalue()).decode('ascii')}))
+        NuclearManagerNode._on_facility_snapshot_saved(obj, msg)
+    filename = NuclearManagerNode.capture_incident_snapshot(obj, 'MISSING_PALLET', 'HIGH', 'B', '[INSPECT] B1_REAR: 경보')
+    record = json.loads(obj.incident_log_path.read_text())
+    assert record['snapshot_source'] == 'PATROL_INSPECTION'
+    assert record['snapshot_viewpoint'] == 'B1_REAR'
+    with Image.open(tmp_path/filename) as image:
+        r,g,b = image.getpixel((5,5))
+        assert r > 200 and b < 30
+    assert obj.get_patrol_incident_photo('[INSPECT] Q1_FRONT: 경보') == (None, {})
+    obj._facility_snapshots[0]['received_at'] = time.monotonic()-121
+    assert obj.get_patrol_incident_photo('[INSPECT] B1_REAR: 경보') == (None, {})

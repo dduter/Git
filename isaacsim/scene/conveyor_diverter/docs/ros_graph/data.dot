@@ -1,0 +1,39 @@
+digraph G {
+graph [rankdir=TB,bgcolor="#ffffff",pad="0.35",nodesep="0.35",ranksep="0.65",fontname="Noto Sans CJK KR",compound=true];
+node [shape=box,style="rounded,filled",fillcolor="#ffffff",fontname="Noto Sans CJK KR",fontsize=11,margin="0.16,0.10"];
+edge [fontname="Noto Sans CJK KR",fontsize=9,arrowsize=.65];
+subgraph cluster_web {
+label="웹 · 운영자"; color="#b45343"; style="rounded";
+user [id="n_user",label="운영자 · 브라우저",color="#b45343",style="rounded,filled"];
+}
+subgraph cluster_line {
+label="반입 제어 · 검사 · 로봇"; color="#167e78"; style="rounded";
+conveyor [id="n_conveyor",label="conveyor",color="#167e78",style="rounded,filled"];
+cam1 [id="n_cam1",label="cam1 · RGB-D + 라벨",color="#167e78",style="rounded,filled"];
+}
+subgraph cluster_patrol {
+label="순찰 ROS"; color="#9d3f75"; style="rounded";
+patrol [id="n_patrol",label="patrol manager",color="#9d3f75",style="rounded,filled"];
+pnav [id="n_pnav",label="patrol navigator",color="#9d3f75",style="rounded,filled"];
+pinspect [id="n_pinspect",label="patrol inspector",color="#9d3f75",style="rounded,filled"];
+}
+subgraph cluster_data {
+label="DB · 기록 조회"; color="#6d56a4"; style="rounded";
+db [id="n_db",label="drum_db_node",color="#6d56a4",style="rounded,filled"];
+sqlite [id="n_sqlite",label="drums.db · SQLite",color="#6d56a4",style="rounded,filled"];
+dbweb [id="n_dbweb",label="드럼 DB 웹 · Flask 5000",color="#6d56a4",style="rounded,filled"];
+kg [id="n_kg",label="순찰 KG · reasoner\n선택 실행",color="#6d56a4",style="rounded,filled,dashed"];
+kgstore [id="n_kgstore",label="점검 JSONL · patrol_kg.sqlite",color="#6d56a4",style="rounded,filled"];
+}
+cam1 -> db [constraint=false,id="e_53",color="#64748b",fontcolor="#64748b",style="solid",label="53 · /intake/cam1/verdict"];
+conveyor -> db [constraint=true,id="e_54",color="#64748b",fontcolor="#64748b",style="solid",label="54 · /intake/conveyor/drum_status"];
+db -> sqlite [constraint=true,id="e_55",color="#8b69a5",fontcolor="#8b69a5",style="dotted",label="55 · SQLite 쓰기"];
+sqlite -> dbweb [constraint=true,id="e_56",color="#8b69a5",fontcolor="#8b69a5",style="dotted",label="56 · SQLite 조회"];
+user -> dbweb [constraint=false,id="e_57",color="#b45343",fontcolor="#b45343",style="dashed",label="57 · HTTP :5000"];
+pinspect -> kgstore [constraint=false,id="e_58",color="#8b69a5",fontcolor="#8b69a5",style="dotted",label="58 · 점검 JSONL·촬영 PNG"];
+kgstore -> dbweb [constraint=false,id="e_59",color="#8b69a5",fontcolor="#8b69a5",style="dotted",label="59 · KG 근거·이력 조회"];
+patrol -> kg [constraint=false,id="e_60",color="#64748b",fontcolor="#64748b",style="solid",label="60 · /patrol/manager/status"];
+pnav -> kg [constraint=false,id="e_61",color="#64748b",fontcolor="#64748b",style="solid",label="61 · /patrol/navigator/status"];
+kg -> patrol [constraint=false,id="e_62",color="#64748b",fontcolor="#64748b",style="solid",label="62 · /patrol/manager/command"];
+kg -> dbweb [constraint=false,id="e_63",color="#64748b",fontcolor="#64748b",style="solid",label="63 · /patrol/reasoner/alarms"];
+}

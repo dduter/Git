@@ -487,19 +487,19 @@ class IntakeLink:
         response.success, response.message = result
         return response
 
-    def _srv_start(self, request, response):
+    def set_running(self, running: bool) -> Tuple[bool, str]:
+        """웹과 ROS 서비스가 같은 운전 규칙·비상정지 확인을 사용합니다."""
         with self._lock:
-            result = self.line.start(facility_latched=bool(self.facility_latched()))
+            result = self.line.start(facility_latched=bool(self.facility_latched())) if running else self.line.stop()
             self._publish_mode()
-        self.log.info(f"[intake] start: {result[1]}")
-        return self._answer(response, result)
+        self.log.info(f"[intake] {'start' if running else 'stop'}: {result[1]}")
+        return result
+
+    def _srv_start(self, request, response):
+        return self._answer(response, self.set_running(True))
 
     def _srv_stop(self, request, response):
-        with self._lock:
-            result = self.line.stop()
-            self._publish_mode()
-        self.log.info("[intake] 운전 멈춤 (투입 멈춤)")
-        return self._answer(response, result)
+        return self._answer(response, self.set_running(False))
 
     def _srv_estop(self, request, response):
         with self._lock:

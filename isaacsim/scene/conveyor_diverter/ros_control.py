@@ -48,7 +48,7 @@ NODE_NAME = "intake_sim_link"
 LAYOUT_VERSION = 1
 TOPICS = ("layout", "beams", "drums", "actuators", "line_cmd", "routes")
 SERVICES = ("feed",)
-DRUM_EVENTS = ("fed", "gate", "at_pickup", "exit", "at_stand", "packed", "tunnel_left")
+DRUM_EVENTS = ("fed", "gate", "at_pickup", "exit", "at_stand", "packed", "tunnel_left", "decon_entered", "decon_rejoined")
 # 부분별로 더 쓰는 토픽 (namespace 아래). out = Isaac Sim -> ROS, in = ROS -> Isaac Sim (JSON 객체, 큐에 쌓아 프레임에서 꺼냄)
 # seal (체결 정지 지점의 오버팩)은 repack (레인이 정지 지점을 풂) 과 bolts 가 함께 씁니다 (토픽은 하나만 만듦)
 # plan/request · plan/result: ARM #1 · ARM #2 의 궤적 계획을 경로 계획 노드 (plan_node.py, 다른 PC 도 됨) 에 맡기고 받습니다

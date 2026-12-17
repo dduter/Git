@@ -1,0 +1,35 @@
+digraph G {
+graph [rankdir=TB,bgcolor="#ffffff",pad="0.35",nodesep="0.35",ranksep="0.65",fontname="Noto Sans CJK KR",compound=true];
+node [shape=box,style="rounded,filled",fillcolor="#ffffff",fontname="Noto Sans CJK KR",fontsize=11,margin="0.16,0.10"];
+edge [fontname="Noto Sans CJK KR",fontsize=9,arrowsize=.65];
+subgraph cluster_web {
+label="웹 · 운영자"; color="#b45343"; style="rounded";
+user [id="n_user",label="운영자 · 브라우저",color="#b45343",style="rounded,filled"];
+bridge [id="n_bridge",label="monitor_bridge",color="#b45343",style="rounded,filled"];
+monitor [id="n_monitor",label="monitor_server.py\nHTTP 47615 · feed 47614",color="#b45343",style="rounded,filled"];
+}
+subgraph cluster_manager {
+label="중앙 관리"; color="#475569"; style="rounded";
+manager [id="n_manager",label="nuclear_manager_node",color="#475569",style="rounded,filled"];
+}
+subgraph cluster_line {
+label="반입 제어 · 검사 · 로봇"; color="#167e78"; style="rounded";
+conveyor [id="n_conveyor",label="conveyor",color="#167e78",style="rounded,filled"];
+cam1 [id="n_cam1",label="cam1 · RGB-D + 라벨",color="#167e78",style="rounded,filled"];
+entrance [id="n_entrance",label="entrance · RGB-D",color="#167e78",style="rounded,filled"];
+}
+subgraph cluster_sim {
+label="시뮬레이션 PC"; color="#45678a"; style="rounded";
+isaac [id="n_isaac",label="Isaac Sim 5.1 · 물리 60 Hz",color="#45678a",style="rounded,filled"];
+simpatrol [id="n_simpatrol",label="순찰 Sim 연결",color="#45678a",style="rounded,filled"];
+}
+user -> manager [constraint=true,id="e_1",color="#b45343",fontcolor="#b45343",style="dashed",label="01 · HTTP :8090"];
+manager -> monitor [constraint=false,id="e_2",color="#b45343",fontcolor="#b45343",style="dashed",label="02 · /inspection/* → :47615"];
+conveyor -> manager [constraint=false,id="e_4",color="#64748b",fontcolor="#64748b",style="solid",label="04 · /intake/conveyor/{status,drum_status,gate_verdict}"];
+manager -> bridge [constraint=true,id="e_5",color="#64748b",fontcolor="#64748b",style="solid",label="05 · /manager/monitor/*"];
+bridge -> monitor [constraint=true,id="e_6",color="#b45343",fontcolor="#b45343",style="dotted",label="06 · TCP 127.0.0.1:47614"];
+cam1 -> manager [constraint=false,id="e_9",color="#64748b",fontcolor="#64748b",style="solid",label="09 · /intake/cam1/inspection_reply"];
+entrance -> manager [constraint=false,id="e_12",color="#64748b",fontcolor="#64748b",style="solid",label="12 · /intake/entrance/inspection_reply"];
+isaac -> manager [constraint=false,id="e_31",color="#64748b",fontcolor="#64748b",style="solid",label="31 · /intake/sim/{monitor,layout}"];
+simpatrol -> manager [constraint=false,id="e_51",color="#64748b",fontcolor="#64748b",style="solid",label="51 · /patrol/sim/cam/captures"];
+}

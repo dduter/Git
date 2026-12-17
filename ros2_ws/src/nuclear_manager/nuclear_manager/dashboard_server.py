@@ -646,6 +646,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   </div>
 </header>
 
+<div class="workspace-tabs" aria-label="반입 라인 운전">
+  <span id="intakeRunState" role="status">반입 상태 확인 중</span>
+  <button id="btnIntakeStart" disabled onclick="postAction('/api/intake/start', {})">반입 시작</button>
+  <button id="btnIntakeStop" disabled onclick="postAction('/api/intake/stop', {})" title="신규 드럼 투입 중지. 진행 중인 공정은 계속합니다">투입 중지</button>
+</div>
 <nav class="workspace-tabs" aria-label="관제 화면">
   <button type="button" onclick="showWorkspace('overview')">시설 관제 · 지도</button>
   <button type="button" onclick="showWorkspace('classify')">반입 검사 · 영상</button>
@@ -843,6 +848,7 @@ function applyRolePermissions(op) {
     const el = document.getElementById(id);
     if (el) el.disabled = !allowed;
   };
+  updateIntakeControls();
   setDis('btnEstop', perms.can_estop);
   setDis('btnReset', perms.can_operate);
   setDis('btnClearLanes', perms.can_operate);
@@ -1296,6 +1302,15 @@ function drawFacilityMap(ctx, W, H, st) {
   label(lay.x_min,lay.y_min,'시설 좌표 · 2 m 격자');
 }
 
+function updateIntakeControls() {
+  const st = _latestStatus || {}, line = st.intake_line;
+  const allowed = Boolean(_currentOperator && _currentOperator.permissions.can_operate);
+  const blocked = st.estop_latched || (line && line.estop);
+  document.getElementById('intakeRunState').textContent = !line ? '반입 연결 없음' : blocked ? '반입 비상 정지 · 리셋 필요' : line.run ? '반입 운전 중 · 투입 ' + line.fed + '개' : '반입 정지 · 시작 필요';
+  document.getElementById('btnIntakeStart').disabled = !allowed || !line || blocked || line.run;
+  document.getElementById('btnIntakeStop').disabled = !allowed || !line || !line.run;
+}
+
 function showWorkspace(tab) {
   const overview = tab === 'overview';
   document.getElementById('dashboardBoard').style.display = overview ? '' : 'none';
@@ -1549,6 +1564,7 @@ async function pollStatus() {
     const res = await fetch('/api/status');
     const st = await res.json();
     _latestStatus = st;
+    updateIntakeControls();
 
     document.getElementById('clock').textContent = new Date().toLocaleTimeString('ko-KR');
     const pill = document.getElementById('safetyPill');
@@ -1694,11 +1710,13 @@ class DashboardServer:
         facility_conveyor_cb: Optional[Callable[..., Tuple[bool, str]]] = None,
         facility_snapshot_file_cb: Optional[Callable[[str], Optional[bytes]]] = None,
         inspection_port: Optional[int] = None,
+        intake_control_cb: Optional[Callable[[bool, str], Tuple[bool, str]]] = None,
     ):
         self.inspection_port = int(inspection_port if inspection_port is not None else os.environ.get("INTAKE_MONITOR_HTTP_PORT", "47615"))
         self.host = host
         self.port = int(port)
         self._get_status = get_status_cb
+        self._intake_control = intake_control_cb
         self._estop = estop_cb
         self._reset = reset_cb
         self._patrol = patrol_cb
@@ -1876,7 +1894,16 @@ class DashboardServer:
                 op_id = str(body.get("operator_id", "OPERATOR"))
                 req_emp = _extract_emp_id(body)
 
-                if path == "/api/estop":
+                if path in ("/api/intake/start", "/api/intake/stop"):
+                    if perms is None or not perms["can_operate"]:
+                        self._send_json(403, {"ok": False, "message": "반입 운전 권한이 필요합니다"})
+                        return
+                    if parent._intake_control is None:
+                        self._send_json(503, {"ok": False, "message": "반입 라인 제어가 연결되지 않았습니다"})
+                        return
+                    ok, msg = parent._intake_control(path.endswith("/start"), op_id)
+                    self._send_json(200 if ok else 409, {"ok": ok, "message": msg})
+                elif path == "/api/estop":
                     if perms is not None and not perms["can_estop"]:
                         self._send_json(403, {"ok": False, "message": "방사선 감시자(열람 전용)는 비상정지 발동 권한 없음"})
                         return

@@ -276,6 +276,29 @@ def classify_kind(gray, quad, rot, T, coarse=False):
 
 
 # ---------------------------------------------------------------- 4) 번호 읽기
+def barcode_bands(image):
+    """휘거나 눌린 라벨의 바코드 높이별 띠를 독립적으로 읽습니다. 화소 수는 바꾸지 않습니다.
+
+    평면/원통 보정 후에도 막대가 휘어 있으면 전체 높이 평균이 막대를 섞습니다.
+    얇은 가로 띠를 반복해 막대의 한 단면을 복원하고 양옆 quiet zone을 보존합니다.
+    """
+    if image is None or image.size == 0:
+        return
+    h, w = image.shape[:2]
+    for lo, hi in ((0.50, 0.84), (0.56, 0.78)):
+        band = image[int(lo*h):int(hi*h)]
+        if band.size:
+            pad = max(12, w // 10)
+            yield cv2.copyMakeBorder(band, 12, 12, pad, pad, cv2.BORDER_CONSTANT, value=255)
+    for y in (0.58, 0.64, 0.70, 0.76):
+        mid = int(y*h)
+        strip = image[max(0, mid-2):min(h, mid+3)]
+        if strip.size:
+            profile = np.median(strip, axis=0).astype(np.uint8)
+            band = np.tile(profile, (40, 1))
+            yield cv2.copyMakeBorder(band, 10, 10, max(12,w//10), max(12,w//10), cv2.BORDER_CONSTANT, value=255)
+
+
 def read_barcode(gray, quad, label_img, flat=None):
     """바코드 → 숫자 10자리 문자열 (못 읽으면 None). 원본 잘라낸 것 → 펼친 것 → 2배 확대 순서로 시도"""
     if zxingcpp is None:
@@ -298,6 +321,17 @@ def read_barcode(gray, quad, label_img, flat=None):
             t = r.text.strip()
             if t.isdigit() and len(t) == SERIAL_DIGITS:
                 return t
+    # 기존 경로가 실패한 경우에만 좁은 띠·국소 대비 보정으로 재시도합니다.
+    clahe = None
+    for source in (flat, label_img):
+        for band in barcode_bands(source):
+            if clahe is None:
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 2))
+            for candidate in (band, clahe.apply(band)):
+                for result in zxingcpp.read_barcodes(candidate, formats=zxingcpp.BarcodeFormat.Code128):
+                    text = result.text.strip()
+                    if text.isdigit() and len(text) == SERIAL_DIGITS:
+                        return text
     return None
 
 
@@ -452,7 +486,7 @@ def read_labels(bgr, T, db):
                 # 다시 찾은 윤곽이 원래 사각형과 순서가 다를 수 있어 4방향 중 가장 닮은 방향을 다시 고름
                 rot = max(range(4), key=lambda r: classify_kind(gray, rq, r, T, coarse=True)[1])
                 f["quad"], f["rot"], f["img"] = rq, rot, warp(gray, rq, rot)
-                f["flat"] = unwrap_cylinder(gray, np.roll(_order(rq), -rot, axis=0), contour)
+            f["flat"] = unwrap_cylinder(gray, np.roll(_order(f["quad"]), -f["rot"], axis=0), contour)
         q = np.roll(_order(f["quad"]), -f["rot"], axis=0)
         label_px = float(np.linalg.norm(q[1] - q[0]))          # 라벨 가로가 화면에서 몇 px인지
         barcode, digits, dscore = None, None, 0.0
