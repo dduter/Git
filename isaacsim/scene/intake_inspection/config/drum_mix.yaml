@@ -5,7 +5,7 @@
 #   radiation_grades.<A|B>.dose_msvh_min/max, radiation_policy.korad_surface_dose_limit_msvh,
 #   virtual_sensors.dose_noise_sigma_ratio
 seed: 20261213
-interval_sec: 24.0              # 투입 간격 (2026-12-17: 12 -> 24 초, 드럼 수 절반). 벨트 속도 0.32 m/s 에서 드럼 간격 7.68 m.
+interval_sec: 24.0              # 투입 간격 (2026-12-17: 12 -> 24 초, 드럼 수 절반). 벨트 속도 0.40 m/s 에서 드럼 간격 9.6 m.
                                 # 분기에 필요한 간격(3.4 m)보다 넓어야 합니다: 속도를 바꾸면 이 값도 함께 봅니다 (test_diverter.py 가 검사)
 first_delay_sec: 0.5            # 재생을 누른 뒤 첫 드럼까지
 count: 0                        # 올릴 드럼 수. 0 = 재생하는 동안 계속

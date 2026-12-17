@@ -367,7 +367,7 @@ def _piece(outer: np.ndarray, axis: np.ndarray, intact: bool) -> Dict:
     return dict(points=np.concatenate([outer.reshape(-1, 3), axis]), n_theta=int(n_theta), n_z=int(n_z), intact=bool(intact))
 
 
-def collision_pieces(params: Dict, shape: DrumShape = SHAPE, *, sectors: int = 24, theta_sub: int = 2, band_max: float = 0.06,
+def collision_pieces(params: Dict, shape: DrumShape = SHAPE, *, sectors: int = 16, theta_sub: int = 2, band_max: float = 0.09,
                      z_step: float = 0.03, merge_deg: float = 90.0, intact_tol: float = 0.0005,
                      concave_tol: float = 0.0015) -> List[Dict]:
     """파손된 드럼의 충돌체를 볼록 조각들로 나눕니다 (드럼 좌표).
@@ -376,7 +376,8 @@ def collision_pieces(params: Dict, shape: DrumShape = SHAPE, *, sectors: int = 2
     축 위의 점. PhysX 는 이 점들의 볼록 껍질(convexHull)을 조각 하나로 씁니다.
 
     충돌체 단면(collider_spans)을 높이 구간 -> 띠(band_max 이하) -> 방위 칸(sectors)으로 나누고, 칸마다 바깥면과 축 위의
-    점을 deform 으로 옮깁니다. 볼록 껍질은 칸 안의 찌그러짐을 메우므로 칸이 작아야 합니다 (기본 15 도 x 6 cm 이하).
+    점을 deform 으로 옮깁니다. 볼록 껍질은 칸 안의 찌그러짐을 메우므로 칸이 작아야 합니다 (기본 22.5 도 x 9 cm 이하. 2026-12-17 에 15 도 x 6 cm 에서
+    약간 키움: 파손 드럼 조각 평균 72 -> 60 개, 생성 · cooking · 접촉 부하를 줄이려고).
       변형 없는 방위 칸 (구간의 모든 띠에서 intact_tol 이하)   구간 높이 전체 · 방위 merge_deg 까지 하나로 (원래 원통과 같음)
       변형된 칸                                              같은 띠에서 단면이 볼록한 동안(concave_tol 이하) 옆 칸과 합침
     조각의 점 수는 HULL_VERTEX_LIMIT 을 넘지 않게 합니다 (넘으면 PhysX 가 껍질을 줄여 모양이 바뀜).
