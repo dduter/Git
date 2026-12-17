@@ -10,6 +10,7 @@ docker/
 ├── entrypoint.sh               ROS 2 · 작업 공간을 불러오고 모델 패키지 (/opt/venv) 를 노드의 파이썬에 보이게 함
 ├── build.sh                    이미지 만들기 (nuclear-intake-cameras:latest)
 ├── run.sh                      컨테이너 실행 (ros2 launch nuclear_intake gate_cameras.launch.py)
+├── run_ros_pc.sh               ROS PC 원클릭 통합 실행 (카메라 Docker + bringup.launch.py + 종료 시 자동 정리)
 └── inspection_server/          (예전) 검사 서버 이미지. Isaac Sim 안에서 검사하는 --control local 실행에서만 씀
     ├── Dockerfile, Dockerfile.dockerignore, build.sh, run.sh
 ```
@@ -34,13 +35,45 @@ Isaac Sim PC                                         ROS PC (이 컨테이너)
 판정 코드는 `ros2_ws/src/drum_vision/drum_vision/inspector.py` 입니다 (검사 서버와 같은 코드). 노드는
 `ros2_ws/src/nuclear_intake/nuclear_intake/camera_node.py` · `logic/gate_inspection.py` 입니다.
 
-### 다른 PC 에서 준비할 것
+### 다른 PC 에서 준비할 것 (필수 설치 및 빌드 명령어)
 
-1. 이 저장소 (`rokey_b1`) 를 받아 둡니다.
-2. docker (BuildKit 이 기본인 23 이상) 와 NVIDIA 드라이버, nvidia-container-toolkit 을 설치합니다
-   (`docker run --rm --gpus all ubuntu nvidia-smi` 가 되면 됨). 이미지의 torch 는 CUDA 12.8 판이라 NVIDIA 드라이버 570 이상이
-   필요합니다 (RTX 50 계열 포함).
-3. 모델 기준 폴더를 옮겨 옵니다: Isaac Sim PC 의 `isaacsim/scene/intake_inspection/models/weights/` (약 2.3 GB, 백본 캐시
+1. 저장소를 받아 옵니다.
+   ```bash
+   git clone <저장소_URL>
+   cd rokey_project_b1_pjt3
+   ```
+2. Docker 와 NVIDIA Container Toolkit 을 설치합니다 (NVIDIA 드라이버 570 이상 필요, RTX 50 계열 포함).
+   ```bash
+   # Docker 설치 (미설치 시)
+   sudo apt-get update && sudo apt-get install -y docker.io docker-buildx-plugin
+   sudo usermod -aG docker "$USER"   # 적용을 위해 재로그인 필요
+
+   # nvidia-container-toolkit 설치 및 Docker GPU 런타임 등록
+   sudo apt-get install -y nvidia-container-toolkit
+   sudo nvidia-ctk runtime configure --runtime=docker
+   sudo systemctl restart docker
+
+   # GPU 인식 확인
+   docker run --rm --gpus all ubuntu nvidia-smi
+   ```
+3. 호스트 PC 의 ROS 2 Jazzy 및 워크스페이스 필수 패키지를 설치하고 빌드합니다 (`run_ros_pc.sh` 실행용).
+   ```bash
+   # ROS 2 Jazzy 기본 · Nav2 · RMW · 빌드 도구 (ROS 2 Jazzy 저장소 등록 후)
+   sudo apt-get update && sudo apt-get install -y \
+     ros-jazzy-desktop \
+     ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
+     ros-jazzy-rmw-fastrtps-cpp \
+     python3-colcon-common-extensions python3-rosdep \
+     python3-yaml python3-flask python3-numpy python3-opencv
+
+   # 워크스페이스 의존성 설치 및 빌드
+   source /opt/ros/jazzy/setup.bash
+   cd ros2_ws
+   rosdep update && rosdep install --from-paths src --ignore-src -r -y
+   colcon build --symlink-install
+   cd ..
+   ```
+4. 모델 기준 폴더를 옮겨 옵니다: Isaac Sim PC 의 `isaacsim/scene/intake_inspection/models/weights/` (약 2.3 GB, 백본 캐시
    `hub/` 와 기준 `inspection/`) 를 이 PC 의 같은 자리에 둡니다. 다른 자리면 `INTAKE_WEIGHTS_DIR=<폴더>` 로 줍니다.
    기준은 Isaac Sim PC 에서 `intake_line.sh --calibrate-only` 로 만듭니다 (영상을 모으는 데 Isaac Sim 이 필요).
    이미지에는 가중치를 넣지 않습니다.
@@ -81,12 +114,20 @@ bash docker/run.sh -- ros2 topic list   # -- 뒤의 명령을 launch 대신 (예
 ### 한 번에 돌리는 순서
 
 ```bash
-# Isaac Sim PC
+# 1) Isaac Sim PC
 bash isaacsim/scene/conveyor_diverter/intake_line.sh --control ros        # 검사 서버를 띄우지 않음
-# ROS PC
-bash docker/run.sh                                                          # cam1 · entrance (모델, GPU)
-ROS_DOMAIN_ID=129 ros2 launch nuclear_manager bringup.launch.py gate_cameras:=false   # 나머지 노드 전부 (호스트 ROS 2)
+
+# 2) ROS PC (카메라 DINO Docker + ROS 2 제어 · 대시보드 · 모니터 · 순찰 · 지게차 원클릭 실행)
+bash docker/run_ros_pc.sh
 ```
+
+- `Ctrl+C` 로 종료하면 백그라운드로 띄운 카메라 Docker 컨테이너(`nuclear-intake-cameras-129`)도 함께 자동 종료됩니다.
+- 대시보드 접속: `http://<ROS_PC_IP>:8090` (SCADA 관제), `http://<ROS_PC_IP>:47615` (반입 라인 모니터). 별도 대시보드 PC 없이 발표용 브라우저에서만 접속하면 됩니다.
+- 따로 띄우고 싶을 때는 아래처럼 두 터미널로 나눌 수 있습니다:
+  ```bash
+  bash docker/run.sh                                                          # cam1 · entrance (모델, GPU)
+  ROS_DOMAIN_ID=129 ros2 launch nuclear_manager bringup.launch.py gate_cameras:=false   # 나머지 노드 전부 (호스트 ROS 2)
+  ```
 
 확인: `ros2 topic hz /intake/cam1/rgb` (드럼마다 몇 장), `ros2 topic echo /intake/cam1/verdict`, 컨테이너 기록의
 `판정기 준비` · `드럼 #N cam1 판정` 줄.

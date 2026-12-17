@@ -25,7 +25,7 @@ rokey_b1/
 │   ├── kawasaki_rs080n/      오버팩 뚜껑 로봇팔 제어기 (시설 실행기가 import)
 │   ├── doosan_p3020/         볼트 러너 로봇팔 (반입 라인 ARM #3, 플랜지 오버팩 M16 볼트 체결)
 │   └── vision/               컨베이어 Cam1 판정 신호 (시설 실행기가 import, fake · ros2)
-├── docker/                   도커 이미지: 게이트 검사 카메라 노드 (ROS 2 + 모델, GPU. build.sh · run.sh), inspection_server/ (--control local 용 검사 서버)
+├── docker/                   도커 이미지: 게이트 검사 카메라 노드 (ROS 2 + 모델, GPU. build.sh · run.sh · run_ros_pc.sh), inspection_server/ (--control local 용 검사 서버)
 └── ros2_ws/                  ROS 2 colcon 워크스페이스 (여기서 colcon build, build · install · log 는 커밋하지 않음)
     └── src/                  ROS 2 패키지
         ├── doosan_p3020/
@@ -69,7 +69,7 @@ rokey_b1/
 | `ros2_ws/src/nova_carter/nuclear_patrol_kg` | 순찰 지식그래프: 팔레트 점검 JSONL 재생 → SQLite (드럼별 위치 판정 · 근거 · 재확인 큐 · 이력 비교 · 온톨로지 그래프), 로컬 Ollama 관제 Q&A. `nuclear_dashboard` 가 씀. yongsoo `f8daafc` (`ament_python`) | [README](ros2_ws/src/nova_carter/nuclear_patrol_kg/README.md) |
 | `ros2_ws/src/nuclear_manager` | 중앙 관리 노드: NSSC/KORAD 규정 검증기, 지게차·순찰 오케스트레이터, 실시간 관제 대시보드. 반입 라인 (`intake_line.sh --control ros`) 에 물린 넷을 관리 (`intake_link.py`): 컨베이어 (`/intake/manager/*`), 웹 브리지 (`/manager/monitor/*` 로 넘김), AMR (`/patrol/manager/*`), Forklift C 임무 (요청 → 저장 칸을 골라 임무). 시설 비상정지가 넷 모두에 걸림. 전부 한 번에 띄우기: `ros2 launch nuclear_manager bringup.launch.py` (`ament_python`) | [README](ros2_ws/src/nuclear_manager/README.md) |
 
-| `docker` | 도커 이미지. `Dockerfile` · `build.sh` · `run.sh`: 게이트 검사 카메라 노드 (ROS 2 jazzy + AnomalyDINO 등 + 라벨 판독, GPU) 를 다른 PC 에서 빌드 · 실행 (`--control ros`). `inspection_server/`: `--control local` 에서 쓰는 검사 서버 이미지 | [README](docker/README.md) |
+| `docker` | 도커 이미지. `Dockerfile` · `build.sh` · `run.sh` · `run_ros_pc.sh`: 게이트 검사 카메라 노드 (ROS 2 jazzy + AnomalyDINO 등 + 라벨 판독, GPU) 빌드 · 실행 및 ROS PC 원클릭 통합 실행 (`--control ros`). `inspection_server/`: `--control local` 에서 쓰는 검사 서버 이미지 | [README](docker/README.md) |
 
 `isaacsim/` 아래 각 디렉토리가 지금 무엇을 담고 있는지는 [isaacsim/README.md](isaacsim/README.md)에 한 단계 더 자세히 적었습니다.
 
