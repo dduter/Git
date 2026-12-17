@@ -343,3 +343,16 @@ def test_overpack_request_and_mission_name():
         assert name == "OVERPACK_TO_Q1" and local.mission_ids() == ["OVERPACK_Q1-1"]
     finally:
         local.close()
+
+
+def test_storage_manifest_goes_out_latched_with_the_run():
+    """저장 칸 장부: forklift/storage (latched) 로 재생 id 와 함께. nuclear_manager 가 순찰 점검 목록으로 바꿈."""
+    from conveyor_diverter import ros_control as rc
+
+    link = ManagerLink(answer=False)
+    drv = fd.RemoteDriver(link, [], dt=0.05)
+    pallets = [dict(zone="A", slot=0, level=1, xy=[32.5, 21.85], drums=[dict(serial="2026000001", dx=0.34, dy=-0.34)])]
+    drv.publish_storage(12.5, dict(pallets=pallets))
+    (sent,) = link.sent["forklift/storage"]
+    assert sent["run"] == drv.run and sent["t"] == 12.5 and sent["pallets"] == pallets
+    assert "forklift/storage" in rc.LATCHED_OUT and fd.STORAGE_RESEND_S > 0

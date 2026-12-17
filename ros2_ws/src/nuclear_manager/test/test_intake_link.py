@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from nuclear_manager.intake_link import ForkliftDispatch, IntakeLink, LineControl, choose_slot, relay_topics
+from nuclear_manager.intake_link import ForkliftDispatch, IntakeLink, LineControl, choose_position, choose_slot, patrol_slot_manifest, relay_topics
 
 PKG = Path(__file__).resolve().parents[1]
 SRC = PKG.parent
@@ -181,3 +181,54 @@ def test_overpack_request_becomes_a_quarantine_mission():
     assert m["dock_xy"] == [16.95, 5.2] and m["unit"] == 4 and m["id"] == "OVERPACK_Q1-1"
     with pytest.raises(ValueError):
         ForkliftDispatch().on_request(dict(req, slots=[]))
+
+
+def test_exchange_fills_the_second_level_before_the_next_slot():
+    """2 층 적재 (levels 2): 칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥. Isaac Sim 이 찬 (칸, 층) 을 보냄."""
+    d = ForkliftDispatch()
+    occupied, got = [], []
+    for k in range(3):
+        d.on_request(dict(_exchange(rid=f"REQ-{k}"), levels=2, occupied_levels=[list(p) for p in occupied]))
+        (m,) = d.poll()
+        got.append((m["slot"], m["level"]))
+        occupied.append((m["slot"], m["level"]))
+        d.on_event(dict(run="r1", event="MISSION_DONE", id=m["id"]))
+    assert got == [(0, 0), (0, 1), (1, 0)]
+    assert m["slot_xy"] == SLOTS[1]
+    # levels 가 없으면 예전처럼 바닥만 (level 0)
+    d2 = ForkliftDispatch()
+    d2.on_request(_exchange(occupied=[0]))
+    (m2,) = d2.poll()
+    assert (m2["slot"], m2["level"]) == (1, 0)
+    assert choose_position(2, 2, [(1, 0), (1, 1)], 3) == (0, 0)
+
+
+def _facility_zones():
+    import yaml
+
+    return yaml.safe_load((PKG / "config" / "facility_zones.yaml").read_text(encoding="utf-8"))
+
+
+def test_patrol_manifest_adds_forklift_pallets_to_the_facility_mockups():
+    """순찰 점검 목록: 시설 모형 팔레트 (slots_xy, slot_tiers) 그대로 + 지게차가 놓은 칸 (2 층 · 드럼 일련번호) + Q1 오버팩."""
+    fz = _facility_zones()
+    base = patrol_slot_manifest(fz, None)["slots"]
+    sz = fz["storage_zones"]
+    assert [(s["zone"], s["slot_index"]) for s in base] == sorted(
+        (z, i) for z, c in sz.items() for i in range(len(c.get("slots_xy") or [])))
+    a0 = next(s for s in base if (s["zone"], s["slot_index"]) == ("A", 0))
+    assert a0["tiers"] == sz["A"]["slot_tiers"][0] and "expected_serials" not in a0
+    front = sz["A"]["floor_slot_markers_xy"][2]                      # 앞줄 첫 구획 (모형 팔레트 없음) = 칸 번호 2
+    drums = lambda base_serial: [dict(serial=f"{base_serial}{k}", dx=dx, dy=dy)
+                                 for k, (dx, dy) in enumerate(((0.34, 0.34), (-0.34, 0.34), (0.34, -0.34), (-0.34, -0.34)))]
+    storage = dict(pallets=[dict(zone="A", slot=0, level=0, xy=front, drums=drums("L0-")),
+                            dict(zone="A", slot=0, level=1, xy=front, drums=drums("L1-")),
+                            dict(zone="Q1", slot=0, level=0, xy=[33.2, 9.0], kind="overpack", drums=[])])
+    got = {(s["zone"], s["slot_index"]): s for s in patrol_slot_manifest(fz, storage)["slots"]}
+    rec = got[("A", 2)]
+    assert rec["tiers"] == 2 and rec["xy"] == [float(v) for v in front] and rec["source"] == "forklift"
+    # 앞줄 칸의 바깥 면은 남쪽 (dy < 0): 층마다 바깥 왼쪽 · 오른쪽, 안쪽 왼쪽 · 오른쪽
+    assert rec["expected_serials"] == ["L0-3", "L0-2", "L0-1", "L0-0", "L1-3", "L1-2", "L1-1", "L1-0"]
+    q = [s for s in got.values() if s["zone"] == "Q1"]
+    assert len(q) == 1 and q[0]["xy"] == [33.2, 9.0] and q[0]["tiers"] == 1
+    assert len(got) == len(base) + 2

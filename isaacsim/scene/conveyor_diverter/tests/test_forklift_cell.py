@@ -132,6 +132,7 @@ def test_mission_destinations_are_clear_on_the_facility_grid():
         dock = tuple(map(float, zones["pallet_zones"][f"load_{g.lower()}"]["center_xy"]))
         for slot, xy in enumerate(fc.storage_slots(zones, g)):
             steps = m.exchange(g, dock, slot, xy)
+            steps = [s for s in steps if s.dest is None or "auto_door" not in s.dest.name]
             kinds = [s.kind for s in steps]
             assert kinds == ["goto", "creep", "emit", "lift", "creep", "goto", "lift", "emit", "creep", "goto"]
             exit_step = steps[4]                                    # 든 뒤 적재 자리에서 곧게 후진 (load_dock_exit_m)
@@ -240,6 +241,7 @@ def test_overpack_mission_steps():
     assert slots == [tuple(map(float, s)) for s in ov["slots_xy"]] and len(slots) >= 1
     dock = tuple(map(float, zones["pallet_lanes"]["south_overpack_lane"]["exit_dock_xy"]))
     steps = m.overpack(dock, 1, slots[1])
+    steps = [s for s in steps if s.dest is None or "auto_door" not in s.dest.name]
     po = m.po
     assert [s.kind for s in steps] == [po.GOTO, po.EMIT, po.LIFT, po.CREEP, po.EMIT, po.LIFT, po.CREEP, po.GOTO, po.LIFT,
                                        po.EMIT, po.CREEP, po.GOTO]
@@ -325,3 +327,142 @@ def test_forklift_c_carries_overpacks_to_quarantine_on_the_facility_grid():
         t += dt
     assert runner.completed == ["OVERPACK_0", "OVERPACK_1"], runner.failed
     assert drops == [0, 1]
+
+
+@pytest.mark.parametrize("gate_id", ["clean_auto_door", "quarantine_auto_door"])
+@pytest.mark.parametrize("returning", [False, True])
+def test_door_alignment_and_straight_corridor_are_clear(gate_id, returning):
+    """양방향으로 문 중앙선을 따라 통과하며 차체와 짐 전체가 벽을 벗어납니다."""
+    import math
+    import numpy as np
+    from forklift_nav.occupancy import footprint_clearance
+
+    spec, zones, m, grid = _facility_world()
+    steps = m._door_steps(gate_id, returning=returning, loaded=not returning)
+    entry, exit = [s.dest.final for s in steps]
+    cx, cy = zones["gates"][gate_id]["center_xy"]
+    assert steps[1].dest.approach == entry
+    assert entry[1] == exit[1] == cy
+    assert (entry[0] + exit[0]) / 2 == pytest.approx(cx)
+    expected = math.pi if returning else 0.0
+    assert entry[2] == exit[2]
+    assert math.cos(entry[2]) == pytest.approx(math.cos(expected))
+    assert math.sin(entry[2]) == pytest.approx(math.sin(expected))
+    fp = m.fp if returning else m.fp_loaded
+    xs = np.linspace(entry[0], exit[0], 130)
+    assert footprint_clearance(grid, fp, xs, np.full_like(xs, cy), np.full_like(xs, expected)).min() >= 0.05
+    # 문 양쪽에서 차체 전체가 벽을 벗어난 뒤 다음 경로로 넘어갑니다.
+    assert spec.nav["door"]["align_distance_m"] > max(fp.front_m, fp.rear_m)
+
+
+def test_storage_order_fills_the_second_level_before_the_next_slot():
+    """project c7d0831 과 같은 저장 순서: 칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥 -> 칸 1 2 층 -> (다 차면) 칸 0 바닥부터 다시."""
+    spec = fc.load_spec()
+    assert fc.stack_levels(spec) == 2
+    occupied, cursor, order = [], 0, []
+    for _ in range(5):
+        slot, level = fc.choose_position(2, 2, occupied, cursor)
+        order.append((slot, level))
+        occupied.append((slot, level))
+        cursor = slot * 2 + level + 1
+    assert order == [(0, 0), (0, 1), (1, 0), (1, 1), (0, 0)]
+    # 2 층은 바닥이 빈 칸에는 고르지 않음 (바로 앞 차례가 아니면)
+    assert fc.choose_position(2, 2, [(1, 0), (1, 1)], 3) == (0, 0)
+    h = fc.upper_heights(spec, fc.Missions(spec, fc.load_facility()).handling)
+    assert h["rest_z"] == pytest.approx(spec.pallet.height + 0.884)
+    assert h["approach_lift"] == pytest.approx(1.45, abs=0.01)          # project 의 2 층 적재 높이 1.45 m
+    assert h["place_lift"] < h["approach_lift"] - 0.2
+
+
+def test_upper_level_mission_steps():
+    """2 층: 칸 앞 -> 2 층 높이로 들기 -> STACK_OVER -> 곧게 들어가기 -> 내리기 -> DROP (level 1) -> 빼기 -> 포크 내리기 -> 대기."""
+    spec, zones = fc.load_spec(), fc.load_facility()
+    m = fc.Missions(spec, zones)
+    po = m.po
+    dock = tuple(map(float, zones["pallet_zones"]["load_a"]["center_xy"]))
+    slot_xy = fc.storage_slots(zones, "A")[0]
+    steps = [s for s in m.exchange("A", dock, 0, slot_xy, level=1) if s.dest is None or "auto_door" not in s.dest.name]
+    h = fc.upper_heights(spec, m.handling)
+    kinds = [s.kind for s in steps]
+    assert kinds == [po.GOTO, po.CREEP, po.EMIT, po.LIFT, po.CREEP, po.GOTO, po.LIFT, po.EMIT, po.CREEP, po.LIFT, po.EMIT,
+                     po.CREEP, po.LIFT, po.GOTO]
+    assert [s.event for s in steps if s.kind == po.EMIT] == ["PICK_DOCK_PALLET", "STACK_OVER", "DROP_AT_STORAGE"]
+    stand = steps[5].dest
+    assert stand.target_xy[1] == pytest.approx(slot_xy[1] - h["standoff"]) and stand.target_xy[0] == pytest.approx(slot_xy[0])
+    assert steps[6].height == pytest.approx(h["approach_lift"]) and steps[9].height == pytest.approx(h["place_lift"])
+    assert steps[8].target_xy == pytest.approx(slot_xy) and steps[8].loaded
+    assert steps[10].payload["level"] == 1 and steps[10].payload["slot_index"] == 0
+    assert steps[12].height == 0.0
+    floor = m.exchange("A", dock, 0, slot_xy)
+    assert [s.payload.get("level") for s in floor if s.kind == po.EMIT and s.event == "DROP_AT_STORAGE"] == [0]
+
+
+def test_forklift_c_stacks_on_the_second_level_on_the_facility_grid():
+    """기구학 모델로: 저장 A 칸 0 에 팔레트가 놓인 상태에서 Load A 를 그 칸 2 층으로 (칸 앞에 선 뒤 곧게 들어가고 빼기)."""
+    import math
+
+    from forklift_c.goal_nav.forklift_c_model import origin_from_ref
+    from forklift_c.goal_nav.goal_navigator import GoalNavigator
+    from forklift_c.goal_nav.pallet_ops import DONE, MissionRunner
+    from forklift_nav import nav_task as nt
+    from forklift_nav.run_cpu import PidKinematicPlant
+    from forklift_nav.speed_pid import pid_from_config
+    from forklift_b.path_tracking.vehicle_model import KinematicForklift, VehicleState
+
+    spec, zones, m, grid = _facility_world()
+    base = grid.occ.copy()
+    docks = {g: tuple(map(float, zones["pallet_zones"][f"load_{g.lower()}"]["center_xy"])) for g in fc.GRADES}
+    slot_xy = fc.storage_slots(zones, "A")[0]
+    placed = {"A": docks["A"], "B": docks["B"], "stack": m.stack_xy, "lower": slot_xy}
+    carried = None
+
+    def sync():
+        grid.occ[...] = base
+        for key, xy in placed.items():
+            if key != carried:
+                _pallet(grid, xy)
+        grid._dist = None
+
+    sync()
+    dt = 0.05
+    geom = nt.geometry(m.cfg)
+    navs = {lo: GoalNavigator(m.cfg, grid=grid, amr=grid, footprint=fp, geom=geom, destinations={}, controller="lqi", dt=dt,
+                              threaded=False, log=lambda *a, **k: None) for lo, fp in ((False, m.fp), (True, m.fp_loaded))}
+    runner = MissionRunner(navs, m.handling, m.ref_ahead, geom.steer_limit_rad, log=lambda *a, **k: None)
+    hx, hy, deg = fc.home_pose(spec, zones)
+    plant = PidKinematicPlant(KinematicForklift(geom, VehicleState(hx, hy, math.radians(deg), 0.0, 0.0)), dt, pid_from_config(m.cfg))
+    runner.add("EXCHANGE_A", m.exchange("A", docks["A"], 0, slot_xy, level=1), grade="A", slot=0)
+    h = fc.upper_heights(spec, m.handling)
+    t, rel, events, dirty, lifts = 0.0, None, [], False, {}
+    while runner.busy and t < 900.0:
+        if dirty and not runner.planning:
+            sync()
+            dirty = False
+        st = plant.state()
+        out = runner.step(st, t, runner.lift_cmd, dt)
+        plant.apply(out.v_cmd, out.steer_cmd)
+        plant.advance()
+        ox, oy = origin_from_ref(m.model, st.x, st.y, st.heading)
+        c, s = math.cos(st.heading), math.sin(st.heading)
+        if carried is not None:
+            placed[carried] = (ox + rel[0] * c - rel[1] * s, oy + rel[0] * s + rel[1] * c)
+        for ev in runner.pop_events():
+            events.append(ev["event"])
+            lifts[ev["event"]] = runner.lift_cmd
+            if ev["event"] == "PICK_DOCK_PALLET":
+                carried = "A"
+                dx, dy = placed[carried][0] - ox, placed[carried][1] - oy
+                rel = (dx * c + dy * s, -dx * s + dy * c)
+            elif ev["event"] == "STACK_OVER":                # 칸 앞: 실은 팔레트가 아래 팔레트와 겹치지 않음
+                gap = math.hypot(placed["A"][0] - slot_xy[0], placed["A"][1] - slot_xy[1])
+                assert gap > spec.pallet.size + 0.2, gap
+            elif ev["event"] == "DROP_AT_STORAGE":
+                assert ev["level"] == 1
+                assert math.hypot(placed["A"][0] - slot_xy[0], placed["A"][1] - slot_xy[1]) < 0.15
+                placed.pop("A")
+                carried = None
+            dirty = True
+        t += dt
+    assert runner.completed == ["EXCHANGE_A"], runner.failed
+    assert events.count(DONE) == 1 and events.index("STACK_OVER") < events.index("DROP_AT_STORAGE")
+    assert lifts["STACK_OVER"] == pytest.approx(h["approach_lift"]) and lifts["DROP_AT_STORAGE"] == pytest.approx(h["place_lift"])

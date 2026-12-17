@@ -56,6 +56,19 @@ async def run(args):
         if scene_dir not in sys.path:
             sys.path.append(scene_dir)
         from conveyor_diverter import physx_output
+        from conveyor_diverter.build_intake_line import PHYSICS_HZ
+        from conveyor_diverter.diverter_usd import set_physics_rate
+        from pxr import Usd
+
+        # 기존 USD도 재생 전에 변경합니다. 실행별 설정은 세션 레이어에만 씁니다.
+        physics_hz = int(os.environ.get("INTAKE_PHYSICS_HZ", str(PHYSICS_HZ)))
+        if physics_hz <= 0:
+            raise ValueError("INTAKE_PHYSICS_HZ 는 양의 정수여야 합니다")
+        stage = omni.usd.get_context().get_stage()
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            set_physics_rate(stage, physics_hz)
+        result["physics_hz"] = physics_hz
+        print(f"[intake] 물리 스텝: {physics_hz} Hz (dt={1.0 / physics_hz:.6f}s)", flush=True)
 
         physx_output.apply(lambda text: print(text, flush=True))
         # INTAKE_PATROL_LIDAR=physx (기본): 순찰 Carter 의 앞 2D 라이다를 PhysX 로 (세션 레이어, nova_carter/intake_patrol.py)

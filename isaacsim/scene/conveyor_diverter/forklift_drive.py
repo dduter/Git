@@ -16,6 +16,8 @@
     forklift/request  임무 요청 (nuclear_manager 가 받음): exchange (grade, indices, job) | restock. id 마다 답 (그 id 를 request 에
                       실은 임무) 이 올 때까지 request_resend_s 마다 다시 보냄 (manager 가 늦게 떠도 받게)
     forklift/mission  abort (reason) 과, 주행 노드가 다시 떴을 때 끝나지 않은 임무를 다시 보냄
+    forklift/storage  (latched) 저장 칸 장부: 지게차가 놓은 팔레트 · 오버팩 (구역, 칸, 층, xy, 드럼 일련번호 · 팔레트 기준 자리).
+                      바뀔 때와 STORAGE_RESEND_S 마다. nuclear_manager 가 순찰 로봇의 점검 목록 (/patrol/manager/slot_manifest) 으로 바꿈
   nuclear_manager -> 주행 노드 · Isaac Sim
     forklift/mission  임무: exchange (grade, slot, slot_xy, dock_xy, request) | restock (request). Isaac Sim 은 저장 칸 장부를 맞춤
   ROS -> Isaac Sim
@@ -35,8 +37,9 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 LAYOUT_VERSION = 1
-TOPICS_OUT = ("forklift/layout", "forklift/state", "forklift/mission", "forklift/request")   # Isaac Sim -> ROS
+TOPICS_OUT = ("forklift/layout", "forklift/state", "forklift/mission", "forklift/request", "forklift/storage")   # Isaac Sim -> ROS
 TOPICS_IN = ("forklift/cmd", "forklift/events", "forklift/mission")                         # ROS -> Isaac Sim (mission: manager)
+STORAGE_RESEND_S = 5.0                                    # 저장 칸 장부를 바뀌지 않아도 다시 보내는 간격 (시뮬레이션 초)
 REQUEST_RESEND_S = 5.0                                    # 답 (임무) 이 없는 요청을 다시 보내는 간격 (시뮬레이션 초)
 Rect = Tuple[float, float, float, float]
 
@@ -135,15 +138,15 @@ class ForkliftDriver:
 
     # ---------------- 임무 ----------------
     def add(self, mission: Dict) -> str:
-        """{"kind": "exchange", "grade", "slot", "slot_xy", "dock_xy", "id"} | {"kind": "restock", "id"}
+        """{"kind": "exchange", "grade", "slot", "level" (0 바닥 · 1 = 2 층, 없으면 0), "slot_xy", "dock_xy", "id"} | {"kind": "restock", "id"}
         | {"kind": "overpack", "slot", "slot_xy", "dock_xy", "zone", "id"}. 임무 이름을 돌려줌.
         id 는 이벤트에 그대로 실려 돌아옵니다."""
         name = mission_name(mission)
         mid = str(mission.get("id") or name)
         if mission["kind"] == "exchange":
-            grade, slot = str(mission["grade"]).upper(), int(mission["slot"])
-            self.runner.add(name, self.missions.exchange(grade, tuple(mission["dock_xy"]), slot, tuple(mission["slot_xy"])),
-                            grade=grade, slot=slot, id=mid)
+            grade, slot, level = str(mission["grade"]).upper(), int(mission["slot"]), int(mission.get("level", 0))
+            self.runner.add(name, self.missions.exchange(grade, tuple(mission["dock_xy"]), slot, tuple(mission["slot_xy"]), level),
+                            grade=grade, slot=slot, level=level, id=mid)
         elif mission["kind"] == "overpack":
             slot, zone = int(mission["slot"]), str(mission.get("zone", "Q1")).upper()
             self.runner.add(name, self.missions.overpack(tuple(mission["dock_xy"]), slot, tuple(mission["slot_xy"]), zone=zone),
@@ -319,6 +322,10 @@ class RemoteDriver:
     def open_requests(self) -> List[Dict]:
         """답 (임무) 이 아직 없는 요청."""
         return [r["data"] for r in self._requests.values()]
+
+    def publish_storage(self, t: float, storage: Dict) -> None:
+        """저장 칸 장부 (forklift_cell.ForkliftCell.storage_manifest) 를 nuclear_manager 에게."""
+        self.link.publish("forklift/storage", plain(dict(storage, run=self.run, t=round(float(t), 3))))
 
     def abort(self, t: float, reason: str) -> None:
         self.link.publish("forklift/mission", dict(kind="abort", reason=str(reason), t=float(t), run=self.run))

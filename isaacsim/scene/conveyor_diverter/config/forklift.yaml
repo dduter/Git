@@ -73,6 +73,14 @@ forklift:
       - "/World/Robots/ARM1_RadialGripper"
       - "/World/Robots/ARM1_Fanuc700E_gripper_mount"
     storage_fork: "+y"               # 저장 칸에 내려놓을 때 포크 방향 (통로 entry_xy 가 남쪽)
+    # 저장 칸 2 층 적재 (project c7d0831 과 같은 순서: 칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥 -> ...). levels: 1 이면 바닥만.
+    # 2 층 팔레트 밑면 = 아래 팔레트 윗면 (pallet 0.31 m) + 드럼 높이. 칸 standoff_m 앞에 서서 리프트를 밑면 + lift_contact_m +
+    # clearance_m (1.45 m) 로 올리고 곧게 들어가, 리프트를 밑면 높이 (포크가 팔레트에서 lift_contact_m 만큼 떨어짐) 로 내려 놓고 뺌.
+    storage_stack:
+      levels: 2
+      drum_height_m: 0.884           # 드럼 최상단 (drum_overpack_band H_TOTAL 884 mm)
+      clearance_m: 0.12              # 들어갈 때 실은 팔레트 밑면과 아래 드럼 윗면 사이
+      standoff_m: 1.80               # 2 층에 넣기 전 실은 팔레트 가운데가 칸 가운데에서 이만큼 앞 (아래 팔레트와 0.44 m 틈)
     empty_pad_fork: "+y"             # 빈 팔레트 패드에서 들 때 (남쪽에서 4 방향 진입)
     arm1_stack_run_in_m: 1.0         # 보충 스택에 내려놓을 때 곧게 들어가는 거리 (기본 2.5 m 면 차체 뒤가 빈 팔레트 더미에 닿음)
     pallet_margin_m: 0.05            # 놓인 팔레트를 격자에 그릴 때 둘레 여유
@@ -87,6 +95,7 @@ forklift:
       look_ahead_m: 6.0
       replan_after_s: 2.0            # 세운 뒤 이만큼 지나면 그 로봇을 장애물로 넣어 다시 계획
     door:
+      align_distance_m: 3.2          # 문 중심 양쪽 P 목표점 거리. 진입 전 통과 방향 정렬, 반대쪽까지 직선 통과
       open_radius_m: 7.0             # 지게차 원점이 문 가운데에서 이 거리 안이면 엶
       hold_radius_m: 3.6             # 이 거리 안인데 문이 open_fraction_go 만큼 안 열렸으면 세움
       open_fraction_go: 0.95

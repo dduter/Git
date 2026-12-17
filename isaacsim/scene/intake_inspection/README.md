@@ -199,11 +199,11 @@ reset_damage(stage, "/World/Drum")                                        # 에�
 | 항목 | 기본값 | 내용 |
 | --- | --- | --- |
 | `seed` | 20261213 | n 번째 드럼은 시드와 n 만으로 정해집니다. 같은 시드면 언제 재생해도 같은 순서 |
-| `interval_sec` | 12.0 | 투입 간격. 벨트 속도 0.32 m/s 에서 드럼 간격 3.84 m (분기에 필요한 3.4 m 보다 넓어야 함) |
+| `interval_sec` | 24.0 | 투입 간격 (2026-12-17 에 12 → 24 초). 벨트 속도 0.32 m/s 에서 드럼 간격 7.68 m (분기에 필요한 3.4 m 보다 넓어야 함) |
 | `drum_yaw_deg` | 0 | 올릴 때 드럼 방향 = 라벨이 향하는 방위. 0 이면 라벨이 본선 진행 방향(앞)을 보고 나옴. 시설 실행기는 90 (라벨이 북쪽) |
 | `grade` | 중준위 0.45 / 저준위 0.55 | 라벨 종류 (드럼 에셋의 label variant) |
-| `damage.probability`, `damage.kinds` | 0.21, 다섯 종류의 비율 | 파손 여부와 종류 (아래 "드럼 파손") |
-| `contamination.probability`, `contamination.pool` | 0.105, 24 | 겉면 오염(얼룩) 여부와 얼룩 무늬 가짓수. 파손 · 선량과 따로 뽑음 |
+| `damage.probability`, `damage.kinds` | 0.105 (2026-12-17 에 0.21 의 절반), 다섯 종류의 비율 | 파손 여부와 종류 (아래 "드럼 파손") |
+| `contamination.probability`, `contamination.pool` | 0.0525 (2026-12-17 에 0.105 의 절반), 24 | 겉면 오염(얼룩) 여부와 얼룩 무늬 가짓수. 파손 · 선량과 따로 뽑음 |
 | `radiation.outlier_probability` | 0.15 | 선량 이상치 비율. 이상치는 2.3 ~ 6.0 mSv/h (한도 2.0 초과) |
 
 - 정상 드럼의 선량은 등급의 정상 범위(중준위 0.5 ~ 1.9, 저준위 0.1 ~ 0.5 mSv/h)에서 뽑습니다. 범위 · 한도 · 계측 잡음(±2 %)은 `facility/config/drum_specs.yaml` 에서 읽습니다.

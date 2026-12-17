@@ -36,7 +36,7 @@ if str(SCENE_DIR) not in sys.path:
 
 BEHAVIOR = FEATURE_DIR / "intake_line_behavior.py"
 SCRIPTS_ATTR = "omni:scripting:scripts"
-PHYSICS_HZ = 120
+PHYSICS_HZ = 60
 
 
 def parse_args():

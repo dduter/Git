@@ -135,6 +135,25 @@ def choose_slot(slots: Sequence, occupied: Sequence[int], cursor: int) -> int:
     return cursor % n
 
 
+def choose_position(n_slots: int, levels: int, occupied: Sequence, cursor: int) -> Tuple[int, int]:
+    """저장 순서 (칸 0 바닥 -> 칸 0 2 층 -> 칸 1 바닥 ...) 에서 cursor 부터 처음 빈 (칸, 층). 다 찼으면 cursor 자리.
+
+    occupied: (칸, 층) 들. 2 층은 그 칸 바닥이 찼거나 바로 앞 차례 (cursor 자리) 일 때만 고릅니다.
+    Isaac Sim 쪽 conveyor_diverter/forklift_cell.choose_position 과 같은 규칙입니다."""
+    levels = max(1, int(levels))
+    total = max(1, int(n_slots)) * levels
+    taken = {(int(s), int(lv)) for s, lv in occupied}
+    for k in range(total):
+        p = (int(cursor) + k) % total
+        slot, level = divmod(p, levels)
+        if (slot, level) in taken:
+            continue
+        if level > 0 and (slot, level - 1) not in taken and k > 0:
+            continue
+        return slot, level
+    return divmod(int(cursor) % total, levels)
+
+
 class ForkliftDispatch:
     """Forklift C 임무를 정합니다: Isaac Sim 의 요청 (forklift/request) -> 임무 (forklift/mission).
 
@@ -242,12 +261,20 @@ class ForkliftDispatch:
     def _exchange(self, req: Dict) -> Dict:
         grade = str(req["grade"]).upper()
         slots = [list(map(float, s)) for s in req["slots"]]
+        levels = max(1, int(req.get("levels") or 1))
         cursor = self.cursor.get(grade, 0)
-        slot = choose_slot(slots, req.get("occupied") or [], cursor)
-        self.cursor[grade] = slot + 1
-        mission = self._send(req, dict(kind="exchange", grade=grade, slot=slot, slot_xy=slots[slot],
+        if levels > 1:                                  # 2 층 적재: 칸 바닥 -> 같은 칸 2 층 -> 다음 칸
+            occupied = req.get("occupied_levels")
+            if occupied is None:
+                occupied = [(s, 0) for s in req.get("occupied") or []]
+            slot, level = choose_position(len(slots), levels, occupied, cursor)
+            self.cursor[grade] = slot * levels + level + 1
+        else:
+            slot, level = choose_slot(slots, req.get("occupied") or [], cursor), 0
+            self.cursor[grade] = slot + 1
+        mission = self._send(req, dict(kind="exchange", grade=grade, slot=slot, level=level, slot_xy=slots[slot],
                                        dock_xy=[float(v) for v in req["dock_xy"]], id=f"EXCHANGE_{grade}"))
-        self.log(f"[intake] 지게차 임무 {mission['id']}: Load {grade} -> 저장 구역 {grade} 칸 {slot}")
+        self.log(f"[intake] 지게차 임무 {mission['id']}: Load {grade} -> 저장 구역 {grade} 칸 {slot}{' 2 층' if level else ''}")
         return mission
 
     def _overpack(self, req: Dict) -> Dict:
@@ -272,6 +299,70 @@ class ForkliftDispatch:
                     next_slot={g: c for g, c in self.cursor.items()}, recent=list(self.history[-5:]))
 
 
+# ---------------------------------------------------------------------- 순찰 점검 목록 (rclpy 없이)
+def _row_split_y(slots: Sequence) -> float:
+    """nuclear_fleet_nav.pallet_inspection.row_split_y 와 같음: 앞줄 · 뒷줄을 가르는 y (한 줄이면 모두 앞줄)."""
+    low, high = min(float(s[1]) for s in slots), max(float(s[1]) for s in slots)
+    return high + 1.0 if high - low < 0.5 else (low + high) / 2.0
+
+
+def _candidate_slots(zcfg: Dict) -> List[Tuple[float, float]]:
+    """구역의 물리 칸 번호: slots_xy (시설 모형 팔레트) 다음 바닥 구획선 (같은 자리는 한 번). 순찰 쪽 _zone_candidate_slots_xy 와 같음."""
+    out: List[Tuple[float, float]] = []
+    for raw in (*(zcfg.get("slots_xy") or ()), *(zcfg.get("floor_slot_markers_xy") or ())):
+        xy = (float(raw[0]), float(raw[1]))
+        if not any(abs(xy[0] - x) ** 2 + abs(xy[1] - y) ** 2 < 0.35 ** 2 for x, y in out):
+            out.append(xy)
+    return out
+
+
+def patrol_slot_manifest(facility_zones: Dict, storage: Optional[Dict]) -> Dict:
+    """순찰 로봇의 점검 목록 (/patrol/manager/slot_manifest, {"slots": [...]}) = 시설 모형 팔레트 + 지게차가 놓은 것.
+
+    storage 는 Isaac Sim 의 forklift/storage ({"pallets": [{zone, slot, level, xy, kind, drums: [{serial, dx, dy}]}]}).
+    칸 번호 (slot_index) 는 구역의 slots_xy 다음 바닥 구획선 순서이고, 같은 칸의 층 수가 tiers 입니다.
+    expected_serials 는 순찰의 촬영 순서 (층마다 바깥 면 왼쪽 · 오른쪽, 안쪽 면 왼쪽 · 오른쪽) 로 채웁니다."""
+    zones = facility_zones.get("storage_zones") or {}
+    records: Dict[Tuple[str, int], Dict] = {}
+    for zone, zcfg in zones.items():
+        tiers = list(zcfg.get("slot_tiers") or ())
+        for i, xy in enumerate(zcfg.get("slots_xy") or ()):
+            n = max(1, int(tiers[i])) if zone in ("A", "B") and i < len(tiers) else 1
+            records[(zone, i)] = dict(zone=zone, slot_index=i, xy=[float(xy[0]), float(xy[1])], tiers=n, occupied=True,
+                                      source="facility")
+    grouped: Dict[Tuple[str, int], Dict] = {}
+    for p in (storage or {}).get("pallets") or []:
+        zone = str(p.get("zone", "")).upper()
+        if zone not in zones or p.get("xy") is None:
+            continue
+        x, y = float(p["xy"][0]), float(p["xy"][1])
+        cands = _candidate_slots(zones[zone])
+        near = [i for i, (cx, cy) in enumerate(cands) if (cx - x) ** 2 + (cy - y) ** 2 < 0.5 ** 2]
+        idx = near[0] if near else len(cands) + int(p.get("slot", 0))
+        g = grouped.setdefault((zone, idx), dict(xy=[round(x, 3), round(y, 3)], levels={}))
+        g["levels"][int(p.get("level", 0))] = p
+    for (zone, idx), g in grouped.items():
+        zcfg = zones[zone]
+        tiers = max(g["levels"]) + 1
+        rec = dict(zone=zone, slot_index=idx, xy=g["xy"], tiers=tiers, occupied=True, source="forklift")
+        layout = zcfg.get("slots_xy") or []
+        if zone in ("A", "B"):
+            outer_sign = -1.0 if not layout or g["xy"][1] < _row_split_y(layout) else 1.0
+            serials = [""] * (4 * tiers)
+            for level, p in g["levels"].items():
+                drums = [d for d in p.get("drums") or [] if d.get("serial")]
+                outer = sorted((d for d in drums if float(d.get("dy", 0.0)) * outer_sign > 0.0), key=lambda d: float(d.get("dx", 0.0)))
+                inner = sorted((d for d in drums if float(d.get("dy", 0.0)) * outer_sign <= 0.0), key=lambda d: float(d.get("dx", 0.0)))
+                for k, d in enumerate(outer[:2]):
+                    serials[4 * level + k] = str(d["serial"])
+                for k, d in enumerate(inner[:2]):
+                    serials[4 * level + 2 + k] = str(d["serial"])
+            if any(serials):
+                rec["expected_serials"] = serials
+        records[(zone, idx)] = rec
+    return dict(slots=[records[k] for k in sorted(records)], source="nuclear_manager")
+
+
 # ---------------------------------------------------------------------- 웹 브리지 (rclpy 없이)
 def relay_topics(prefix: str, sim: str, cameras: Sequence[str], gate_topic: str, pickup_topic: str) -> Dict[str, Tuple[str, str]]:
     """웹 브리지로 넘길 것: 이름 -> (받는 토픽, 내보낼 토픽). 웹 브리지의 logic/topics.py (source_topics) 와 같은 이름."""
@@ -290,7 +381,8 @@ class IntakeLink:
                   intake_conveyor_status_topic="/intake/conveyor/status",
                   intake_conveyor_drum_topic="/intake/conveyor/drum_status",
                   intake_monitor_prefix="/manager/monitor", intake_monitor_cameras=["cam1", "entrance"],
-                  intake_gate_verdict_topic="/intake/conveyor/gate_verdict", intake_pickup_topic="/intake/cam2/verdict")
+                  intake_gate_verdict_topic="/intake/conveyor/gate_verdict", intake_pickup_topic="/intake/cam2/verdict",
+                  intake_patrol_manifest_topic="/patrol/manager/slot_manifest", intake_patrol_manifest_period_s=5.0)
 
     def __init__(self, node, *, facility_latched: Callable[[], bool] = lambda: False):
         from rcl_interfaces.msg import ParameterDescriptor
@@ -338,6 +430,15 @@ class IntakeLink:
         node.create_subscription(String, f"{sim}/forklift/events", self._on_forklift_event, qos(100), callback_group=group)
         node.create_subscription(String, f"{sim}/forklift/layout", self._on_forklift_layout, qos(1, latched=True),
                                  callback_group=group)
+        # 저장 칸 장부 (Isaac Sim) -> 순찰 로봇 점검 목록. 받은 적이 없으면 보내지 않음 (순찰은 facility_zones.yaml 을 씀)
+        self.facility_zones = dict(getattr(node, "facility_zones", None) or {})
+        self.patrol_manifest: Optional[Dict] = None
+        pub = getattr(node, "patrol_manifest_pub", None)
+        topic = str(p["intake_patrol_manifest_topic"])
+        self.patrol_manifest_pub = pub if pub is not None and pub.topic_name == topic else node.create_publisher(String, topic, 10)
+        node.create_subscription(String, f"{sim}/forklift/storage", self._on_forklift_storage, qos(1, latched=True),
+                                 callback_group=group)
+        node.create_timer(max(0.5, float(p["intake_patrol_manifest_period_s"])), self._publish_patrol_manifest, callback_group=group)
         # 웹 브리지: 받은 메시지를 그대로 <prefix>/... 로
         topics = relay_topics(prefix, sim, [str(c) for c in p["intake_monitor_cameras"]], str(p["intake_gate_verdict_topic"]),
                               str(p["intake_pickup_topic"]))
@@ -481,6 +582,25 @@ class IntakeLink:
         if data is not None:
             with self._lock:
                 self.forklift.on_layout(data)
+
+    def _on_forklift_storage(self, msg) -> None:
+        data = self._json(msg)
+        if data is None or not self.facility_zones:
+            return
+        manifest = patrol_slot_manifest(self.facility_zones, data)
+        with self._lock:
+            changed = manifest != self.patrol_manifest
+            self.patrol_manifest = manifest
+        if changed:
+            added = sum(1 for s in manifest["slots"] if s.get("source") == "forklift")
+            self.log.info(f"[intake] 순찰 점검 목록: 저장 칸 {len(manifest['slots'])} 곳 (지게차가 놓은 칸 {added})")
+            self._publish_patrol_manifest()
+
+    def _publish_patrol_manifest(self) -> None:
+        with self._lock:
+            manifest = self.patrol_manifest
+        if manifest is not None:
+            self.patrol_manifest_pub.publish(self._String(data=json.dumps(manifest, ensure_ascii=False)))
 
     def _dispatch(self) -> None:
         with self._lock:

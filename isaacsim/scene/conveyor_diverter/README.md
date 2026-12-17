@@ -19,6 +19,18 @@
 
 시설 실행기(`facility/sim_runner.py`)와는 별개입니다. 내보낸 시설 USD 위에 얹은 USD 로 돌며 `facility/` 의 파일은 바꾸지 않았습니다. 시설 실행기의 드럼은 여전히 정해진 길을 따라 옮겨지는 kinematic 물체입니다.
 
+## 물리 스텝 비교
+
+반입 라인의 물리 스텝 기본값은 60 Hz (기존 120 Hz, dt 1/60초)입니다. `intake_line.sh`는 재생 전에 세션 레이어에 적용하므로 기존 USD를 재생성할 필요가 없습니다. 실행 중인 Isaac Sim은 종료하고 다시 실행합니다. 렌더 주기와 ROS 발행 주기는 그대로입니다.
+
+```bash
+bash isaacsim/scene/conveyor_diverter/intake_line.sh --control ros
+# 기존 120 Hz로 되돌려 비교 (생성된 USD를 직접 수정하지 않음)
+INTAKE_PHYSICS_HZ=120 bash isaacsim/scene/conveyor_diverter/intake_line.sh --control ros
+```
+
+기본값은 `build_intake_line.py`의 `PHYSICS_HZ`이며 `INTAKE_PHYSICS_HZ`로 실행별 변경합니다. 실행 로그의 `[intake] 물리 스텝:`에서 적용값을 확인합니다. 60 Hz에서 드럼 접촉·그리퍼 집기·팔레트 안정성은 실제 시뮬레이션으로 비교해야 합니다.
+
 ## 구성
 
 ```
@@ -113,7 +125,7 @@ env -u PYTHONPATH -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH ~/isaacsim/isaac-si
   --exec "open_stage.py $PWD/isaacsim/scene/facility/facility_intake_line.usd"
 ```
 
-3. 재생(Play)을 누릅니다. 0.5 초 뒤 첫 드럼이 반입 터널 안의 투입 위치에 올라오고 12 초마다 하나씩 이어집니다.
+3. 재생(Play)을 누릅니다. 0.5 초 뒤 첫 드럼이 반입 터널 안의 투입 위치에 올라오고 24 초마다 하나씩 이어집니다 (2026-12-17 에 12 → 24 초).
 4. 멈춤(Stop)을 누르면 올린 드럼이 모두 치워지고 암이 닫힙니다. 다시 재생하면 같은 시드라 같은 드럼이 처음부터 나옵니다.
 
 - 이미 떠 있는 Isaac Sim 에서 File > Open 으로 열어도 됩니다. 이때 "스크립트를 실행할까요" 확인 창이 뜨면 허용해야 드럼이 나옵니다 (`--/app/scripting/ignoreWarningDialog=true` 는 그 창을 건너뜁니다).
@@ -191,7 +203,7 @@ bash isaacsim/scene/conveyor_diverter/intake_line.sh --no-monitor            # �
 - 프레임 수 (2026-12-14, 검사 구간만의 라인을 창 없이 재생하며 검사 · 모니터는 끄고 잼): 카메라 없음 58 ~ 60 프레임/초 (상한 60), Cam1 1920 × 1080 + 입구 1280 × 800 을 매 프레임 렌더 39 ~ 40, Cam1 1280 × 800 50 ~ 51.
 - `INTAKE_CAMERA_HZ=15` 는 시뮬레이션 시간 기준으로 카메라마다 4 프레임에 한 번만 렌더 제품을 켭니다 (`hydra_texture.set_updates_enabled`). 재 보니 1280 × 800 에서 42 ~ 43 프레임/초로 매 프레임 렌더보다 느려서 `intake_line.sh` 는 주지 않습니다 (렌더 제품을 켜고 끄는 데 드는 값이 렌더링보다 큼).
 - 2026-12-16 부터 `intake_line.sh` 는 검사 카메라를 계속 렌더합니다 (`INTAKE_CAMERA_GATING=off`, `INTAKE_CAMERA_DEVICE=cuda`). 찍을 때만 켜고 끄면 켤 때마다 Kit 이 뷰포트를 새로 만들어 렌더가 멈추고 화면이 깜빡이기 때문입니다 (아래 "찍을 때만 쓰는 카메라"). 켠 직후 영상은 렌더러의 시간 누적이 아직 덜 된 것이라, 계속 렌더한 영상과 밝기가 조금 다를 수 있습니다: 기준 (`models/weights/inspection/`) 은 이 설정으로 다시 모읍니다 (`--calibrate-only`, 800 × 500 기준도 어차피 다시 모아야 함).
-- `INTAKE_CAMERA_GATING=on` (찍을 때만 렌더): 카메라마다, 그 카메라로 아직 찍을 장면이 남은 드럼이 "장면의 위치 + `INTAKE_CAMERA_LEAD_M`" 안에 들어온 동안만 렌더 제품을 켭니다. 드럼 위치는 촬영에 쓰는 것과 같은 게이트 앞 거리이고, 지난 프레임 값을 씁니다. Cam1 은 0.95 → 0.65 m (라벨 0.85 · 0.75 · 0.65, 외관 0.75), 입구 D455 는 0.55 → 0.45 m 에서 켜져 있고, 벨트 0.32 m/s · 드럼 간격 12 초면 드럼마다 약 0.9 초 · 0.3 초입니다. 첫 드럼을 올리기 전 빈 벨트 영상을 찍는 동안(collect)도 켜 둡니다. 찍는 위치 · 장면은 매 프레임 렌더와 같아서 기준을 다시 만들 필요가 없습니다.
+- `INTAKE_CAMERA_GATING=on` (찍을 때만 렌더): 카메라마다, 그 카메라로 아직 찍을 장면이 남은 드럼이 "장면의 위치 + `INTAKE_CAMERA_LEAD_M`" 안에 들어온 동안만 렌더 제품을 켭니다. 드럼 위치는 촬영에 쓰는 것과 같은 게이트 앞 거리이고, 지난 프레임 값을 씁니다. Cam1 은 0.95 → 0.65 m (라벨 0.85 · 0.75 · 0.65, 외관 0.75), 입구 D455 는 0.55 → 0.45 m 에서 켜져 있고, 벨트 0.32 m/s · 드럼 간격 24 초면 드럼마다 약 0.9 초 · 0.3 초입니다. 첫 드럼을 올리기 전 빈 벨트 영상을 찍는 동안(collect)도 켜 둡니다. 찍는 위치 · 장면은 매 프레임 렌더와 같아서 기준을 다시 만들 필요가 없습니다.
   - 다시 켠 직후에는 끄기 전 영상이 나옵니다. 2026-12-14 이 설정의 라인에서 카메라 앞에 프레임마다 옮기는 상자를 두고 잰 값: 다시 켠 뒤 0 ~ 2 프레임은 끄기 전 영상, 3 프레임째부터 (12 번 중 1 번은 4 프레임째부터) 계속 켜 둔 때와 같은 지연. 그래서 켠 뒤 `INTAKE_CAMERA_WARMUP_FRAMES`(기본 6) 프레임은 `grab()` 이 `None` 을 돌려주고, 그 사이 촬영 위치를 지나면 그 장면은 찍지 않고 `missed_frames` 로 셉니다 (늦게 찍으면 드럼 위치가 달라져 형상 채널이 흔들림). 선행 0.10 m 는 약 18 프레임이라 보통은 생기지 않습니다.
   - 드럼 사이에는 모니터의 실시간 카메라 영상이 마지막 장면에서 멈춰 있습니다.
   - `INTAKE_CAMERA_HZ` 와 함께 쓸 수 없습니다. 실행 요약(`intake_line_run.json` 의 `inspection.camera_switches`)에 렌더 제품을 켜고 끈 횟수가 남습니다.
@@ -250,7 +262,7 @@ Lightbeam Sensor 는 투광기 한쪽만 있는 센서입니다. 수광기를 �
 - `BeamGate` 는 가려졌다가 풀리면 통과 1 회로 세고, 0.03 초보다 짧은 깜빡임은 무시합니다.
 - `LineController.request("straight" | "divert" | "decon")` 으로 다음 드럼의 경로를 줄 세웁니다. 분기점마다 `DiverterController` 가 하나씩 있고, 그 분기로 빠질 드럼일 때만 암을 엽니다. 요청 없이 들어온 드럼은 직진시키고 기록에 표시합니다.
 - 둘째 분기점은 경로를 줄 선 순서가 아니라 **첫 분기점의 본선 출구 빔**으로 받습니다. 그래서 우회로 빠진 드럼은 둘째 분기점의 줄에 서지 않고, 우회하라고 했는데 본선으로 지나간 드럼이 있어도 뒤 드럼의 순서가 밀리지 않습니다. 두 빔의 순서(첫 분기점의 `main_exit` 가 둘째 분기점의 `entry` 보다 0.10 m 이상 상류)는 `load_specs` 가 검사합니다.
-- 드럼 중심 간격이 **3.4 m** 보다 좁으면 앞 드럼이 나가기 전에 뒤 드럼이 들어옵니다 (`spacing_violations`). 기본 투입 간격(12 초 × 0.32 m/s = 3.84 m)은 이보다 넓습니다. 벨트 속도는 시설 설정에서 오므로, 속도가 바뀌면 `drum_mix.yaml` 의 `interval_sec` 도 함께 봐야 합니다 (`test_min_spacing_is_longer_than_the_junction` 이 검사).
+- 드럼 중심 간격이 **3.4 m** 보다 좁으면 앞 드럼이 나가기 전에 뒤 드럼이 들어옵니다 (`spacing_violations`). 기본 투입 간격(24 초 × 0.32 m/s = 7.68 m)은 이보다 넓습니다. 벨트 속도는 시설 설정에서 오므로, 속도가 바뀌면 `drum_mix.yaml` 의 `interval_sec` 도 함께 봐야 합니다 (`test_min_spacing_is_longer_than_the_junction` 이 검사).
 
 ## 끝 구간 정지
 
@@ -268,7 +280,7 @@ Lightbeam Sensor 는 투광기 한쪽만 있는 센서입니다. 수광기를 �
 
 - **끝 구간 벨트 위의 드럼은 함께 섭니다.** 끝 구간은 벨트 하나라서, 끝에서 드럼 하나가 기다리는 동안 그 뒤 7 m 안에 있는 드럼도 같이 서 있습니다 (간격은 그대로).
 - **본선 벨트도 세우는 경우**: 끝 구간이 서 있는 동안 다음 드럼이 끝 구간 입구(둘째 분기점의 `main_exit` 빔)에 닿으면 본선 벨트도 섭니다. 선 벨트 위로 드럼을 밀어 넣지 않기 위해서입니다. 막 올라온 드럼이 입구에서 0.30 m 를 가기 전에 끝 구간이 설 때도 본선을 함께 세웁니다 (뒤 드럼이 입구 빔에 닿고 서는 0.12 m 안에 앞 드럼이 있지 않게). 본선 위의 드럼들은 간격을 유지한 채 서고, 끝 구간이 다시 돌면 같이 돕니다.
-- **투입도 미뤄집니다.** 투입 간격(12 초)은 본선 벨트가 돈 시간으로 셉니다. 본선이 선 동안에는 다음 드럼도 올라오지 않아 드럼 간격(3.84 m)이 유지됩니다. 그만큼 라인 전체의 처리량이 줄어듭니다: 드럼을 집어 가는 시간이 길수록 본선이 서 있는 시간이 깁니다.
+- **투입도 미뤄집니다.** 투입 간격(24 초)은 본선 벨트가 돈 시간으로 셉니다. 본선이 선 동안에는 다음 드럼도 올라오지 않아 드럼 간격(7.68 m)이 유지됩니다. 그만큼 라인 전체의 처리량이 줄어듭니다: 드럼을 집어 가는 시간이 길수록 본선이 서 있는 시간이 깁니다.
 - 드럼은 잠들지 않게 올립니다 (`physxRigidBody:sleepThreshold = 0`). 선 벨트 위에서 잠든 강체는 벨트가 다시 돌아도 깨어나지 않기 때문입니다.
 - 재생 중 상태는 라인 prim 의 `intake:waiting_at_pickup` (기다리는 드럼 번호) 와 요약의 `end_stop` (`stops`, `main_holds`, `main_held_s`, `max_pickup_error_m`, `max_wait_s`) 로 볼 수 있습니다.
 - **픽업 가이드** (`pickup_guide.py`, `DiverterSpec.pickup_guides`): 픽업 지점(ARM #1)과 핫셀 받침(ARM #2) 앞에 노란 깔때기 레일 → 평행 레일(드럼 바닥 테 + 틈 8 mm) → 멈춤판을 둡니다 (벨트 위 0.01 ~ 0.08 m, 멈춤판 0.15 m, 그리퍼가 잡는 윗면 테와 닿지 않음). 드럼은 가운데로 모여 멈춤판에 닿아 늘 같은 자리에 섭니다. 끝 빔 정지 자리는 0.01 m 하류 (`end_stop.stop_offset_m: 0.01`, 받침은 `bypass_tunnel.STAND_PUSH_M`) 입니다.
@@ -485,7 +497,9 @@ ARM #1 이 드럼을 집기 시작할 때의 궤적 계획 (170 ~ 250 ms, `plan_
   - **포크 다루기** (`goal_nav/pallet_ops.py`, `handling`): 팔레트 앞 `standoff` 에 서서 -> 포크 끝이 팔레트 가운데 `hold_x_m` (1.55 m) 에 올 때까지 곧게 밀고 들어감 (방향 · 옆 어긋남 보정) -> 리프트 `lift_contact_m` -> `carry_lift_m` 로 들고 -> 적재 자리(Load A · B)에서는 들어온 방향 그대로 `nav.load_dock_exit_m` (2.50 m) 곧게 후진해 펜스 · 라이트 커튼 밖으로 나온 뒤 (`pallet_ops.exchange_steps` 의 `exit_m`) -> 내려놓을 자리까지 실은 차체 (앞이 팔레트 끝까지) 로 계획 -> 내려놓고 곧게 뒤로 빠짐. 좁은 자리에서 차체 덮개 원이 벽에 닿아 계획이 시작되지 못하면 고정 조향 호로 먼저 빠져나옵니다 (`arc_escape`).
 - **팔레트 교체** (`forklift_cell.py`):
   1. 팔레트 4 자리가 차고 `exchange_after_s` 뒤 교체 임무(`EXCHANGE_A` · `EXCHANGE_B`)를 냅니다. 저장 칸(`forklift_cell.storage_slots`)은 차례로 씁니다: 시설 설정에 바닥 구획선(`floor_slot_markers_xy`)이 없으면 등급 구역의 `slots_xy` 4 칸, 있으면 모형 팔레트(`slots_xy`)가 없는 구획 중 열마다 통로에 가장 가까운 구획입니다. 지금 맵에서는 A (32.50, 21.85) · (35.20, 21.85), B (37.50, 21.85) · (40.20, 21.85) 를 씁니다. 저장 칸에는 `storage_fork` (+y, 북쪽을 보며) 로 내려놓습니다.
-  2. Forklift C 가 적재 자리에 들어가 팔레트를 드럼째 들고 (`PICK_DOCK_PALLET`), 청정 자동문(`clean_auto_door`: 7 m 안에 오면 열고, 3.6 m 안에서 다 열리기 전이면 섬. 이 USD 에서는 문짝 충돌체를 끔)을 지나 저장 칸에 내려놓고 (`DROP_AT_STORAGE`) 대기 자리(`robots.forklift_b.home_xy`)로 돌아갑니다. 팔레트 묶음은 키네마틱으로 포크를 따라 옮기고, 내려놓을 때 0.25 m 격자 · 90 도 방향으로 맞춥니다. 저장 칸이 다 찬 뒤 다시 쓰는 칸은 교체 명령을 낼 때 먼저 있던 팔레트를 치웁니다 (`storage_clear`).
+  2. Forklift C 가 적재 자리에 들어가 팔레트를 드럼째 들고 (`PICK_DOCK_PALLET`), 청정 자동문(`clean_auto_door`: 7 m 안에 오면 열고, 3.6 m 안에서 다 열리기 전이면 섬. 이 USD 에서는 문짝 충돌체를 끔)을 지나 저장 칸에 내려놓고 (`DROP_AT_STORAGE`) 대기 자리(`robots.forklift_b.home_xy`)로 돌아갑니다. 팔레트 묶음은 키네마틱으로 포크를 따라 옮기고, 내려놓을 때 0.25 m 격자 · 90 도 방향으로 맞춥니다. 저장 칸이 다 찬 뒤 다시 쓰는 칸은 교체 명령을 낼 때 먼저 있던 팔레트를 치웁니다 (`storage_clear`, 바닥을 다시 쓰면 그 위 2 층도).
+  - **저장 칸 장부 → 순찰 점검 목록**: ROS 2 제어 (`forklift`) 면 지게차 셀이 저장 칸 장부 (칸 · 층 · xy · 드럼 일련번호와 팔레트 기준 자리, Q1 오버팩) 를 `forklift/storage` (latched, 바뀔 때와 5 초마다) 로 보내고, `nuclear_manager` 가 시설 모형 팔레트에 더해 `/patrol/manager/slot_manifest` 로 발행합니다. 전에는 이 토픽을 아무도 내지 않아 순찰이 `facility_zones.yaml` 의 모형 칸만 보고, 지게차가 놓은 칸 · Q1 오버팩은 장부에 없었습니다. 로컬 제어 (`--control local`) 에서는 보내지 않습니다.
+  - **2 층 적재** (`nav.storage_stack`, project `c7d0831` 과 같은 순서): 칸 0 바닥 → 칸 0 2 층 → 칸 1 바닥 → 칸 1 2 층 → (다 차면) 칸 0 부터 다시 (`forklift_cell.choose_position`, ROS 2 제어면 `nuclear_manager` 의 같은 이름 함수가 `forklift/request` 의 `levels` · `occupied_levels` 로 고름). 2 층은 칸 `standoff_m` (1.80 m) 앞에 서서 리프트를 1.45 m (아래 팔레트 윗면 0.31 + 드럼 0.884 + `lift_contact_m` 0.14 + `clearance_m` 0.12) 로 올리고 (`STACK_OVER`), 곧게 들어가 리프트를 1.194 m 로 내려 아래 드럼 위에 얹은 뒤 (`DROP_AT_STORAGE` 의 `level` 1) 포크를 빼고 리프트를 내립니다. 들어가고 빼는 구간은 격자를 보지 않는 CREEP 입니다. 실은 팔레트는 `STACK_OVER` 뒤 아래 드럼 위 (rest) 아래로 내려가지 않게 그립니다. 운동학 모형으로 시설 격자 위에서 2 층 교체를 끝까지 돌렸고 (`tests/test_forklift_cell.py`), Isaac Sim 에서는 아직 (Forklift C 리프트 1.45 m · 높이 든 채 들어가기) 확인하지 않았습니다.
   3. 팔레트가 떠난 적재 자리에는 ARM #1 이 팔레트 공급 컨베이어 끝 (`arm1_pallet_stack` (16.30, 24.15), 벨트 윗면 `floor_z_m` 0.562 m, 처음 1 장)의 빈 팔레트를 옮겨 놓습니다 (`facility_arm_controller.plan_arm1_pallet_refill`: 팔레트 윗면이 TCP 아래 `pallet_top_tcp_m` 0.189 m, 시험 들기 · 높은 호 · J1 속도 제한). 맨 위 팔레트만 동적 강체로 바꿔 v2 갈고리 4 개의 접촉으로 집습니다 (공구에 붙이지 않음, v1 그리퍼면 시작하지 않음). 100 mm 시험 들기에서 6 cm 넘게 올라오지 않거나 3 도 넘게 기울면, 또 내려놓은 자리가 적재 자리에서 5 cm · 높이 3 cm 넘게 벗어나면 보충한 것으로 치지 않고 팔레타이저를 멈춥니다 (`Palletizer._refill_failed`, 대역이 대신 놓지 않음). 빈 팔레트는 55 kg 이라 상하 직선 이동을 1.6 배 (`refill_line_speed_scale`, 접촉 직전 0.05 m/s 구간 · 시험 들기는 그대로), 선회를 10 s (`refill_transfer_s`) 로 합니다. 라이트 커튼 A · B 가 모두 빈 뒤 `refill_clear_s` (1 s) 가 지나야 시작합니다.
      놓은 팔레트가 적재 자리에 서면 (물리 자세 그대로 등록) 공급 컨베이어 입구(북벽 투입구)에서 새 팔레트를 하나 만들어 0.45 m/s 로 끝까지 보냅니다 (`ForkliftCell._start_supply_feed` · `_step_supply_feed`). 픽업 자리에는 벨트 윗면 높이의 정적 받침(`SupplyPickupSupport`, 보이지 않음)을 둡니다.
   4. 새 팔레트가 서면 그 등급의 자리 장부를 비우고 다시 채웁니다. 그동안 그 등급 드럼은 픽업 지점에서 기다립니다 (다른 등급은 계속).
@@ -751,3 +765,7 @@ python3 -m pytest -q isaacsim/scene/facility/tests/test_capture_views.py
 | 대상 | 출처 | 라이선스 |
 | --- | --- | --- |
 | Lightbeam Sensor, 표면 속도, 재생 스크립트 | NVIDIA Isaac Sim 5.1 (`isaacsim.sensors.physx`, PhysX 스키마, `omni.kit.scripting`) | Isaac Sim 라이선스 |
+
+### 지게차 자동문 통과 목표점
+
+Load A/B 운반은 청정 자동문, 오버팩 운반은 격리 자동문을 지날 때 문 중심에서 양쪽 3.2 m의 목표점을 차례로 거칩니다 (`forklift.yaml`의 `nav.door.align_distance_m`, 계획 기준점 P). 진입 전 문 폭 방향에 수직으로 차체를 정렬하고 반대편 목표점까지 직선으로 통과한 뒤 저장 칸으로 계획합니다. 빈 차 복귀도 반대 방향으로 같은 순서를 따릅니다. 문 열림 대기와 차체·적재물 충돌 검사는 기존대로 적용됩니다. 로컬·ROS 제어는 같은 `Missions`를 사용하며 변경 후 해당 실행기를 재시작합니다.

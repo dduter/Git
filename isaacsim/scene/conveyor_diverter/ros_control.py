@@ -57,10 +57,10 @@ DRUM_EVENTS = ("fed", "gate", "at_pickup", "exit", "at_stand", "packed", "tunnel
 # 끝나는 토픽과 manifest (반입 목록) 는 latched (늦게 뜬 노드도 받음), state 로 끝나는 토픽은 마지막 몇 개만 둡니다
 EXTRA_OUT = dict(cams=("captures", "manifest"), arm1=("arm1/events", "arm1/state", "plan/request"),
                  repack=("units", "arm2/events", "arm2/state", "seal", "plan/request"), bolts=("seal", "arm3/events", "arm3/state"),
-                 forklift=("forklift/layout", "forklift/state", "forklift/mission", "forklift/request"))
+                 forklift=("forklift/layout", "forklift/state", "forklift/mission", "forklift/request", "forklift/storage"))
 # 부분별 영상 토픽 (sensor_msgs/Image). cam2/depth: Cam2 가 요청을 받아 찍은 깊이 영상 (32FC1, m)
 EXTRA_IMAGES = dict(cams=("cam2/depth",))
-LATCHED_OUT = ("manifest",)
+LATCHED_OUT = ("manifest", "forklift/storage")
 EXTRA_IN = dict(cams=("cam2/request",), arm1=("arm1/job", "plan/result"), repack=("arm2/job", "plan/result"), bolts=("arm3/job",),
                 forklift=("forklift/cmd", "forklift/events", "forklift/mission"))
 TUNNEL_BELTS = ("Branch", "Corner", "East", "Stand")         # bypass_tunnel.py 의 BRANCH_BELT, CORNER_BELT, ...

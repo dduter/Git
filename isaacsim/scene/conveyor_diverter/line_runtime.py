@@ -184,6 +184,8 @@ class IntakeLineRuntime:
             if (pz_spec.enabled or arm) and stage.GetPrimAtPath(pz_spec.robot_path):
                 try:
                     self.palletizer = pz.Palletizer(stage, self.spec, notify=self.notify, pose=self._pose, spec=pz_spec)
+                    if getattr(self.palletizer, "cell", None) is not None:   # 저장 칸 장부 (순찰 점검 목록) 의 드럼 일련번호
+                        self.palletizer.cell.serial_of = self._drum_serial
                 except Exception as exc:
                     self.errors.append(f"팔레타이저 생략: {exc!r}")
                     self.notify(f"[intake] 경고: 팔레타이저를 쓰지 못합니다 ({exc!r}). 픽업 지점의 드럼은 대역이 치웁니다")
@@ -1136,6 +1138,13 @@ class IntakeLineRuntime:
             if getattr(self, "_pool_static", False):
                 park.set_body_enabled(self.stage, path, True)
         return path
+
+    def _drum_serial(self, path: str) -> Optional[str]:
+        """드럼 prim 경로 (…/Drum_0012) 의 일련번호 (drum_mix: n 번째 드럼은 seed 와 n 만으로 정해짐)."""
+        name = str(path).rsplit("/", 1)[-1]
+        if not name.startswith("Drum_") or not name[5:].isdigit():
+            return None
+        return self.mix.drum(int(name[5:])).serial
 
     def _take_drum(self, info, xy) -> str:
         """투입 버퍼에 줄 세울 드럼: 미리 만든 것이면 그 자리로 옮기고 (kinematic 그대로), 없으면 만듭니다."""

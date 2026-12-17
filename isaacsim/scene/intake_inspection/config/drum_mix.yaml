@@ -5,7 +5,7 @@
 #   radiation_grades.<A|B>.dose_msvh_min/max, radiation_policy.korad_surface_dose_limit_msvh,
 #   virtual_sensors.dose_noise_sigma_ratio
 seed: 20261213
-interval_sec: 12.0              # 투입 간격. 벨트 속도 0.32 m/s (facility_zones.yaml 의 conveyors.speed_mps) 에서 드럼 간격 3.84 m.
+interval_sec: 24.0              # 투입 간격 (2026-12-17: 12 -> 24 초, 드럼 수 절반). 벨트 속도 0.32 m/s 에서 드럼 간격 7.68 m.
                                 # 분기에 필요한 간격(3.4 m)보다 넓어야 합니다: 속도를 바꾸면 이 값도 함께 봅니다 (test_diverter.py 가 검사)
 first_delay_sec: 0.5            # 재생을 누른 뒤 첫 드럼까지
 count: 0                        # 올릴 드럼 수. 0 = 재생하는 동안 계속
@@ -19,7 +19,7 @@ grade:
 
 # 파손: probability 로 파손 여부를 정하고, 파손이면 kinds 의 비율로 종류를 고릅니다 (drum_damage.py 의 다섯 종류).
 damage:
-  probability: 0.21             # 처음 값 0.30 의 0.7 배
+  probability: 0.105            # 0.21 의 절반 (2026-12-17, 처음 값 0.30 의 0.35 배)
   kinds:
     dents: 0.30                 # 여러 곳 찌그러짐
     dent_side: 0.20             # 옆면 큰 함몰
@@ -38,7 +38,7 @@ radiation:
 # 텍스처에 얼룩을 입힌 그림을 만들어 그 드럼에만 붙입니다).
 # 게이트 판정: 파손 -> 첫 분기(우회 터널) / 파손은 아니고 오염 -> 둘째 분기(제염) / 둘 다 아니고 선량 초과 -> 첫 분기
 contamination:
-  probability: 0.105            # 처음 값 0.15 의 0.7 배
+  probability: 0.0525           # 0.105 의 절반 (2026-12-17, 처음 값 0.15 의 0.35 배)
   pool: 24
 
 mass_kg:
