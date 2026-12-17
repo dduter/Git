@@ -177,6 +177,35 @@ def test_seed_storage_and_intake_flow(tmp_path):
         ).fetchone()
         assert overpack_row == ("damaged",)
 
+        # 3-b) /intake/sim/forklift/storage 수신 시 팔레트·오버팩 저장공간 위치(location) 연결
+        import json as _json
+        store.on_forklift_storage(
+            SimpleNamespace(
+                data=_json.dumps({
+                    "pallets": [
+                        {
+                            "zone": "A",
+                            "slot": 2,
+                            "level": 0,
+                            "kind": "pallet",
+                            "drums": [{"serial": "2026190001"}],
+                        },
+                        {
+                            "zone": "Q1",
+                            "slot": 0,
+                            "level": 0,
+                            "kind": "overpack",
+                            "drums": [{"serial": "2026290001"}],
+                        },
+                    ]
+                })
+            )
+        )
+        assert store.con.execute("SELECT location FROM pallets WHERE pallet='A-IN-1'").fetchone()[0] == "A-3"
+        assert store.con.execute(
+            "SELECT o.location FROM drums d JOIN overpacks o ON d.overpack = o.overpack WHERE d.serial='2026290001'"
+        ).fetchone()[0] == "Q1-1"
+
         # 4) 세션 변경 시 DB 비우고 보관소 22개만 재시딩
         store.on_verdict(
             SimpleNamespace(

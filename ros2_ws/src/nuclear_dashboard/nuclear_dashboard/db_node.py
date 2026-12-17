@@ -312,12 +312,96 @@ class DrumDbStore:
         self.con.commit()
         self._info(f"[팔레트] {msg.serial} → {pallet}")
 
+    def on_forklift_storage(self, msg) -> None:
+        import json
+        try:
+            payload = json.loads(getattr(msg, "data", "") or "{}")
+        except Exception as exc:
+            self._warn(f"[보관소 연동] JSON 파싱 실패: {exc}")
+            return
+        if isinstance(payload, dict):
+            self.apply_forklift_storage(payload)
+
+    def apply_forklift_storage(self, payload: dict) -> int:
+        """/intake/sim/forklift/storage 장부를 받아 pallets/overpacks.location 을 갱신한다."""
+        pallets_in = payload.get("pallets") or []
+        if not isinstance(pallets_in, list) or not pallets_in:
+            return 0
+        now = self._now().strftime("%Y-%m-%d %H:%M:%S")
+        updated = 0
+        for p in pallets_in:
+            if not isinstance(p, dict):
+                continue
+            zone = str(p.get("zone") or "").upper()
+            if not zone:
+                continue
+            slot_raw = p.get("slot") if p.get("slot") is not None else p.get("slot_index", 0)
+            slot = int(slot_raw) + 1
+            location = f"{zone}-{slot}"
+            level_idx = int(p.get("level") or 0) + 1
+            kind = str(p.get("kind") or "").lower()
+            drum_serials = [
+                str(d["serial"]) for d in (p.get("drums") or [])
+                if isinstance(d, dict) and d.get("serial")
+            ]
+            if not drum_serials and p.get("serial"):
+                drum_serials = [str(p["serial"])]
+
+            if kind == "overpack" or zone.startswith("Q"):
+                for ser in drum_serials:
+                    row = self.con.execute("SELECT overpack FROM drums WHERE serial = ?", (ser,)).fetchone()
+                    if row and row[0] is not None:
+                        cur = self.con.execute(
+                            "UPDATE overpacks SET location = ?, time = COALESCE(time, ?) WHERE overpack = ? AND (location IS NULL OR location != ?)",
+                            (location, now, row[0], location),
+                        )
+                        if cur.rowcount:
+                            updated += cur.rowcount
+                            self._info(f"[보관소 연결] 오버팩 {row[0]} ({ser}) → {location}")
+                continue
+
+            if not drum_serials:
+                continue
+            linked_pallet = None
+            for ser in drum_serials:
+                row = self.con.execute("SELECT pallet FROM drums WHERE serial = ?", (ser,)).fetchone()
+                if row and row[0]:
+                    linked_pallet = str(row[0])
+                    break
+            if linked_pallet is not None:
+                cur = self.con.execute(
+                    "UPDATE pallets SET location = ?, time = ? WHERE pallet = ? AND (location IS NULL OR location != ?)",
+                    (location, now, linked_pallet, location),
+                )
+                if cur.rowcount:
+                    updated += cur.rowcount
+                    self._info(f"[보관소 연결] 팔레트 {linked_pallet} ({len(drum_serials)}드럼) → {location}")
+            else:
+                # 아직 pallet 이 안 묶인 드럼들이라면 구역-칸-층 팔레트를 만들어 연결
+                first_row = self.con.execute("SELECT level FROM drums WHERE serial = ?", (drum_serials[0],)).fetchone()
+                if not first_row:
+                    continue
+                pallet_id = f"{zone}-{slot}-{level_idx}"
+                self.con.execute(
+                    "INSERT OR IGNORE INTO pallets (pallet, level, location, time) VALUES (?, ?, ?, ?)",
+                    (pallet_id, first_row[0], location, now),
+                )
+                for ser in drum_serials:
+                    self.con.execute("UPDATE drums SET pallet = ? WHERE serial = ?", (pallet_id, ser))
+                updated += 1
+                self._info(f"[보관소 연결] 팔레트 {pallet_id} ({len(drum_serials)}드럼) → {location}")
+        if updated:
+            self.con.commit()
+        return updated
+
 
 def main(args=None) -> None:
     import rclpy
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from nuclear_interfaces.msg import DrumVerdict, IntakeDrumStatus
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from std_msgs.msg import String
 
     class DbNode(Node):
         def __init__(self):
@@ -343,8 +427,14 @@ def main(args=None) -> None:
                 log_info=self.get_logger().info,
                 log_warn=self.get_logger().warning,
             )
+            latched_qos = QoSProfile(
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            )
             self.create_subscription(DrumVerdict, "/intake/cam1/verdict", self.store.on_verdict, 50)
             self.create_subscription(IntakeDrumStatus, "/intake/conveyor/drum_status", self.store.on_status, 100)
+            self.create_subscription(String, "/intake/sim/forklift/storage", self.store.on_forklift_storage, latched_qos)
             self.get_logger().info(f"DB 노드 시작: {db_path} 에 기록")
 
         def close(self) -> None:
