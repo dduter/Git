@@ -365,11 +365,11 @@ def test_loaded_and_empty_travel_limits_preserve_docking_speed():
     driver = fd.ForkliftDriver(spec, zones, [], dt=.05, log=lambda *a: None, threaded=False)
     try:
         empty, loaded = driver.runner.navs[False].cfg, driver.runner.navs[True].cfg
-        assert empty['speed']['forward_max_mps'] == pytest.approx(2.4)
-        assert loaded['speed']['forward_max_mps'] == pytest.approx(2.0)
-        assert empty['speed']['reverse_max_mps'] == pytest.approx(.9)
-        assert loaded['speed']['reverse_max_mps'] == pytest.approx(.75)
+        assert empty['speed']['forward_max_mps'] == pytest.approx(2.8)
+        assert loaded['speed']['forward_max_mps'] == pytest.approx(2.2)
+        assert empty['speed']['reverse_max_mps'] == pytest.approx(1.1)
+        assert loaded['speed']['reverse_max_mps'] == pytest.approx(0.9)
         assert empty['dock']['run_in_speed_mps'] == loaded['dock']['run_in_speed_mps'] == .3
-        assert spec.handling['creep_speed_mps'] == .2
+        assert spec.handling['creep_speed_mps'] == .28
     finally:
         driver.close()

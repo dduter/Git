@@ -60,13 +60,13 @@ forklift:
   # 목적지 주행 (forklift_c/goal_nav/config/goal_nav.yaml 을 덮어씀)
   nav:
     # home: [19.20, 10.20, 90.0]     # 대기 자리 (P x, y, 포크 방향 도). 없으면 facility_zones 의 robots.forklift_b
-    speed:                          # 일반 주행 상한: 빈 차는 기존의 3배 (0.8 / 0.3 m/s)
-      forward_max_mps: 2.4
+    speed:                          # 일반 주행 상한: 빈 차는 기존의 3배 (0.8 / 0.3 m/s) -> 안전 범위 내 추가 상향
+      forward_max_mps: 2.8
+      reverse_max_mps: 1.1
+      accel_mps2: 0.85               # 경로 계획 가속 0.50 -> 0.85 (짧은 실내 구간 가속 병목 완화). 감속 0.40 은 그대로
+    loaded_speed:                   # 적재 주행 상한: 문·도킹 진입과 포크 조작 저속은 유지
+      forward_max_mps: 2.2
       reverse_max_mps: 0.9
-      accel_mps2: 0.5                # 경로 계획 가속 0.30 -> 0.5 (2026-12-17). 실제 주행은 최고 속도에 닿지 않아 가속이 시간을 정함. 감속 0.40 은 그대로
-    loaded_speed:                   # 적재 주행 상한: 기존의 2.5배. 문·도킹 진입과 포크 조작 저속은 유지
-      forward_max_mps: 2.0
-      reverse_max_mps: 0.75
     control_dt_s: 0.0333             # 조향 제어기 (MPC) · 속도 PID 주기 (화면 갱신마다 쌓아서 이 주기로 돌림)
     open_doors: ["clean_auto_door", "quarantine_auto_door"]  # 지게차가 지나는 자동문: 격자에 넣지 않고, 가까이 오면 엶 (문짝 충돌체는 USD 에서 끔)
     # 오버팩 셀 출구 도크 (롤러 윗면 0.09 m, 팔레트 1.14 x 1.14 x 0.31 m) 의 봉인된 오버팩 -> 격리 저장 Q1 북쪽 가로라인 (forklift_cell.Missions.overpack)
@@ -140,6 +140,6 @@ forklift:
     hold_x_m: 1.55                   # 실은 팔레트 가운데가 USD 원점 앞 이만큼 (캐리지 앞면 0.821 + 반 폭 0.68 + 0.05)
     lift_contact_m: 0.14             # 포크 윗면이 팔레트 밑판에 닿는 리프트 높이 (포크 판 윗면 0.14, 밑판 아래 0.28)
     carry_lift_m: 0.30               # 싣고 다닐 리프트 높이
-    lift_rate_mps: 0.15
-    creep_speed_mps: 0.20            # 포크 넣기 · 빼기 속도
+    lift_rate_mps: 0.22
+    creep_speed_mps: 0.28            # 포크 넣기 · 빼기 속도
     retreat_extra_m: 0.30
