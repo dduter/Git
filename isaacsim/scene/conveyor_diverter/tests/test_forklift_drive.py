@@ -365,11 +365,52 @@ def test_loaded_and_empty_travel_limits_preserve_docking_speed():
     driver = fd.ForkliftDriver(spec, zones, [], dt=.05, log=lambda *a: None, threaded=False)
     try:
         empty, loaded = driver.runner.navs[False].cfg, driver.runner.navs[True].cfg
-        assert empty['speed']['forward_max_mps'] == pytest.approx(2.8)
-        assert loaded['speed']['forward_max_mps'] == pytest.approx(2.2)
-        assert empty['speed']['reverse_max_mps'] == pytest.approx(1.1)
-        assert loaded['speed']['reverse_max_mps'] == pytest.approx(0.9)
+        assert empty['speed']['forward_max_mps'] == pytest.approx(3.3)
+        assert loaded['speed']['forward_max_mps'] == pytest.approx(2.5)
+        assert empty['speed']['reverse_max_mps'] == pytest.approx(1.3)
+        assert loaded['speed']['reverse_max_mps'] == pytest.approx(1.0)
+        assert empty['speed']['decel_mps2'] == pytest.approx(0.65)
+        assert loaded['speed']['decel_mps2'] == pytest.approx(0.55)
+        assert empty['speed']['lateral_accel_mps2'] == pytest.approx(0.50)
+        assert loaded['speed']['lateral_accel_mps2'] == pytest.approx(0.42)
         assert empty['dock']['run_in_speed_mps'] == loaded['dock']['run_in_speed_mps'] == .3
         assert spec.handling['creep_speed_mps'] == .28
+    finally:
+        driver.close()
+
+
+def test_skip_home_preserves_door_return_when_next_mission_queued():
+    from forklift_c.goal_nav.pallet_ops import VehicleState
+
+    spec, zones = fc.load_spec(), fc.load_facility()
+    driver = fd.ForkliftDriver(spec, zones, [], dt=.05, log=lambda *a: None, threaded=False)
+    try:
+        runner = driver.runner
+        dock_a = list(zones["pallet_zones"]["load_a"]["center_xy"])
+        slot_a = list(fc.storage_slots(zones, "A")[0])
+        dock_b = list(zones["pallet_zones"]["load_b"]["center_xy"])
+        slot_b = list(fc.storage_slots(zones, "B")[0])
+        driver.add(dict(kind="exchange", grade="A", slot=0, level=0, slot_xy=slot_a, dock_xy=dock_a, id="EX-1"))
+        driver.add(dict(kind="exchange", grade="B", slot=0, level=0, slot_xy=slot_b, dock_xy=dock_b, id="EX-2"))
+
+        # Verify door return steps precede home in exchange mission
+        names = [s.dest.name for s in runner.missions[0][1] if s.kind == "goto" and s.dest is not None]
+        assert names[-3:] == ["clean_auto_door_return_align", "clean_auto_door_return_clear", "home"]
+
+        # Advance runner to the final home step while EX-2 is queued -> skips home, emits MISSION_DONE, starts EX-2
+        runner.name, runner.steps, runner.info = runner.missions.pop(0)
+        runner.k = len(runner.steps) - 1
+        assert runner.current.dest.name == "home"
+        st = VehicleState(19.2, 10.2, 1.57, 0.0, 0.0)
+        out = runner.step(st, 10.0, 0.0, 0.05)
+        assert out.phase == "skip_home"
+        events = runner.pop_events()
+        assert any(e["event"] == "MISSION_DONE" and e["id"] == "EX-1" for e in events)
+        assert runner.name is None and len(runner.missions) == 1
+
+        # Next tick starts EX-2 directly without going home
+        out2 = runner.step(st, 10.05, 0.0, 0.05)
+        assert runner.info.get("id") == "EX-2"
+        assert out2.phase != "skip_home"
     finally:
         driver.close()
