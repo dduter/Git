@@ -193,3 +193,81 @@ def test_real_captured_samples_integration():
         for c in res["contradictions"]
     )
     assert not any(c["code"] == "LOCATION_MISMATCH" for c in res["contradictions"])
+    # 단 1회 순찰만 있는 실측 로그에서는 SLOT_RECURRING_DEFECT 가 오탐되지 않아야 함
+    assert not any(c["code"] == "SLOT_RECURRING_DEFECT" for c in res["contradictions"])
+
+
+def test_single_visit_retakes_do_not_trigger_slot_recurring_defect(tmp_path):
+    """1회 순찰에서 재촬영(RETAKE)이 여러 번 발생해도 반복 결함으로 오탐하지 않습니다."""
+    log_dir = tmp_path / "patrol"
+    insp_dir = log_dir / "snapshots" / "pallet_inspection"
+    insp_dir.mkdir(parents=True)
+    event = {
+        "run": "RUN_1",
+        "viewpoint": "A1_FRONT",
+        "zone": "A",
+        "status": "ALARM",
+        "expected": 4,
+        "confirmed": 3,
+        "missing": ["2026100010"],
+        "problems": [],
+        "photos": ["/tmp/a1.png"],
+        "docking": {"ok": True},
+        "dose": {"ok": True, "estimated_surface_dose_msvh": 0.30, "zone_limit_msvh": 0.50},
+        "results": [
+            {"status": "RETAKE", "serial": None, "label_px": 100.0},
+            {"status": "RETAKE", "serial": None, "label_px": 102.0},
+            {"status": "RETAKE", "serial": None, "label_px": 105.0},
+            {"status": "RETAKE", "serial": None, "label_px": 108.0},
+            {"status": "PASS", "serial": "2026100000", "label_px": 150.0},
+        ],
+    }
+    (insp_dir / "inspections.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    res = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
+    assert not any(c["code"] == "SLOT_RECURRING_DEFECT" for c in res["contradictions"])
+
+
+def test_no_photo_approach_failure_does_not_trigger_label_degradation(tmp_path):
+    """이전 순찰에서 PASS한 드럼이 이후 접근 실패(photos=[]) 기록 때문에 LABEL_DEGRADATION 오탐이 나지 않아야 함."""
+    log_dir = tmp_path / "patrol_no_photo"
+    snap = log_dir / "snapshots" / "pallet_inspection"
+    snap.mkdir(parents=True)
+    records = [
+        {
+            "viewpoint": "A1_FRONT",
+            "zone": "A",
+            "status": "ALARM",
+            "expected": 4,
+            "confirmed": 3,
+            "missing": ["2026100010"],
+            "problems": ["GRADE_MISMATCH"],
+            "docking": {"ok": True},
+            "photos": ["/tmp/p1.png"],
+            "results": [
+                {"status": "PASS", "serial": "2026100000", "kind": "low"},
+                {"status": "PASS", "serial": "2026100001", "kind": "low"},
+                {"status": "PASS", "serial": "2026100011", "kind": "low"},
+            ],
+        },
+        {
+            "viewpoint": "A1_FRONT",
+            "zone": "A",
+            "status": "ALARM",
+            "expected": 4,
+            "confirmed": 0,
+            "missing": ["2026100000", "2026100001", "2026100010", "2026100011"],
+            "problems": ["LANE_BLOCKED"],
+            "docking": {},
+            "photos": [],
+            "results": [],
+        },
+    ]
+    (snap / "inspections.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+    res = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
+    label_serials = {
+        c["serial"] for c in res["contradictions"] if c["code"] == "LABEL_DEGRADATION"
+    }
+    assert label_serials == {"2026100010"}

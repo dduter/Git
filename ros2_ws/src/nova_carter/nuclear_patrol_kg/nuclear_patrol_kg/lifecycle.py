@@ -599,8 +599,10 @@ def analyze_lifecycle(
 
         # ----- 3) 라벨 훼손·가림 분리 (LABEL_DEGRADATION) -----
         intake_passed = any(str(i.get("result") or "") == "PASS" for i in db_insp)
-        patrol_label_fail = [o for o in obs_list if o["code_conflict"] or o["missing"]]
-        patrol_recovered = bool(obs_list and obs_list[-1]["read_ok"])
+        # 접근 실패(LANE_BLOCKED 등)로 사진을 찍지 못한 기록(photos=[])은 라벨 판독 실패로 보지 않습니다.
+        obs_with_photos = [o for o in obs_list if o.get("photos")]
+        patrol_label_fail = [o for o in obs_with_photos if o["code_conflict"] or o["missing"]]
+        patrol_recovered = bool(obs_with_photos and obs_with_photos[-1]["read_ok"])
         if patrol_label_fail and not patrol_recovered:
             last_fail = patrol_label_fail[-1]
             cause = (
@@ -700,7 +702,8 @@ def analyze_lifecycle(
         affected_drums = sorted({s for e in events for s in e["missing"]})
         total_retakes = sum(e["retake_count"] for e in events)
         zone_contradictions: List[Dict[str, Any]] = []
-        if len(failed_events) >= 2 or len(affected_drums) >= 2 or total_retakes >= 4:
+        # 단회 순찰에서의 일시적 재촬영 오탐을 막기 위해 최소 2회 이상 실패 누적을 필수로 요구합니다.
+        if len(failed_events) >= 2 and (len(affected_drums) >= 2 or total_retakes >= 4):
             item = {
                 "id": f"SLOT_RECURRING_DEFECT:{vid}",
                 "code": "SLOT_RECURRING_DEFECT",
