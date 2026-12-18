@@ -18,6 +18,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib import error as urlerror
 from urllib import request as urlrequest
@@ -59,6 +61,15 @@ def _default_isaac_running() -> bool:
 def _is_local_url(url: str) -> bool:
     lower = (url or "").lower()
     return any(host in lower for host in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]"))
+
+
+def _strip_json_fences(text: str) -> str:
+    """Gemini 등 일부 OpenAI 호환 응답에 포함되는 ```json ... ``` 펜스를 제거합니다."""
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
 
 
 def _fmt_dose(val: Optional[float]) -> str:
@@ -110,10 +121,14 @@ def call_openai_compatible_llm(
     api_key: Optional[str] = None,
     model: Optional[str] = None,
     timeout_s: float = 20.0,
+    retry_delay_s: float = 1.5,
     isaac_running_fn: Callable[[], bool] = _default_isaac_running,
+    urlopen_fn: Callable[..., Any] = urlrequest.urlopen,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """OpenAI 호환 `/chat/completions` JSON 구조화 출력을 호출합니다.
 
+    - Gemini/OpenAI 등 외부 API 는 코드 변경 없이 `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` 로 전환.
+    - 무료 티어 HTTP 429 응답 시 1회 짧게 대기 후 재시도하고, 실패 시 `llm_rate_limited` 로 폴백.
     반환: `(validated_narrative_or_None, mode_reason)`
     """
     resolved_url = (base_url if base_url is not None else os.environ.get("LLM_BASE_URL", "")).strip()
@@ -155,19 +170,87 @@ def call_openai_compatible_llm(
         headers=headers,
         method="POST",
     )
+    raw_text = ""
+    for attempt in range(2):
+        try:
+            with urlopen_fn(req, timeout=timeout_s) as resp:
+                raw_text = resp.read().decode("utf-8")
+            break
+        except urlerror.HTTPError as exc:
+            if exc.code == 429 and attempt == 0:
+                if retry_delay_s > 0:
+                    time.sleep(retry_delay_s)
+                continue
+            return None, "llm_rate_limited" if exc.code == 429 else f"llm_http_{exc.code}"
+        except (urlerror.URLError, TimeoutError, OSError) as exc:
+            return None, f"llm_error:{type(exc).__name__}"
+
     try:
-        with urlrequest.urlopen(req, timeout=timeout_s) as resp:
-            raw_text = resp.read().decode("utf-8")
         outer = json.loads(raw_text)
         content = outer["choices"][0]["message"]["content"]
-        parsed = json.loads(content)
-    except (urlerror.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError, OSError) as exc:
+        parsed = json.loads(_strip_json_fences(content))
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         return None, f"llm_error:{type(exc).__name__}"
 
     validated = validate_narrative_schema(parsed)
     if validated is None:
         return None, "llm_invalid_schema"
     return validated, f"llm:{resolved_model}"
+
+
+def call_openai_compatible_text(
+    prompt: str,
+    *,
+    system_prompt: str = "",
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model: Optional[str] = None,
+    timeout_s: float = 20.0,
+    retry_delay_s: float = 1.5,
+    urlopen_fn: Callable[..., Any] = urlrequest.urlopen,
+) -> Tuple[Optional[str], str]:
+    """OpenAI 호환 `/chat/completions` 텍스트 응답(Q&A 공용)을 호출합니다."""
+    resolved_url = (base_url if base_url is not None else os.environ.get("LLM_BASE_URL", "")).strip()
+    resolved_model = (model if model is not None else os.environ.get("LLM_MODEL", "")).strip()
+    resolved_key = (api_key if api_key is not None else os.environ.get("LLM_API_KEY", "")).strip()
+    if not resolved_url or not resolved_model:
+        return None, "llm_unconfigured"
+
+    endpoint = resolved_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = f"{endpoint}/chat/completions"
+
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    body = {"model": resolved_model, "temperature": 0.1, "messages": messages}
+    headers = {"Content-Type": "application/json"}
+    if resolved_key:
+        headers["Authorization"] = f"Bearer {resolved_key}"
+
+    req = urlrequest.Request(
+        endpoint,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    for attempt in range(2):
+        try:
+            with urlopen_fn(req, timeout=timeout_s) as resp:
+                outer = json.loads(resp.read().decode("utf-8"))
+            text = str(outer["choices"][0]["message"]["content"]).strip()
+            return (text, f"llm:{resolved_model}") if text else (None, "llm_empty")
+        except urlerror.HTTPError as exc:
+            if exc.code == 429 and attempt == 0:
+                if retry_delay_s > 0:
+                    time.sleep(retry_delay_s)
+                continue
+            return None, "llm_rate_limited" if exc.code == 429 else f"llm_http_{exc.code}"
+        except (urlerror.URLError, TimeoutError, KeyError, IndexError, TypeError, json.JSONDecodeError, OSError) as exc:
+            return None, f"llm_error:{type(exc).__name__}"
+    return None, "llm_rate_limited"
 
 
 def _fallback_drum_narrative(ledger: Dict[str, Any]) -> Dict[str, Any]:
@@ -582,3 +665,87 @@ def compile_wiki(
         "zones": zone_pages,
         "metrics": result["metrics"],
     }
+
+
+class AsyncWikiCompiler:
+    """순찰·ROS 콜백을 블로킹하지 않고 백그라운드 스레드 1개로 위키를 비동기 갱신합니다.
+
+    컴파일 도중 새 요청이 들어오면 `_pending` 플래그만 올려 현재 작업 종료 직후 1회만 재컴파일합니다.
+    """
+
+    def __init__(
+        self,
+        *,
+        patrol_log_dir: Path | str,
+        db_path: Optional[Path | str] = None,
+        output_dir: Optional[Path | str] = None,
+        use_llm: bool = False,
+        on_done: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_error: Optional[Callable[[Exception], None]] = None,
+    ) -> None:
+        self.patrol_log_dir = Path(patrol_log_dir)
+        self.db_path = Path(db_path) if db_path else None
+        self.output_dir = Path(output_dir) if output_dir else (self.patrol_log_dir / "wiki")
+        self.use_llm = bool(use_llm)
+        self._on_done = on_done
+        self._on_error = on_error
+        self._lock = threading.Lock()
+        self._running = False
+        self._pending = False
+        self._idle = threading.Event()
+        self._idle.set()
+
+    def trigger(self, reason: str = "") -> bool:
+        """비동기 위키 컴파일을 예약합니다. 새 스레드를 시작했으면 True, 병합 예약됐으면 False."""
+        with self._lock:
+            if self._running:
+                self._pending = True
+                return False
+            self._running = True
+            self._pending = False
+            self._idle.clear()
+        thread = threading.Thread(
+            target=self._run_loop,
+            args=(reason,),
+            name="patrol-wiki-compiler",
+            daemon=True,
+        )
+        thread.start()
+        return True
+
+    def _run_loop(self, initial_reason: str) -> None:
+        reason = initial_reason
+        try:
+            while True:
+                try:
+                    db_arg = self.db_path if (self.db_path and self.db_path.is_file()) else None
+                    res = compile_wiki(
+                        db_path=db_arg,
+                        patrol_log_dir=self.patrol_log_dir,
+                        output_dir=self.output_dir,
+                        use_llm=self.use_llm,
+                    )
+                    res["trigger_reason"] = reason
+                    if self._on_done is not None:
+                        self._on_done(res)
+                except Exception as exc:
+                    if self._on_error is not None:
+                        self._on_error(exc)
+
+                with self._lock:
+                    if self._pending:
+                        self._pending = False
+                        reason = "coalesced"
+                        continue
+                    self._running = False
+                    self._idle.set()
+                    return
+        except BaseException:
+            with self._lock:
+                self._running = False
+                self._idle.set()
+            raise
+
+    def wait(self, timeout: Optional[float] = 5.0) -> bool:
+        """진행 중인 컴파일이 끝날 때까지 대기합니다."""
+        return self._idle.wait(timeout=timeout)

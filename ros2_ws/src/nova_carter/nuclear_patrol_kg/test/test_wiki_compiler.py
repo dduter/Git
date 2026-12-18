@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from nuclear_patrol_kg.wiki_compiler import (
+    AsyncWikiCompiler,
     call_openai_compatible_llm,
     check_hallucinated_serials,
     compile_wiki,
@@ -132,3 +133,82 @@ def test_local_ollama_blocked_while_isaac_running():
     assert check_hallucinated_serials({"summary": "2026100011 ok", "cause_analysis": "2026888888"}, {"2026100011"}) == [
         "2026888888"
     ]
+
+
+def test_async_wiki_compiler_coalesces_and_writes_disk(tmp_path):
+    db_path, log_dir = _seed_sample(tmp_path)
+    done_results = []
+    compiler = AsyncWikiCompiler(
+        patrol_log_dir=log_dir,
+        db_path=db_path,
+        use_llm=False,
+        on_done=done_results.append,
+    )
+    compiler.trigger("PATROL_0001")
+    compiler.trigger("PATROL_0001_coalesce")
+    assert compiler.wait(timeout=5.0) is True
+    assert len(done_results) >= 1
+    assert (log_dir / "wiki" / "index.md").is_file()
+    assert (log_dir / "wiki" / "drums" / "2026100011.md").is_file()
+
+
+def test_openai_compatible_strips_fences_and_retries_429():
+    import io
+    from urllib.error import HTTPError
+
+    class _Resp:
+        def __init__(self, payload: dict):
+            self._data = json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    calls = {"n": 0}
+
+    def fake_urlopen(_req, timeout=20.0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise HTTPError("https://api.example/v1/chat/completions", 429, "Too Many Requests", {}, io.BytesIO())
+        return _Resp(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '```json\n{"summary": "요약", "cause_analysis": "원인", "recommended_actions": ["조치"], "related_links": []}\n```'
+                        }
+                    }
+                ]
+            }
+        )
+
+    out, mode = call_openai_compatible_llm(
+        "test",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="dummy",
+        model="gemini-2.5-flash",
+        retry_delay_s=0.0,
+        isaac_running_fn=lambda: True,
+        urlopen_fn=fake_urlopen,
+    )
+    assert calls["n"] == 2
+    assert mode == "llm:gemini-2.5-flash"
+    assert out is not None and out["summary"] == "요약"
+
+    def always_429(_req, timeout=20.0):
+        raise HTTPError("https://api.example/v1/chat/completions", 429, "Too Many Requests", {}, io.BytesIO())
+
+    out2, mode2 = call_openai_compatible_llm(
+        "test",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="dummy",
+        model="gemini-2.5-flash",
+        retry_delay_s=0.0,
+        urlopen_fn=always_429,
+    )
+    assert out2 is None and mode2 == "llm_rate_limited"

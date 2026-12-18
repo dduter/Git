@@ -152,21 +152,40 @@ def extract_db_moves(db_path: Path | str, serial: Optional[str] = None) -> List[
     return events
 
 
+def _using_external_llm() -> bool:
+    url = os.environ.get("LLM_BASE_URL", "").strip().lower()
+    model = os.environ.get("LLM_MODEL", "").strip()
+    if not url or not model:
+        return False
+    return not any(host in url for host in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]"))
+
+
 def _default_ask(log_dir: Path, question: str) -> Dict[str, Any]:
     _ensure_kg_importable()
     from nuclear_patrol_kg import ask
+    from nuclear_patrol_kg.wiki_compiler import call_openai_compatible_text
 
     path = log_dir / "snapshots" / "pallet_inspection" / "inspections.jsonl"
     if not path.is_file():
         return {"ok": False, "message": f"점검 기록이 없습니다: {path}"}
     evidence, alarms = ask.load_evidence(path)
     history = ask.latest(log_dir / "patrol_kg_decisions.jsonl")
-    model = os.environ.get("PATROL_ASK_MODEL", "qwen3.5:9b")
-    url = os.environ.get("PATROL_ASK_OLLAMA_URL", "http://127.0.0.1:11434")
-    answer = ask.ollama(ask.build_prompt(question, evidence, alarms, history), model, url)
+    prompt = ask.build_prompt(question, evidence, alarms, history)
+
+    if _using_external_llm():
+        answer, mode = call_openai_compatible_text(prompt)
+        if answer is None:
+            return {"ok": False, "message": f"외부 LLM API 호출 실패 ({mode})"}
+    else:
+        model = os.environ.get("PATROL_ASK_MODEL", "qwen3.5:9b")
+        url = os.environ.get("PATROL_ASK_OLLAMA_URL", "http://127.0.0.1:11434")
+        answer = ask.ollama(prompt, model, url)
+        mode = f"ollama:{model}"
+
     cited, unknown = ask.citations(answer, evidence)
     return {
         "ok": True,
+        "mode": mode,
         "answer": answer,
         "unknown": unknown,
         "evidence": [{"id": e["id"], "text": e["text"]} for e in cited],
@@ -459,10 +478,10 @@ class PatrolBridge:
         question = str(question or "").strip()
         if not question or len(question) > 500:
             return 400, {"ok": False, "message": "질문을 500자 이내로 입력하세요"}
-        if self._sim_running():
+        if not _using_external_llm() and self._sim_running():
             return 409, {
                 "ok": False,
-                "message": "Isaac Sim 실행 중에는 Q&A 를 쓸 수 없습니다. 시뮬레이션을 끈 뒤 다시 질문하세요",
+                "message": "로컬 LLM(Ollama)은 Isaac Sim 실행 중 사용할 수 없습니다. 외부 API(LLM_BASE_URL)를 쓰거나 시뮬레이션을 끈 뒤 질문하세요",
             }
         if not self._asking.acquire(blocking=False):
             return 409, {"ok": False, "message": "이전 질문에 답하는 중입니다"}

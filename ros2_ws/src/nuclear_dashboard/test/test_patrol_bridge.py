@@ -237,3 +237,16 @@ def test_bridge_summary_drum_detail_photo_security_and_ask(tmp_path):
     busy_bridge = PatrolBridge(log_dir=log_dir, busy_check=lambda: True)
     code_busy, payload_busy = busy_bridge.ask("확인할 곳은?")
     assert code_busy == 409 and payload_busy["ok"] is False
+
+
+def test_external_llm_ask_allowed_while_isaac_running(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
+    monkeypatch.setenv("LLM_MODEL", "gemini-2.5-flash")
+    bridge = PatrolBridge(
+        log_dir=tmp_path,
+        ask_fn=lambda _dir, q: {"ok": True, "answer": f"외부API:{q}", "unknown": [], "evidence": []},
+        busy_check=lambda: True,
+    )
+    code, payload = bridge.ask("A1 상태는?")
+    assert code == 200 and payload["ok"] is True
+    assert payload["answer"] == "외부API:A1 상태는?"

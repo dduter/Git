@@ -1,6 +1,7 @@
 """`/patrol/reasoner`: 순찰 중 판단기를 돌리고, 필요하면 매니저에 기존 RECHECK 명령을 보내는 ROS 2 노드."""
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 
 import rclpy
@@ -14,6 +15,18 @@ from .catalog import load_catalog
 from .engine import connect
 from .history import compare, describe
 from .live import CATALOG, LiveJudge
+from .wiki_compiler import AsyncWikiCompiler
+
+
+def _resolve_db_path(db_param: str, log_dir: Path) -> Path | None:
+    """`db_path` 파라미터 -> `NUCLEAR_DRUMS_DB` -> `log_dir/drums.db` -> `cwd/drums.db` 순으로 찾습니다."""
+    raw = db_param or os.environ.get("NUCLEAR_DRUMS_DB", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    for cand in (log_dir / "drums.db", Path.cwd() / "drums.db"):
+        if cand.is_file():
+            return cand
+    return None
 
 
 def _default_fleet_config_dir() -> Path | None:
@@ -50,9 +63,21 @@ class ReasonerNode(Node):
         self.declare_parameter("log_dir", "logs")
         self.declare_parameter("zones_file", "")
         self.declare_parameter("specs_file", "")
+        self.declare_parameter("db_path", "")
+        self.declare_parameter("auto_wiki", True)
+        self.declare_parameter("wiki_use_llm", False)
         log_dir = Path(str(self.get_parameter("log_dir").value))
         log_dir.mkdir(parents=True, exist_ok=True)
         self.decisions = log_dir / "patrol_kg_decisions.jsonl"
+        self.auto_wiki = bool(self.get_parameter("auto_wiki").value)
+        db_path = _resolve_db_path(str(self.get_parameter("db_path").value).strip(), log_dir)
+        self.wiki_compiler = AsyncWikiCompiler(
+            patrol_log_dir=log_dir,
+            db_path=db_path,
+            use_llm=bool(self.get_parameter("wiki_use_llm").value),
+            on_done=self._on_wiki_done,
+            on_error=self._on_wiki_error,
+        )
         catalog, zones_path, specs_path = _resolve_catalog(
             str(self.get_parameter("zones_file").value).strip(),
             str(self.get_parameter("specs_file").value).strip(),
@@ -72,7 +97,27 @@ class ReasonerNode(Node):
         self.create_subscription(String, "/patrol/manager/status", self._on_manager, 5)
         self.create_timer(0.5, lambda: self._report(self.judge.poll()))
         cat_desc = f"{zones_path.name} ({len(catalog.get('views', {}))} views)" if zones_path and not catalog.get("snapshot_only") else "snapshot_only"
-        self.get_logger().info(f"[KG] 실시간 판단기 준비: {self.judge.path} | catalog={cat_desc}")
+        self.get_logger().info(
+            f"[KG] 실시간 판단기 준비: {self.judge.path} | catalog={cat_desc} | auto_wiki={self.auto_wiki}"
+        )
+
+    def _on_wiki_done(self, res):
+        m = res.get("metrics") or {}
+        self._log(
+            event="WIKI_COMPILED",
+            mode=res.get("mode"),
+            output_dir=res.get("output_dir"),
+            contradictions=m.get("total_contradictions", 0),
+            llm_used=res.get("llm_used", 0),
+            reason=res.get("trigger_reason", ""),
+        )
+        self.get_logger().info(
+            f"[KG] 위키 자동 갱신 완료 ({res.get('mode')}): 모순 {m.get('total_contradictions', 0)}건 -> {res.get('output_dir')}"
+        )
+
+    def _on_wiki_error(self, exc):
+        self._log(event="WIKI_COMPILED", ok=False, error=f"{type(exc).__name__}: {exc}")
+        self.get_logger().warn(f"[KG] 위키 자동 갱신 실패 (순찰 판단은 계속 유지): {exc}")
 
     def _log(self, **entry):
         entry = {"timestamp_utc": datetime.now(timezone.utc).isoformat(), "run": self.judge.run, **entry}
@@ -119,6 +164,8 @@ class ReasonerNode(Node):
                     self.get_logger().warn(f"[KG] 지난 순찰 대비: {describe(change)}")
                 if history["compared"] and not history["changes"]:
                     self.get_logger().info("[KG] 지난 순찰 대비: 변화 없음")
+            if self.auto_wiki:
+                self.wiki_compiler.trigger(reason=str(data.get("mission_id") or "mission_end"))
 
     def _check_graph(self):
         """지식그래프를 갱신하고 이번 회차의 안전 검사 결과를 남깁니다. 실패해도 판정 · 재확인은 계속 돕니다."""
@@ -154,6 +201,8 @@ def main(args=None):
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if hasattr(node, "wiki_compiler"):
+            node.wiki_compiler.wait(timeout=3.0)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
