@@ -97,7 +97,7 @@ controller_server:
       max_vel_y: 0.0
       max_vel_theta: 0.90
       min_speed_xy: 0.0
-      max_speed_xy: 0.45
+      max_speed_xy: 0.60
       min_speed_theta: 0.0
       acc_lim_x: 0.55
       acc_lim_y: 0.0
@@ -333,7 +333,7 @@ collision_monitor:
       enabled: True
     PolygonSlowdown:
       type: "polygon"
-      points: "[[0.90, 0.40], [0.90, -0.40], [0.52, -0.40], [0.52, 0.40]]"
+      points: "[[1.10, 0.40], [1.10, -0.40], [0.52, -0.40], [0.52, 0.40]]"
       action_type: "slowdown"
       min_points: 6
       slowdown_ratio: 0.65

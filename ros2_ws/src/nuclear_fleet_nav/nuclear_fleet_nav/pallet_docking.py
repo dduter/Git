@@ -130,6 +130,54 @@ def corridor_walls(points_uv: np.ndarray, half_length: float = 1.35) -> Optional
     return float(np.mean(slopes)), float(np.mean(offsets))
 
 
+def airlock_entry_frame(points_uv: np.ndarray) -> Optional[Tuple[float, float, float]]:
+    """닫힌 반대편 셔터의 면과 양옆 내벽의 간격으로 에어록 중심과 축을 구합니다."""
+    u, v = points_uv.T
+    # 3 m 에어록의 반대편 문 안쪽 면은 중심에서 1.40 m. AMCL 오차만큼 탐색 범위를 둡니다.
+    indices = np.flatnonzero((u > 0.45) & (u < 2.45) & (np.abs(v) < 3.2))
+    if len(indices) < 12:
+        return None
+    points = points_uv[indices]
+    breaks = (np.diff(indices) > 1) | (np.linalg.norm(np.diff(points, axis=0), axis=1) > 0.12)
+    segments = list(np.split(points, np.flatnonzero(breaks) + 1))
+    matches = []
+    while segments:
+        segment = segments.pop()
+        if len(segment) < 12:
+            continue
+        du, dv = segment[-1] - segment[0]
+        span = math.hypot(du, dv)
+        if span < 0.05:
+            continue
+        delta = segment - segment[0]
+        residual = np.abs(delta[:, 0] * dv - delta[:, 1] * du) / span
+        corner = int(np.argmax(residual))
+        if residual[corner] > 0.075:
+            segments.extend((segment[:corner + 1], segment[corner:]))
+            continue
+        # 폭 1.96 m 셔터가 충분히 보일 때만 방향을 잽니다.
+        if not 1.2 < span < 2.04 or abs(du) > 0.45 * abs(dv):
+            continue
+        slope, _ = np.polyfit(segment[:, 1], segment[:, 0], 1)
+        yaw = -math.atan(slope)
+        c, s = math.cos(yaw), math.sin(yaw)
+        along, across = c * u + s * v, -s * u + c * v
+        face = np.median(c * segment[:, 0] + s * segment[:, 1])
+        edge = -s * segment[:, 0] + c * segment[:, 1]
+        # 셔터 양끝에서 앞쪽으로 이어지는 내벽을 확인합니다. 가려진 셔터 끝을 중심으로 쓰지 않습니다.
+        inside = (along > face - 2.65) & (along < face - 0.12)
+        centers = []
+        for endpoint, side in ((edge.min(), -1), (edge.max(), 1)):
+            wall = inside & (np.abs(across - endpoint) < 0.10)
+            if wall.sum() >= 8 and np.ptp(along[wall]) > 0.8:
+                centers.append(float(np.median(across[wall])) - side * 0.99)
+        if not centers or np.ptp(centers) > 0.15:
+            continue
+        lateral = float(np.mean(centers))
+        matches.append(to_frame((0.0, 0.0, yaw), (face - 1.40, lateral)) + (yaw,))
+    return matches[0] if len(matches) == 1 else None
+
+
 def corridor_gap_center(
     points_uv: np.ndarray,
     u_min: float = -1.75,
