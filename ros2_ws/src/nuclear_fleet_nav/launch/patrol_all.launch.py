@@ -106,7 +106,7 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("use_rviz", default_value="false"),
             DeclareLaunchArgument("auto_start", default_value="false", description="뜨자마자 순찰 자동 시작"),
             DeclareLaunchArgument("require_facility_estop", default_value="false", description="중앙 매니저와 통합 운용 시 true"),
-            DeclareLaunchArgument("continuous_patrol", default_value="false"),
+            DeclareLaunchArgument("continuous_patrol", default_value="true"),
             DeclareLaunchArgument("default_laps", default_value="1"),
             DeclareLaunchArgument("facility_zones_file", default_value="facility_zones.yaml"),
             DeclareLaunchArgument("inspector", default_value="true"),
