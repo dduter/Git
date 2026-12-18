@@ -171,6 +171,17 @@ def test_storage_drum_radiation_catches_demo_anomaly_without_neighbor_false_alar
     assert not q1_leak["ok"] and q1_leak["alert_type"] == "QUARANTINE_OVERPACK_HIGH_DOSE"
 
 
+def test_airlock_entry_uses_shutter_and_inner_wall_with_partial_occlusion():
+    # 반대편 셔터 오른쪽 35 cm가 가려지고 AMCL 축이 어긋난 북쪽 접근.
+    frame = (-0.55, -1.50, -0.22)
+    wall = np.column_stack((np.linspace(-1.3, 1.39, 70), np.full(70, -0.99)))
+    door = np.column_stack((np.full(100, 1.40), np.linspace(-0.99, 0.64, 100)))
+    points = np.array([dock.to_frame(frame, p) for p in np.vstack((wall, door))])
+    assert dock.airlock_entry_frame(points) == pytest.approx(frame, abs=0.04)
+    assert dock.airlock_entry_frame(points[len(wall):]) is None
+    assert dock.airlock_entry_frame(points[:len(wall)]) is None
+
+
 def test_corridor_gap_center_recovers_amcl_lateral_drift_and_occluded_wall():
     from nuclear_fleet_nav import pallet_docking as dock
 

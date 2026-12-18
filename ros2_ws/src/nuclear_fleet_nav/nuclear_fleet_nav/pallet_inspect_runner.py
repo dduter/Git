@@ -41,6 +41,7 @@ STAND_M = DRUM_RADIUS_M + FRONT_VIEW_DIST_M + CAMERA_FORWARD_M
 NAV_BACKOFF_M = 0.06      # Nav2 목표는 살짝 뒤로 (벽·맞은편 팔레트 간섭 방지)
 PRE_DOCK_M = 0.06         # 마지막 직진 구간
 FRONT_STOP_M, REAR_STOP_M, SIDE_M = 0.42, 0.52, 0.30
+AIRLOCK_SCAN_STALE_ABORT_S = 10.0     # 에어록 통과 중 스캔이 이만큼(벽시계) 안 오면 포기 (순찰 LiDAR 감시 10 s 와 같음)
 MID_SIDES = ("MID_N", "MID_S")
 AISLE_VIEW_RANGE_M = (0.86, 1.30)
 AISLE_MAX_VIEW_ANGLE_RAD = math.radians(20.0)
@@ -220,6 +221,9 @@ class PalletInspectRunner:
         now_sim = getattr(node, "_now_sec", time.monotonic)
         t0_sim, max_wait = now_sim(), float(getattr(node, "yield_max_wait_sec", float("inf")))
         evaluate = getattr(node, "_eval_forklift_yield", None)     # 위치 끊김 · 임무 레인 잠금 · 지게차 정지를 같은 규칙으로
+        zone_budget = getattr(node, "_zone_yield_budget", None)     # 같은 보관 구역에서 이미 기다린 시간과 합쳐 상한을 셈
+        budget = zone_budget(getattr(self._target, "zone_id", None)) if callable(zone_budget) else {"spent": 0.0}
+        spent_before = float(budget.get("spent", 0.0))
         while self._allowed(goal_handle):
             if callable(evaluate):
                 decision = evaluate(next_wp=self._target)
@@ -234,7 +238,7 @@ class PalletInspectRunner:
             if not alerted and time.monotonic() - t0 > node.yield_wait_limit_sec:
                 alerted = True
                 node._publish_patrol_alert("LANE_BLOCKED", self._target.zone_id, "HIGH", f"지게차 대기 중: {decision.reason}")
-            waited = now_sim() - t0_sim
+            waited = spent_before + max(0.0, now_sim() - t0_sim)
             if waited > max_wait:
                 node._yield_timeout = {"zone_id": getattr(self._target, "zone_id", "UNKNOWN"), "reason": decision.reason, "waited_sec": round(waited, 1)}
                 node.get_logger().warn(
@@ -244,6 +248,7 @@ class PalletInspectRunner:
             time.sleep(0.1)
         if reason is None:
             return 0.0
+        budget["spent"] = spent_before + max(0.0, now_sim() - t0_sim)
         node.get_logger().info("[YIELD] 직접 주행 재개" if self._allowed(goal_handle) else "[YIELD] 대기 중단")
         return time.monotonic() - t0
 
@@ -521,15 +526,32 @@ class PalletInspectRunner:
             odom = self.odom_pose()
             if not self._turn_to((odom[0] + math.cos(frame[2]), odom[1] + math.sin(frame[2])), goal_handle):
                 return False
-        end, seen = time.monotonic() + 90.0, 0.0
-        while time.monotonic() < end and self._allowed(goal_handle):
-            end += self._yield_forklift(goal_handle)
+        # 제한 시간은 시뮬레이션 시각으로 셉니다: 실시간 배율이 0.2 면 벽시계 90 s 는 시뮬레이션 18 s 라 문 앞에서 끊겼습니다.
+        now_sim = getattr(self.node, "_now_sec", time.monotonic)
+        end, seen, why, stale_since = now_sim() + 90.0, 0.0, "정지 · 취소", None
+        entry_aligned = False
+        while self._allowed(goal_handle):
+            if now_sim() >= end:
+                why = "시간 초과 (시뮬레이션 90 s)"
+                break
+            t_yield = now_sim()
+            if self._yield_forklift(goal_handle) > 0.0:
+                end += now_sim() - t_yield
             if not self._allowed(goal_handle):
                 break
             with self._lock:
                 scan = self._scan
             if scan is None or time.monotonic() - scan[0] > 1.0:
-                break
+                # 시뮬레이션이 느려 스캔이 늦으면 멈춰 서서 기다립니다 (예전에는 바로 포기 -> 순찰 실패).
+                # 오래 끊기면 포기하고, 그 전에 순찰 안전 감시(LiDAR 10 s)가 정지시킵니다.
+                self._stop()
+                stale_since = time.monotonic() if stale_since is None else stale_since
+                if time.monotonic() - stale_since > AIRLOCK_SCAN_STALE_ABORT_S:
+                    why = f"LiDAR 스캔 {AIRLOCK_SCAN_STALE_ABORT_S:.0f} s 끊김"
+                    break
+                time.sleep(0.05)
+                continue
+            stale_since = None
             odom = self.odom_pose()
             u, v = dock.from_frame(frame, odom[:2])
             psi = dock.wrap(odom[2] - frame[2])
@@ -537,17 +559,24 @@ class PalletInspectRunner:
             if scan[0] > seen:
                 seen = scan[0]
                 points = np.array([dock.to_frame((u, v, psi), p) for p in scan[1]]).reshape(-1, 2)
+                entry = (dock.airlock_entry_frame(points)
+                         if exit_u is None and not entry_aligned and u < -1.8 else None)
                 walls = dock.corridor_walls(points)
-                if walls is not None:
+                if entry is not None:
+                    cx, cy = dock.to_frame(frame, entry[:2])
+                    frame = (cx, cy, dock.wrap(frame[2] + entry[2]))
+                    entry_aligned = True
+                    self.node.get_logger().info(f"[AIRLOCK] 셔터·내벽 기준 진입 정렬: 횡보정 {entry[1]:+.2f} m")
+                elif walls is not None:
                     cx, cy = dock.to_frame(frame, (0.0, 0.5 * walls[1]))
                     frame = (cx, cy, dock.wrap(frame[2] + 0.5 * walls[0]))
-                elif u < -1.35:
+                elif not entry_aligned and u < -1.35:
                     gap_v = dock.corridor_gap_center(points)
                     if gap_v is not None:
                         step_v = max(-0.25, min(0.25, 0.5 * gap_v))
                         cx, cy = dock.to_frame(frame, (0.0, step_v))
                         frame = (cx, cy, frame[2])
-                if exit_u is None:
+                if exit_u is None and entry is None:
                     face = points[(np.abs(points[:, 1]) < 0.6) & (points[:, 0] > 0.8) & (points[:, 0] < 2.2), 0]
                     if len(face) >= 20:
                         door_u = float(np.median(face))
@@ -569,6 +598,7 @@ class PalletInspectRunner:
                     self._stop()
                     return True
             if self._obstacle(1.0):
+                why = "앞 장애물"
                 break
             if u < -1.80 and abs(v) > 0.12:
                 # 문틀(u=-1.5) 밖에서 중심선(v=0)으로 먼저 붙습니다 (AMCL 횡방향 오차 보정).
@@ -581,7 +611,7 @@ class PalletInspectRunner:
             self._cmd(speed, max(-0.4, min(0.4, 1.5 * steer)))
             time.sleep(0.05)
         self._stop()
-        self.node.get_logger().warn(f"[AIRLOCK] 통과 주행 중단: u={u:.2f} m, 방향 {yaw_map:+.2f} rad")
+        self.node.get_logger().warn(f"[AIRLOCK] 통과 주행 중단 ({why}): u={u:.2f} m, 방향 {yaw_map:+.2f} rad")
         return False
 
     # --- 촬영과 판독 ----------------------------------------------------------

@@ -62,6 +62,45 @@ def test_pulloff_not_frozen_when_forklift_is_stopped(planner):
     assert stopped.should_yield is False and stopped.reason == "PULLOFF_EVACUATION"
 
 
+def test_pulloff_goes_to_airlock_side_safe_zone_unless_forklift_is_between(planner):
+    q1, a_zone = (33.85, 3.0), (33.85, 14.82)
+    # 지게차가 차폐벽 밖(팔레트 집는 곳 · 차폐문 앞 정렬 구간)이면 격리는 Q_SAFE, 청정은 HOME 에서 기다림 (동쪽 끝으로 가지 않음)
+    for fk in (ARM2_PICK, (25.0, 3.6), None):
+        p = planner.select_pulloff_point(q1, fk)
+        assert (p.x, p.y) == pytest.approx(planner.q_safe_xy)
+    for fk in (ARM2_PICK, (25.0, 15.6)):
+        p = planner.select_pulloff_point(a_zone, fk)
+        assert (p.x, p.y) == pytest.approx(planner.home_safe_xy)
+    # 지게차가 이미 같은 레인 안에서 순찰 로봇과 세이프존 사이에 있으면 정면으로 만나지 않게 동쪽 포켓
+    p = planner.select_pulloff_point(q1, (30.0, 3.0))
+    assert p.x == pytest.approx(planner.east_safe_x)
+    # 다른 레인에 있는 지게차는 상관없음
+    p = planner.select_pulloff_point(q1, (30.0, 14.82))
+    assert (p.x, p.y) == pytest.approx(planner.q_safe_xy)
+
+
+def test_quarantine_to_clean_crossing_when_forklift_is_far(planner):
+    inside = planner.airlock_inside_xy
+    ex, ey = planner.airlock_north_wait_xy
+    north_exit = PatrolWaypoint("AIRLOCK", ex, ey, 1.5708, "CLEAN")
+    kw = dict(next_wp=north_exit, active_forklift_lanes=["CLEAN"])
+    # 지게차가 청정 A 칸(북쪽 깊은 곳)에 있으면 에어록 안에서도, 출구를 막 나서면서도 계속 나감
+    for p in (inside, (ex, ey - 0.03), (ex, ey + 0.3)):
+        yld = planner.evaluate_forklift_yield(p, (33.85, 24.65), forklift_carrying=True, **kw)
+        assert yld.should_yield is False and yld.reason == "CROSSING_TO_HOME"
+    # 지게차가 청정 차폐문 근처 · 출구 근처 레인 안 · 차폐문에 다가오는 중이면 에어록 안에서 기다림
+    for fk in (planner.clean_gate_xy, (31.5, 14.82), (21.0, 15.6)):
+        assert planner.evaluate_forklift_yield(inside, fk, forklift_carrying=True, **kw).should_yield is True
+    # 지게차 위치를 모르면 건너지 않음
+    assert planner.evaluate_forklift_yield(inside, None, **kw).should_yield is True
+    # 청정 -> 격리는 예전 그대로: 지게차가 격리 레인에 있어도 에어록 남쪽 출구(세이프존)까지는 나감
+    sx, sy = planner.airlock_south_wait_xy
+    south_exit = PatrolWaypoint("AIRLOCK", sx, sy, -1.5708, "QUARANTINE")
+    assert planner.evaluate_forklift_yield(
+        inside, (33.0, 3.0), next_wp=south_exit, active_forklift_lanes=["QUARANTINE"], forklift_carrying=True
+    ).should_yield is False
+
+
 # ---- 내비게이터 (rclpy 필요) ----
 
 class _Clock:
@@ -140,6 +179,52 @@ def test_yield_wait_gives_up_after_max_sim_time(nav):
     assert ok is False
     assert nav._yield_timeout["zone_id"] == "Q1" and "QUARANTINE" in nav._yield_timeout["reason"]
     assert budget["spent"] > nav.yield_max_wait_sec
+
+
+def test_after_north_exit_evacuates_home_while_clean_is_locked(nav):
+    driven = []
+    nav._drive_to_waypoint = lambda wp, handle, allow_retreat_interrupt=True, **kw: driven.append(wp) or True
+    nav.patrol_xy = nav.planner.airlock_north_wait_xy
+    nav.safety.is_forklift_odom_stale = lambda now: False
+    nav.forklift_xy, nav.forklift_carrying = (33.85, 24.65), True
+    _set_lanes(nav, "CLEAN")
+    assert nav._evacuate_home_if_clean_locked(object()) is True
+    assert (driven[-1].x, driven[-1].y) == pytest.approx(nav.planner.home_safe_xy)
+    assert driven[-1].zone_id == "YIELD_PULLOFF"
+    # 청정 레인이 비었으면 그대로 다음 구역으로
+    driven.clear()
+    nav.forklift_xy, nav.forklift_carrying = (10.3, 4.85), False
+    _set_lanes(nav)
+    assert nav._evacuate_home_if_clean_locked(object()) is False and driven == []
+
+
+def test_yield_wait_accumulates_per_storage_zone(nav):
+    from types import SimpleNamespace
+
+    # 같은 구역(Q2) 안 웨이포인트는 대기 누적을 함께 씀, 에어록 같은 전환 웨이포인트는 따로
+    b1 = nav._zone_yield_budget("Q2_EXIT_REAR")
+    assert nav._zone_yield_budget("Q2_INTER_OVERPACK") is b1 and nav._zone_yield_budget("Q2") is b1
+    assert nav._zone_yield_budget("Q1_AISLE_SOUTH") is not b1
+    assert nav._zone_yield_budget("AIRLOCK_INSIDE") is not nav._zone_yield_budget("AIRLOCK_INSIDE")
+
+    # Q2 에서 이미 110 s 기다렸으면 다음 웨이포인트에서는 10 s 남짓만 더 기다리고 보류
+    b1["spent"] = 110.0
+    nav._now_sec = _Clock(step=2.0)
+    nav.forklift_xy, nav.patrol_xy, nav._yield_timeout = None, AIRLOCK_SOUTH, None
+    nav.forklift_unknown_lock_ttl_sec = 1e9
+    _set_lanes(nav, "QUARANTINE")
+    wp = PatrolWaypoint("Q2_INTER_OVERPACK", 38.0, 3.0, 0.0, "QUARANTINE")
+    ok = nav._wait_out_forklift_yield(
+        wp, SimpleNamespace(is_cancel_requested=False),
+        allow_retreat_interrupt=True, allow_yield_pulloff=False, budget=b1,
+    )
+    assert ok is False and 120.0 < nav._yield_timeout["waited_sec"] < 126.0
+
+    # 보류하면 그 구역의 누적은 지워져 다시 시도할 때 상한을 새로 셈
+    route = nav.planner.build_route(["Q2"], nav.patrol_xy, include_rear_aisle=False)
+    i = next(k for k, w in enumerate(route) if w.zone_id == "Q2")
+    nav._defer_after_yield_timeout(route, i, None, [], {}, [], False)
+    assert nav._zone_yield_budget("Q2")["spent"] == 0.0
 
 
 def test_defer_then_skip_blocked_lane(nav):

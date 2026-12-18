@@ -90,6 +90,9 @@ class PatrolPlanner:
         # 매니저의 임무 레인 잠금(active_lanes)은 지게차가 그 레인 안(차폐벽 동쪽)에 있거나, 그 레인 차폐문에서 이 거리 안으로
         # 다가왔을 때만 적용합니다. 임무 전체 기간(도크에서 오버팩을 집는 동안 등)으로 잠그면 순찰이 무한히 밀립니다.
         self.lane_lock_approach_m: float = 8.0
+        # 격리 -> 청정: 청정 레인이 잠겨 있어도 지게차가 에어록 북쪽 출구 · 청정 차폐문에서 이만큼 떨어져 있으면
+        # 출구를 건너 HOME_SAFE 에서 기다립니다 (에어록 안에서 하염없이 기다리지 않게)
+        self.crossing_clear_m: float = 10.0
 
         # Patrol Airlock & ALARA safe points
         pcfg = facility_zones.get("robots", {}).get("patrol_carter", {})
@@ -171,22 +174,37 @@ class PatrolPlanner:
         patrol_xy: Tuple[float, float],
         forklift_xy: Optional[Tuple[float, float]] = None,
     ) -> PatrolWaypoint:
-        """지게차 반대 방향(서쪽 또는 동쪽)의 지게차 경로 밖 안전 대피 웨이포인트를 선택합니다 (갇힘·차폐벽 침범 방지)."""
+        """지게차 경로 밖 안전 대피 웨이포인트를 고릅니다.
+
+        기본은 에어록 쪽 세이프존입니다 (격리 레인 Q_SAFE, 청정 레인 HOME_SAFE). 지게차가 이미 차폐벽 안 같은 레인에서
+        순찰 로봇과 세이프존 사이(서쪽)에 있을 때만 동쪽 끝 포켓으로 갑니다 (서쪽으로 가면 지게차와 정면으로 만남).
+        지게차가 아직 차폐벽 밖이면 세이프존까지 갈 시간이 있습니다 (차폐문 근처에서 만나면 지게차가 서고,
+        evaluate_forklift_yield 의 forklift_stopped 로 순찰 로봇은 계속 빠집니다)."""
         px, py = float(patrol_xy[0]), float(patrol_xy[1])
         p_lane = self.classify_lane(px, py)
         if p_lane == "CROSS_AISLE":
             sx, sy = self.yield_standoff_points["CROSS_AISLE"]
             return PatrolWaypoint("YIELD_PULLOFF", sx, sy, -math.pi / 2.0, "CROSS_AISLE", is_transition=True, patrol_only=True)
+
+        def forklift_between(west_x: float) -> bool:
+            if forklift_xy is None:
+                return False
+            fx, fy = float(forklift_xy[0]), float(forklift_xy[1])
+            return (
+                fx >= self.east_storage_x_min - 1.0          # 차폐문을 지나 레인에 들어옴 (포크 끝이 문틀에 걸린 경우 포함)
+                and self.classify_lane(fx, fy) == p_lane
+                and fx < px - 0.5
+                and px > west_x + 3.0
+            )
+
         if p_lane == "QUARANTINE":
             west_xy = self.q_safe_xy
             east_xy = (self.east_safe_x, self.q_safe_xy[1])
-            use_east = forklift_xy is not None and float(forklift_xy[0]) < (px - 0.5) and px > (west_xy[0] + 3.0)
-            sx, sy = east_xy if use_east else west_xy
+            sx, sy = east_xy if forklift_between(west_xy[0]) else west_xy
             return PatrolWaypoint("YIELD_PULLOFF", sx, sy, math.pi / 2.0, "QUARANTINE", is_transition=True, patrol_only=True)
         west_xy = self.home_safe_xy
         east_xy = (self.east_safe_x, self.clean_rear_safe_y)
-        use_east = forklift_xy is not None and float(forklift_xy[0]) < (px - 0.5) and px > (west_xy[0] + 3.0)
-        sx, sy = east_xy if use_east else west_xy
+        sx, sy = east_xy if forklift_between(west_xy[0]) else west_xy
         return PatrolWaypoint("YIELD_PULLOFF", sx, sy, math.pi, "CLEAN", is_transition=True, patrol_only=True)
 
     def build_return_home_route(self, current_xy: Tuple[float, float]) -> List[PatrolWaypoint]:
@@ -325,6 +343,27 @@ class PatrolPlanner:
         gate = self.clean_gate_xy if lane == "CLEAN" else self.quarantine_gate_xy
         return fx < self.east_storage_x_min and math.hypot(fx - gate[0], fy - gate[1]) <= self.lane_lock_approach_m
 
+    def airlock_north_crossing_clear(self, forklift_xy: Optional[Tuple[float, float]]) -> bool:
+        """에어록 북쪽 출구(청정 레인 위, 청정 차폐문에서 약 1.8 m)를 건너 HOME_SAFE 로 가도 되는지.
+
+        지게차 위치를 알고, 출구와 청정 차폐문 모두에서 crossing_clear_m 이상 떨어져 있어야 합니다."""
+        if not self.has_patrol_airlock or forklift_xy is None:
+            return False
+        fx, fy = float(forklift_xy[0]), float(forklift_xy[1])
+        ex, ey = self.airlock_north_wait_xy
+        gx, gy = self.clean_gate_xy
+        return math.hypot(fx - ex, fy - ey) >= self.crossing_clear_m and math.hypot(fx - gx, fy - gy) >= self.crossing_clear_m
+
+    def is_airlock_north_crossing(self, patrol_xy: Tuple[float, float], next_wp: Optional[PatrolWaypoint]) -> bool:
+        """에어록 안(또는 북쪽 출구)에서 북쪽 출구로 나가는 중인지."""
+        if not self.has_patrol_airlock or next_wp is None:
+            return False
+        ex, ey = self.airlock_north_wait_xy
+        if math.hypot(next_wp.x - ex, next_wp.y - ey) > 0.5:
+            return False
+        px, py = float(patrol_xy[0]), float(patrol_xy[1])
+        return abs(px - ex) <= 1.0 and (self.airlock_inside_xy[1] - 0.5) <= py <= (ey + 0.5)
+
     def evaluate_forklift_yield(
         self,
         patrol_xy: Tuple[float, float],
@@ -358,6 +397,11 @@ class PatrolPlanner:
                 if p_lane == self.classify_lane(fx0, fy0) and math.hypot(px - fx0, py - fy0) <= 1.8:
                     return YieldDecision(True, "YIELD_CLOSE_DURING_PULLOFF", standoff_xy=(next_wp.x, next_wp.y))
             return YieldDecision(False, "PULLOFF_EVACUATION")
+
+        # 격리 -> 청정 건너가기: 지게차가 출구 · 청정 차폐문에서 멀면 에어록 북쪽 출구로 나갑니다.
+        # 나간 뒤 청정 레인이 여전히 잠겨 있으면 내비게이터가 곧바로 HOME_SAFE 로 대피시켜 거기서 기다립니다.
+        if self.is_airlock_north_crossing(patrol_xy, next_wp) and self.airlock_north_crossing_clear(forklift_xy):
+            return YieldDecision(False, "CROSSING_TO_HOME")
 
         if forklift_xy is not None:
             fx, fy = forklift_xy

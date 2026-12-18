@@ -22,6 +22,10 @@ controller_server:
     FollowPath:
       transform_tolerance: 1.5
       xy_goal_tolerance: 0.28
+      # Q2 정체 때 전진 0 m/s, 회전 0.06 rad/s 후보는 바퀴를 거의 움직이지 못했다.
+      # DWB는 선속도와 각속도가 모두 하한보다 작은 후보만 제외한다.
+      min_speed_xy: 0.04
+      min_speed_theta: 0.10
 
 local_costmap:
   local_costmap:

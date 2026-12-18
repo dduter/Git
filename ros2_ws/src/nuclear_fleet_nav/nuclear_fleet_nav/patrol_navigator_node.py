@@ -183,6 +183,8 @@ class PatrolNavigatorNode(Node):
         self._forklift_unknown_since: Optional[float] = None    # 지게차 위치를 잃은 시각 (ROS 시계)
         self._forklift_unknown_lock_dropped: bool = False
         self._yield_timeout: Optional[Dict[str, Any]] = None     # 양보 대기 상한을 넘은 구역 (미션 루프가 보류 처리)
+        # 보관 구역별 양보 대기 누적 (시뮬레이션 초): 구역 안 웨이포인트를 옮겨 가며 짧게 여러 번 기다려도 합쳐서 상한을 셉니다
+        self._yield_spent_by_zone: Dict[str, Dict[str, float]] = {}
         self._forklift_active_lanes: Tuple[str, ...] = ()
         self._forklift_lanes_t: float = 0.0
         self.current_zone_hint: str = "HOME"
@@ -790,7 +792,15 @@ class PatrolNavigatorNode(Node):
             yaw = math.copysign(math.pi / 2.0, wp.y - center[1])
             exit_u = abs(wp.y - center[1])
         self.current_zone_hint = wp.zone_id
-        return self.pallet_runner.cross_airlock(center, yaw, goal_handle, exit_u)
+        # 에어록 구간 실패는 순찰 전체 중단(ABORT)이라 문 안에 선 채로 끝납니다: 정지 · 취소가 아니면 한 번 더 시도합니다.
+        for attempt in range(2):
+            if self.pallet_runner.cross_airlock(center, yaw, goal_handle, exit_u):
+                return True
+            if (attempt or goal_handle.is_cancel_requested or self.safety.is_motion_blocked()[0]
+                    or self._pending_retreat_reason or self._yield_timeout is not None):
+                break
+            self.get_logger().warn(f"[AIRLOCK] {wp.zone_id} 통과 주행 다시 시도")
+        return False
 
     def _expected_spawn_xy(self) -> Tuple[float, float]:
         carter_cfg = self.facility_zones.get("robots", {}).get("patrol_carter", {})
@@ -1095,7 +1105,7 @@ class PatrolNavigatorNode(Node):
             return False
         if not allow_retreat_motion and self._yield_timeout is not None:
             return False        # 양보 대기 상한을 넘은 구역: 미션 루프가 보류 처리할 때까지 그 구역의 다음 주행을 하지 않음
-        yield_budget: Dict[str, float] = {"spent": 0.0}
+        yield_budget = self._zone_yield_budget(wp.zone_id)
 
         # 기동 직후 AMCL 초기 동기화(map -> odom) 완료 대기: 첫 목표(A1_REAR 등) 조기 실패 방지
         if self.wait_for_sim_ready and not self._amcl_synced:
@@ -1212,6 +1222,37 @@ class PatrolNavigatorNode(Node):
         self._audit("SAFE_RETREAT_END", target_name, f"reason={reason} ok={ok}")
         return ok
 
+    def _yield_zone_key(self, zone_id: Optional[str]) -> Optional[str]:
+        """웨이포인트 이름(Q2_EXIT_REAR 등)이 속한 보관 구역(A · B · Q1 · Q2). 전환 웨이포인트(에어록 등)는 None."""
+        zid = str(zone_id or "")
+        for z in self.planner.zone_waypoints:
+            if zid == z or zid.startswith(z + "_"):
+                return z
+        return None
+
+    def _zone_yield_budget(self, zone_id: Optional[str]) -> Dict[str, float]:
+        """보관 구역이면 그 구역이 함께 쓰는 대기 누적, 아니면 이번 주행만의 새 누적."""
+        key = self._yield_zone_key(zone_id)
+        if key is None:
+            return {"spent": 0.0}
+        return self._yield_spent_by_zone.setdefault(key, {"spent": 0.0})
+
+    def _evacuate_home_if_clean_locked(self, goal_handle: _MissionHandle) -> bool:
+        """에어록 북쪽 출구(청정 레인 위)로 나왔는데 청정 레인이 지게차로 잠겨 있으면 HOME_SAFE 로 비켜 거기서 기다립니다.
+
+        출구는 청정 차폐문 바로 옆이라 지게차가 드나드는 길입니다. 다음 구역 점검(직접 점검은 제자리에서 양보)으로
+        넘어가기 전에 길에서 빠집니다. 대피했으면 True."""
+        p = self.planner
+        probe = PatrolWaypoint("CLEAN_LANE", p.cross_aisle_x + 3.0, p.clean_lane_y, 0.0, "CLEAN")
+        yld = self._eval_forklift_yield(next_wp=probe)
+        if not yld.should_yield:
+            return False
+        hx, hy = p.home_safe_xy
+        self.get_logger().info(f"[YIELD] 에어록 북쪽 출구에서 청정 레인 잠금({yld.reason}) -> HOME_SAFE({hx:.2f}, {hy:.2f}) 에서 대기")
+        self._audit("CROSSING_TO_HOME", "HOME_SAFE", yld.reason)
+        pull = PatrolWaypoint("YIELD_PULLOFF", hx, hy, 0.0, "CLEAN", is_transition=True, patrol_only=True)
+        return self._drive_to_waypoint(pull, goal_handle, allow_yield_pulloff=False)
+
     def _defer_after_yield_timeout(
         self,
         route: List[PatrolWaypoint],
@@ -1240,6 +1281,7 @@ class PatrolNavigatorNode(Node):
         blocked_lanes = {self.planner.zone_waypoints[z].lane for z in targets if z in self.planner.zone_waypoints}
         targets += [z for z in remaining if z not in targets and self.planner.zone_waypoints[z].lane in blocked_lanes]
         for z in targets:
+            self._yield_spent_by_zone.pop(z, None)          # 다시 시도할 때는 상한을 새로 셈
             if z in remaining:
                 remaining.remove(z)
             n = defer_counts.get(z, 0)
@@ -1306,6 +1348,7 @@ class PatrolNavigatorNode(Node):
                 self._audit("PATROL_START", self.current_zone_hint, f"mission={handle.mission_id} targets={zones}")
 
                 self._yield_timeout = None
+                self._yield_spent_by_zone = {}
                 include_rear = self.pallet_runner is None
                 deferred: List[str] = []            # 양보 대기 상한을 넘어 뒤로 미룬 구역 (남은 구역을 다 돈 뒤 다시)
                 defer_counts: Dict[str, int] = {}
@@ -1443,6 +1486,8 @@ class PatrolNavigatorNode(Node):
                                 summary=f"AIRLOCK_DOOR_UNCONFIRMED: {why}", mission_state="FAILED", success=False,
                             )
                             return
+                        if wp.zone_id == "AIRLOCK_NORTH_EXIT":
+                            self._evacuate_home_if_clean_locked(handle)
 
                     # 보관 구역 점검 (/patrol/inspector 위임)
                     if not wp.is_transition and wp.zone_id in ("A", "B") and self.pallet_runner is not None:
