@@ -25,11 +25,62 @@ LineControl · ForkliftDispatch 는 rclpy 없이 씁니다 (test/test_intake_lin
 from __future__ import annotations
 
 import json
+import math
 import threading
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+import time
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 DONE_STAGES = ("exited", "lost", "palletized", "packed")
 GRADES = ("A", "B")
+PATROL_LANE_HOLD_MAX_S = 75.0
+
+
+def patrol_occupied_storage_lanes(
+    facility_zones: Dict,
+    patrol_xy: Optional[Sequence[float]],
+    *,
+    patrol_fsm: str = "PATROLLING",
+) -> Set[str]:
+    """순찰 로봇(Nova Carter)이 현재 점유 중이어서 지게차 신규 진입을 잠시 보류해야 하는 보관 구역 레인(`CLEAN` | `QUARANTINE`).
+
+    - 에어록 내부, 청정 구역 북쪽 뒤통로·대기점(`y >= 25.0` 또는 `HOME_SAFE`), 격리 안전 포켓(`Q_SAFE` 대기 중)은
+      지게차 주행 동선과 완전히 분리되어 있으므로 잠그지 않습니다.
+    """
+    if patrol_xy is None or len(patrol_xy) < 2:
+        return set()
+    px, py = float(patrol_xy[0]), float(patrol_xy[1])
+    fac = (facility_zones or {}).get("facility") or {}
+    central_wall_x = float(fac.get("central_wall_x_m", 27.60))
+    if px < central_wall_x - 0.50:
+        return set()
+
+    divider_y = float(fac.get("storage_divider_y_m", 11.52))
+    pcfg = ((facility_zones or {}).get("robots") or {}).get("patrol_carter") or {}
+    home_safe = tuple(map(float, pcfg.get("home_safe_xy") or pcfg.get("spawn_xyz", (29.00, 26.45))[:2]))
+    q_safe = tuple(map(float, pcfg.get("q_safe_xy", (29.20, 6.20))))
+    airlock_in = tuple(map(float, pcfg.get("airlock_inside_xy", (29.20, divider_y))))
+    east_inner_x = float((fac.get("bounds_m") or {}).get("x_max", 43.20)) - float(fac.get("shielding_wall_thickness_m", 0.80))
+    q_safe_east = (min(east_inner_x - 1.0, 41.40), q_safe[1])
+
+    # 에어록 통로 내부는 양쪽 지게차 동선과 물리적으로 격리됨
+    if abs(px - airlock_in[0]) <= 1.05 and abs(py - airlock_in[1]) <= 2.35:
+        return set()
+
+    fsm_up = str(patrol_fsm or "").upper()
+    if py < divider_y:
+        # 격리 안전 대피 포켓(Q_SAFE 서쪽/동쪽)에 정차 대기 중이면 지게차 통과 허용
+        at_q_pocket = (
+            math.hypot(px - q_safe[0], py - q_safe[1]) <= 0.95
+            or math.hypot(px - q_safe_east[0], py - q_safe_east[1]) <= 0.95
+        )
+        if at_q_pocket and fsm_up in ("IDLE", "STOPPED", "READY"):
+            return set()
+        return {"QUARANTINE"}
+
+    # 청정 구역: 팔레트 북쪽 뒤통로(y >= 25.0) 및 HOME_SAFE 는 지게차 동선과 겹치지 않음
+    if py >= 25.0 or math.hypot(px - home_safe[0], py - home_safe[1]) <= 1.20:
+        return set()
+    return {"CLEAN"}
 
 
 # ---------------------------------------------------------------------- 컨베이어 (rclpy 없이)
@@ -250,16 +301,34 @@ class ForkliftDispatch:
     def busy(self) -> bool:
         return bool(self.outstanding)
 
-    def poll(self) -> List[Dict]:
-        """지금 보낼 임무: 교체는 바로, 보충은 지게차가 맡은 임무가 없을 때. 멈춤 · 실패 중이면 없음."""
+    def active_lanes(self) -> List[str]:
+        """현재 지게차가 수행 중인 임무가 점유하는 보관 구역 레인 목록(`CLEAN`, `QUARANTINE`)."""
+        lanes: Set[str] = set()
+        for m in self.outstanding.values():
+            kind = str(m.get("kind") or "")
+            if kind == "exchange":
+                lanes.add("CLEAN")
+            elif kind == "overpack":
+                lanes.add("QUARANTINE")
+        return sorted(lanes)
+
+    def poll(self, blocked_lanes: Sequence[str] = ()) -> List[Dict]:
+        """지금 보낼 임무: 교체·오버팩은 해당 보관 레인이 순찰 로봇으로 잠기지 않았을 때, 보충은 빈 상태일 때."""
         if self.held or self.failed is not None or self.run is None:
             return []
+        blocked = {str(x).upper() for x in (blocked_lanes or ())}
         out, keep = [], []
         for req in self.queue:
             if req["kind"] == "exchange":
-                out.append(self._exchange(req))
+                if "CLEAN" in blocked:
+                    keep.append(req)
+                else:
+                    out.append(self._exchange(req))
             elif req["kind"] == "overpack":
-                out.append(self._overpack(req))
+                if "QUARANTINE" in blocked:
+                    keep.append(req)
+                else:
+                    out.append(self._overpack(req))
             elif not self.outstanding and not out:
                 out.append(self._restock(req))
             else:
@@ -314,7 +383,8 @@ class ForkliftDispatch:
 
     def status(self) -> Dict:
         return dict(run=self.run, held=self.held, failed=self.failed, waiting=[r["id"] for r in self.queue],
-                    outstanding=sorted(self.outstanding), sent=self.sent, done=self.done,
+                    outstanding=sorted(self.outstanding), active_lanes=self.active_lanes(),
+                    sent=self.sent, done=self.done,
                     next_slot={g: c for g, c in self.cursor.items()}, recent=list(self.history[-5:]))
 
 
@@ -429,6 +499,8 @@ class IntakeLink:
                                 estop=bool(facility_latched()))
         self.forklift = ForkliftDispatch(log=self.log.info)
         self.forklift.set_hold(self.line.estop)
+        self._lane_hold_since: Dict[str, float] = {}
+        self._lane_hold_logged: Set[str] = set()
         self.relayed: Dict[str, int] = {}
 
         def qos(depth: int, latched: bool = False) -> QoSProfile:
@@ -623,9 +695,49 @@ class IntakeLink:
         if manifest is not None:
             self.patrol_manifest_pub.publish(self._String(data=json.dumps(manifest, ensure_ascii=False)))
 
+    def _blocked_storage_lanes_for_forklift(self) -> Set[str]:
+        """순찰 로봇이 공유 보관 레인 내부를 점검 중이면 퇴출할 때까지(최대 PATROL_LANE_HOLD_MAX_S) 지게차 배차를 보류합니다."""
+        safety = getattr(self.node, "safety_engine", None)
+        if safety is None or not self.facility_zones:
+            return set()
+        now = time.monotonic()
+        hb = getattr(safety, "_last_patrol_heartbeat_t", None)
+        pstat = getattr(safety, "patrol_status", None) or {}
+        fsm = str(pstat.get("fsm_state") or "OFFLINE").upper()
+        if fsm in ("OFFLINE", "ESTOP", "FAULT") or not bool(pstat.get("amcl_ok", True)):
+            self._lane_hold_since.clear()
+            self._lane_hold_logged.clear()
+            return set()
+        if hb is not None and (now - float(hb)) > 10.0:
+            self._lane_hold_since.clear()
+            self._lane_hold_logged.clear()
+            return set()
+        xy = (getattr(safety, "robot_positions_xy", None) or {}).get("nova_carter") or pstat.get("position_xy")
+        raw_occupied = patrol_occupied_storage_lanes(self.facility_zones, xy, patrol_fsm=fsm)
+        needed: Set[str] = set()
+        for req in self.forklift.queue:
+            if req.get("kind") == "exchange":
+                needed.add("CLEAN")
+            elif req.get("kind") == "overpack":
+                needed.add("QUARANTINE")
+        effective: Set[str] = set()
+        for lane in ("CLEAN", "QUARANTINE"):
+            if lane in raw_occupied and lane in needed:
+                t0 = self._lane_hold_since.setdefault(lane, now)
+                if (now - t0) <= PATROL_LANE_HOLD_MAX_S:
+                    effective.add(lane)
+                    if lane not in self._lane_hold_logged:
+                        self._lane_hold_logged.add(lane)
+                        self.log.info(f"[intake] 순찰 로봇이 {lane} 구역 내 주행/점검 중 -> 퇴출 확인 후 지게차 진입하도록 배차 대기")
+            else:
+                self._lane_hold_since.pop(lane, None)
+                self._lane_hold_logged.discard(lane)
+        return effective
+
     def _dispatch(self) -> None:
         with self._lock:
-            missions = self.forklift.poll()
+            blocked = self._blocked_storage_lanes_for_forklift() if self.forklift.queue else set()
+            missions = self.forklift.poll(blocked_lanes=blocked)
         self._send_missions(missions)
 
     # ------------------------------------------------------------------ 웹 브리지

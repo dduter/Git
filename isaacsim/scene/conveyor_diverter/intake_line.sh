@@ -194,6 +194,7 @@ USE_MONITOR=1
 OPEN_BROWSER=1
 MONITOR_PORT=""
 ROS="${INTAKE_ROS:-on}"                     # ROS 2 발행
+CUTAWAY_ROOF=1                              # 기본으로 천장·조명등 외형 숨김 (--show-roof 로 켬)
 ROS_ROBOTS="${INTAKE_ROS_ROBOTS:-all}"
 ROS_CAMERAS="${INTAKE_ROS_CAMERAS:-all}"
 ROS_DOMAIN="${INTAKE_ROS_DOMAIN_ID:-129}"
@@ -216,7 +217,8 @@ while [[ $# -gt 0 ]]; do
         --seed) SEED="${2:?--seed 뒤에 숫자가 필요합니다}"; shift ;;
         --port) PORT="${2:?--port 뒤에 숫자가 필요합니다}"; shift ;;
         --rebuild) REBUILD=1 ;;
-        --cutaway-roof) BUILD_ARGS+=(--cutaway-roof) ;;
+        --cutaway-roof) CUTAWAY_ROOF=1 ;;
+        --show-roof) CUTAWAY_ROOF=0 ;;
         --no-monitor) USE_MONITOR=0 ;;
         --monitor-port) MONITOR_PORT="${2:?--monitor-port 뒤에 숫자가 필요합니다}"; shift ;;
         --no-browser) OPEN_BROWSER=0 ;;
@@ -248,6 +250,9 @@ case "$ROS" in
     0|off|false|no|"") ROS=0 ;;
     *) die "INTAKE_ROS 는 on 또는 off 입니다: $ROS" ;;
 esac
+if [[ $CUTAWAY_ROOF -eq 1 ]]; then
+    BUILD_ARGS+=(--cutaway-roof)
+fi
 case "$PATROL" in
     1|on|true|yes|local) PATROL=local; BUILD_ARGS+=(--patrol) ;;
     ros) PATROL=ros; BUILD_ARGS+=(--patrol) ;;

@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 from typing import Dict
 
-from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from .diverter_usd import _belt_velocity, _box_collider, _collider, _cube, _physics_material, _place
 from .overpack_cell import LANE_BELTS, CellSpec
@@ -75,23 +75,44 @@ def _attach_unit_class(stage, cell: CellSpec, here: Path) -> None:
     pallet_material = _physics_material(stage, f"{looks}/PalletPhysics", cell.friction_static, cell.friction_dynamic)
 
     pallet = stage.DefinePrim(f"{cell.unit_class_path}/Pallet", "Xform")
-    pallet.GetReferences().AddInternalReference(Sdf.Path(cell.pallet_source))
-    pallet.SetActive(True)                                      # 원본(시설의 모형)은 이 USD 에서 꺼 두므로 여기서 켭니다
-    pallet.GetAttribute("xformOp:translate").Set(Gf.Vec3d(0.0, 0.0, cell.lane_z))
-    for name in cell.pallet_hide:
-        child = pallet.GetChild(name)
-        if child:
-            child.SetActive(False)
+    pallet.SetActive(True)
+    pallet_xf = UsdGeom.Xformable(pallet)
+    pallet_xf.ClearXformOpOrder()
+    pallet_xf.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, cell.lane_z))
+    pallet_xf.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(1.0, 0.0, 0.0, 0.0))
     UsdPhysics.RigidBodyAPI.Apply(pallet)
     UsdPhysics.MassAPI.Apply(pallet).CreateMassAttr(cell.pallet_mass)
     rigid = PhysxSchema.PhysxRigidBodyAPI.Apply(pallet)
     rigid.CreateSleepThresholdAttr(0.0)                         # 선 벨트 위에서 잠들면 벨트가 다시 돌아도 깨지 않음
     rigid.CreateSolverPositionIterationCountAttr(16)
     colliders = 0
-    for child in pallet.GetAllChildren():                     # class prim 아래는 abstract 라 GetChildren() 에 안 나옴
-        if child.IsA(UsdGeom.Cube) and child.GetName() not in cell.pallet_hide:
-            _collider(child, pallet_material)
-            colliders += 1
+    # 비활성화되는 ActiveOverpackInCell 내부 참조 대신 팔레트 판(Cube)을 직접 정의합니다:
+    # 재생 중 동적 스폰(INTAKE_PHYSX_FABRIC=on) 시에도 omni.physx.fabric 이 _rigidBodyWorldPosition 을 바로 바인딩하도록 함.
+    for src_child in source.GetAllChildren():
+        name = src_child.GetName()
+        if not src_child.IsA(UsdGeom.Cube) or name in cell.pallet_hide:
+            continue
+        cube = UsdGeom.Cube.Define(stage, f"{cell.unit_class_path}/Pallet/{name}")
+        size_attr = src_child.GetAttribute("size")
+        size_val = float(size_attr.Get()) if (size_attr and size_attr.Get() is not None) else 1.0
+        cube.CreateSizeAttr(size_val)
+        half_ext = 0.5 * size_val
+        cube.CreateExtentAttr([Gf.Vec3f(-half_ext), Gf.Vec3f(half_ext)])
+        cube_xf = UsdGeom.Xformable(cube.GetPrim())
+        cube_xf.ClearXformOpOrder()
+        src_t = src_child.GetAttribute("xformOp:translate")
+        if src_t and src_t.Get() is not None:
+            cube_xf.AddTranslateOp().Set(Gf.Vec3d(*[float(v) for v in src_t.Get()]))
+        src_s = src_child.GetAttribute("xformOp:scale")
+        if src_s and src_s.Get() is not None:
+            cube_xf.AddScaleOp().Set(Gf.Vec3f(*[float(v) for v in src_s.Get()]))
+        targets = UsdShade.MaterialBindingAPI(src_child).GetDirectBindingRel().GetTargets()
+        if targets:
+            mat_prim = stage.GetPrimAtPath(targets[0])
+            if mat_prim:
+                UsdShade.MaterialBindingAPI(cube.GetPrim()).Bind(UsdShade.Material(mat_prim))
+        _collider(cube.GetPrim(), pallet_material)
+        colliders += 1
     if colliders == 0:
         raise RuntimeError(f"{cell.pallet_source} 에서 팔레트 판(Cube)을 찾지 못했습니다")
 

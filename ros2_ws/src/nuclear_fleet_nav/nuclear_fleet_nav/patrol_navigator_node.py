@@ -167,7 +167,10 @@ class PatrolNavigatorNode(Node):
         carter_cfg = self.facility_zones["robots"]["patrol_carter"]
         home_xy = carter_cfg.get("home_safe_xy") or carter_cfg["spawn_xyz"][:2]
         self.patrol_xy: Tuple[float, float] = (float(home_xy[0]), float(home_xy[1]))
+        self._last_valid_yaw: float = 0.0
         self.forklift_xy: Optional[Tuple[float, float]] = None
+        self._forklift_active_lanes: Tuple[str, ...] = ()
+        self._forklift_lanes_t: float = 0.0
         self.current_zone_hint: str = "HOME"
         self.latest_upper_dose_msvh: Optional[float] = None
         self.latest_dose_xy: Optional[Tuple[float, float]] = None
@@ -266,6 +269,9 @@ class PatrolNavigatorNode(Node):
         )
         self.create_subscription(
             String, "/intake/sim/forklift/state", self._on_forklift_state, 10, callback_group=self.cb_group
+        )
+        self.create_subscription(
+            String, "/intake/manager/status", self._on_intake_manager_status, 5, callback_group=self.cb_group
         )
 
         self.nav_client = ActionClient(self, NavigateToPose, nav2_action_name, callback_group=self.cb_group)
@@ -528,6 +534,36 @@ class PatrolNavigatorNode(Node):
             except (TypeError, ValueError):
                 pass
 
+    def _on_intake_manager_status(self, msg: String) -> None:
+        """중앙 매니저(/intake/manager/status)의 지게차 활성 임무 레인(`active_lanes`)을 받아 선제 구역 양보에 반영합니다."""
+        try:
+            data = json.loads(msg.data)
+        except ValueError:
+            return
+        if not isinstance(data, dict):
+            return
+        fk = data.get("forklift")
+        if isinstance(fk, dict):
+            lanes = fk.get("active_lanes")
+            if isinstance(lanes, list):
+                self._forklift_active_lanes = tuple(str(x).upper() for x in lanes if x)
+                self._forklift_lanes_t = time.monotonic()
+
+    def _active_forklift_lanes(self) -> Tuple[str, ...]:
+        if (time.monotonic() - self._forklift_lanes_t) > 8.0:
+            return ()
+        return self._forklift_active_lanes
+
+    def _eval_forklift_yield(self, next_wp: Optional[PatrolWaypoint] = None):
+        now_m = time.monotonic()
+        fk_xy = None if (self.forklift_xy is None or self.safety.is_forklift_odom_stale(now_m)) else self.forklift_xy
+        return self.planner.evaluate_forklift_yield(
+            self.patrol_xy,
+            fk_xy,
+            next_wp=next_wp,
+            active_forklift_lanes=self._active_forklift_lanes(),
+        )
+
     def _on_sim_dose(self, msg: String) -> None:
         now_m = time.monotonic()
         try:
@@ -783,42 +819,79 @@ class PatrolNavigatorNode(Node):
         if self.pallet_runner is not None:
             self.pallet_runner.on_scan(msg)
 
-    def _publish_initial_pose(self) -> None:
-        sx, sy = self._expected_spawn_xy()
+    def _publish_initial_pose(
+        self,
+        xy: Optional[Tuple[float, float]] = None,
+        yaw_rad: float = 0.0,
+    ) -> None:
+        sx, sy = self._expected_spawn_xy() if xy is None else (float(xy[0]), float(xy[1]))
+        qz, qw = _yaw_to_quat_zw(float(yaw_rad))
         msg = PoseWithCovarianceStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = "map"
         msg.pose.pose.position.x = sx
         msg.pose.pose.position.y = sy
-        msg.pose.pose.orientation.w = 1.0
+        msg.pose.pose.orientation.z = qz
+        msg.pose.pose.orientation.w = qw
         cov = [0.0] * 36
         cov[0], cov[7], cov[35] = 0.05, 0.05, 0.05
         msg.pose.covariance = cov
         self._initial_pose_pub.publish(msg)
 
     def _on_amcl_pose(self, msg: PoseWithCovarianceStamped) -> None:
-        self._has_map_pose = True
         x = float(msg.pose.pose.position.x)
         y = float(msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        now_m = time.monotonic()
         if not self._amcl_synced:
             sx, sy = self._expected_spawn_xy()
             if math.hypot(x - sx, y - sy) > 0.6:
-                now_m = time.monotonic()
                 if now_m - self._last_initialpose_t > 1.0:
                     self._last_initialpose_t = now_m
                     self._publish_initial_pose()
                 return
             self._amcl_synced = True
-        self.patrol_xy = (x, y)
-        if self.pallet_runner is not None:
-            self.pallet_runner.on_amcl(msg)
 
         cov = msg.pose.covariance
         cov_xx = float(cov[0]) if len(cov) > 7 else 0.0
         cov_yy = float(cov[7]) if len(cov) > 7 else 0.0
-        ev_cov = self.safety.heartbeat_amcl(time.monotonic(), cov_xx, cov_yy)
+        sim_xy = self.latest_dose_xy if (now_m - self._last_raw_dose_t) <= 3.0 else None
+        unphysical_jump = (
+            sim_xy is not None
+            and math.hypot(x - sim_xy[0], y - sim_xy[1]) > 3.0
+            and not self.safety.is_in_keepout_zone(sim_xy[0], sim_xy[1])
+        )
+
+        # 정차/대기 중 동적 장애물(지게차 근접 통과 등)로 LiDAR 가 가려져 AMCL 입자가 발산한 경우:
+        # 발산된 가짜 좌표(x < 28.10 m)로 patrol_xy 를 오염시켜 거짓 KEEPOUT_VIOLATION 비상정지를 내지 않고,
+        # 시뮬레이터 실측 좌표(sim_xy)로 AMCL 초기 자세를 재동기화합니다.
+        if (cov_xx + cov_yy) > self.safety.amcl_max_cov_m2 or unphysical_jump:
+            if (not self._robot_is_moving or self._active_mission is None) and sim_xy is not None and not self.safety.is_in_keepout_zone(sim_xy[0], sim_xy[1]):
+                if (now_m - self._last_initialpose_t) > 2.0:
+                    self._last_initialpose_t = now_m
+                    self.get_logger().warn(
+                        f"[AMCL] 정차 중 입자 발산 감지(cov={cov_xx + cov_yy:.2f}m^2, amcl=({x:.2f},{y:.2f}), "
+                        f"sim=({sim_xy[0]:.2f},{sim_xy[1]:.2f})) -> 실측 위치로 AMCL 재동기화"
+                    )
+                    self._publish_initial_pose(sim_xy, self._last_valid_yaw)
+                self.safety.heartbeat_amcl(now_m, 0.05, 0.05)
+                return
+            ev_cov = self.safety.heartbeat_amcl(now_m, max(cov_xx, self.safety.amcl_max_cov_m2), cov_yy)
+            if ev_cov is not None:
+                self._handle_safety_event(ev_cov)
+            return
+
+        self._has_map_pose = True
+        self.patrol_xy = (x, y)
+        self._last_valid_yaw = yaw
+        if self.pallet_runner is not None:
+            self.pallet_runner.on_amcl(msg)
+
+        ev_cov = self.safety.heartbeat_amcl(now_m, cov_xx, cov_yy)
         if ev_cov is not None:
             self._handle_safety_event(ev_cov)
+            return
         ev_keepout = self.safety.check_position_keepout(x, y)
         if ev_keepout is not None:
             self._handle_safety_event(ev_keepout)
@@ -887,8 +960,56 @@ class PatrolNavigatorNode(Node):
             time.sleep(0.1)
         return False
 
+    def _wait_out_forklift_yield(
+        self,
+        wp: PatrolWaypoint,
+        goal_handle: _MissionHandle,
+        *,
+        allow_retreat_interrupt: bool,
+        allow_yield_pulloff: bool,
+    ) -> bool:
+        """지게차 양보 조건이 걸려 있으면 먼저 공유 통로 밖 안전 포켓으로 대피한 뒤 해제될 때까지 대기합니다."""
+        yld = self._eval_forklift_yield(next_wp=wp)
+        if not yld.should_yield:
+            return True
+        if allow_yield_pulloff and not self.planner.is_in_safe_pocket(self.patrol_xy):
+            pull_wp = self.planner.select_pulloff_point(self.patrol_xy, self.forklift_xy)
+            if math.hypot(self.patrol_xy[0] - pull_wp.x, self.patrol_xy[1] - pull_wp.y) > 0.45:
+                self.get_logger().info(
+                    f"[YIELD] {wp.zone_id} 양보 대기 전 안전 대피 포켓({pull_wp.x:.2f}, {pull_wp.y:.2f}) 이동: {yld.reason}"
+                )
+                self._drive_to_waypoint(
+                    pull_wp,
+                    goal_handle,
+                    allow_retreat_interrupt=allow_retreat_interrupt,
+                    allow_yield_pulloff=False,
+                )
+        yield_logged = False
+        while rclpy.ok() and not self._stop_event.is_set():
+            if (
+                goal_handle.is_cancel_requested
+                or self.safety.is_motion_blocked(allow_retreat_motion=False)[0]
+                or (allow_retreat_interrupt and self._pending_retreat_reason)
+            ):
+                return False
+            yld = self._eval_forklift_yield(next_wp=wp)
+            if not yld.should_yield:
+                break
+            if not yield_logged:
+                yield_logged = True
+                self.get_logger().info(f"[YIELD] {wp.zone_id} 진입 전 안전 구역에서 지게차 양보 대기: {yld.reason}")
+            time.sleep(0.1)
+        if yield_logged:
+            self.get_logger().info(f"[YIELD] 지게차 통과 확인 -> {wp.zone_id} 이동 재개")
+        return True
+
     def _drive_to_waypoint(
-        self, wp: PatrolWaypoint, goal_handle: _MissionHandle, allow_retreat_interrupt: bool = True
+        self,
+        wp: PatrolWaypoint,
+        goal_handle: _MissionHandle,
+        allow_retreat_interrupt: bool = True,
+        *,
+        allow_yield_pulloff: bool = True,
     ) -> bool:
         allow_retreat_motion = not allow_retreat_interrupt
         if self.safety.is_in_keepout_zone(wp.x, wp.y):
@@ -905,95 +1026,110 @@ class PatrolNavigatorNode(Node):
         if self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)[0]:
             return False
 
-        # 지게차 우선 통행 양보: 진입할 통로나 차폐문이 지게차로 점유돼 있으면 비킬 때까지 대기
-        if not allow_retreat_motion and self.forklift_xy is not None:
-            yield_logged = False
-            while rclpy.ok() and not self._stop_event.is_set():
-                if (
-                    goal_handle.is_cancel_requested
-                    or self.safety.is_motion_blocked(allow_retreat_motion=False)[0]
-                    or (allow_retreat_interrupt and self._pending_retreat_reason)
-                ):
+        # 기동 직후 AMCL 초기 동기화(map -> odom) 완료 대기: 첫 목표(A1_REAR 등) 조기 실패 방지
+        if self.wait_for_sim_ready and not self._amcl_synced:
+            t_sync = time.monotonic()
+            while not self._amcl_synced and (time.monotonic() - t_sync) < 6.0 and not self._stop_event.is_set():
+                if goal_handle.is_cancel_requested or self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)[0]:
                     return False
-                if self.safety.is_forklift_odom_stale(time.monotonic()):
-                    break
-                yld = self.planner.evaluate_forklift_yield(self.patrol_xy, self.forklift_xy, next_wp=wp)
-                if not yld.should_yield:
-                    break
-                if not yield_logged:
-                    yield_logged = True
-                    self.get_logger().info(f"[YIELD] {wp.zone_id} 진입 전 지게차 양보 대기: {yld.reason}")
                 time.sleep(0.1)
-            if yield_logged:
-                self.get_logger().info(f"[YIELD] 지게차 통과 확인 -> {wp.zone_id} 이동 재개")
 
         self.current_zone_hint = wp.zone_id
         if not self.nav_client.wait_for_server(timeout_sec=10.0):
             self.get_logger().error("Nav2 NavigateToPose server unavailable")
             return False
 
-        nav_handle = None
-        for _ in range(max(1, self.max_goal_reject_retries)):
-            if (
-                goal_handle.is_cancel_requested
-                or self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)[0]
-                or (allow_retreat_interrupt and self._pending_retreat_reason)
-            ):
+        for _pulloff_round in range(5):
+            # 출발 전 지게차 우선 통행 양보 및 필요 시 안전 대피 포켓 이동
+            if not allow_retreat_motion:
+                if not self._wait_out_forklift_yield(
+                    wp,
+                    goal_handle,
+                    allow_retreat_interrupt=allow_retreat_interrupt,
+                    allow_yield_pulloff=allow_yield_pulloff,
+                ):
+                    return False
+
+            nav_handle = None
+            for _ in range(max(1, self.max_goal_reject_retries)):
+                if (
+                    goal_handle.is_cancel_requested
+                    or self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)[0]
+                    or (allow_retreat_interrupt and self._pending_retreat_reason)
+                ):
+                    return False
+                goal_msg = NavigateToPose.Goal()
+                pose = PoseStamped()
+                pose.header.frame_id = "map"
+                pose.header.stamp = self.get_clock().now().to_msg()
+                pose.pose.position.x = wp.x
+                pose.pose.position.y = wp.y
+                qz, qw = _yaw_to_quat_zw(wp.yaw_rad)
+                pose.pose.orientation.z = qz
+                pose.pose.orientation.w = qw
+                goal_msg.pose = pose
+
+                fut = self.nav_client.send_goal_async(goal_msg)
+                t_send = time.monotonic()
+                while not fut.done():
+                    if goal_handle.is_cancel_requested or (time.monotonic() - t_send) > 10.0:
+                        return False
+                    time.sleep(0.05)
+                cand = fut.result()
+                if cand is not None and cand.accepted:
+                    nav_handle = cand
+                    break
+                if not self._sleep_cancelable(1.0, goal_handle):
+                    return False
+
+            if nav_handle is None:
                 return False
-            goal_msg = NavigateToPose.Goal()
-            pose = PoseStamped()
-            pose.header.frame_id = "map"
-            pose.header.stamp = self.get_clock().now().to_msg()
-            pose.pose.position.x = wp.x
-            pose.pose.position.y = wp.y
-            qz, qw = _yaw_to_quat_zw(wp.yaw_rad)
-            pose.pose.orientation.z = qz
-            pose.pose.orientation.w = qw
-            goal_msg.pose = pose
-
-            fut = self.nav_client.send_goal_async(goal_msg)
-            t_send = time.monotonic()
-            while not fut.done():
-                if goal_handle.is_cancel_requested or (time.monotonic() - t_send) > 10.0:
-                    return False
-                time.sleep(0.05)
-            cand = fut.result()
-            if cand is not None and cand.accepted:
-                nav_handle = cand
-                break
-            if not self._sleep_cancelable(1.0, goal_handle):
-                return False
-
-        if nav_handle is None:
-            return False
-        with self._nav_handle_lock:
-            self._active_nav_handle = nav_handle
-
-        t_start_ros = self._now_sec()
-        t_start_wall = time.monotonic()
-        res_fut = nav_handle.get_result_async()
-        try:
-            while not res_fut.done():
-                if goal_handle.is_cancel_requested or self.safety.is_motion_blocked(
-                    allow_retreat_motion=allow_retreat_motion
-                )[0]:
-                    nav_handle.cancel_goal_async()
-                    return False
-                if allow_retreat_interrupt and self._pending_retreat_reason is not None:
-                    nav_handle.cancel_goal_async()
-                    return False
-                if (self._now_sec() - t_start_ros) > self.nav_timeout_sec or (
-                    time.monotonic() - t_start_wall
-                ) > max(self.nav_timeout_sec * 2.5, 180.0):
-                    nav_handle.cancel_goal_async()
-                    return False
-                time.sleep(0.1)
-            nav_res = res_fut.result()
-            return nav_res is not None and nav_res.status == 4
-        finally:
             with self._nav_handle_lock:
-                if self._active_nav_handle is nav_handle:
-                    self._active_nav_handle = None
+                self._active_nav_handle = nav_handle
+
+            t_start_ros = self._now_sec()
+            t_start_wall = time.monotonic()
+            res_fut = nav_handle.get_result_async()
+            interrupted_for_yield = False
+            try:
+                while not res_fut.done():
+                    if goal_handle.is_cancel_requested or self.safety.is_motion_blocked(
+                        allow_retreat_motion=allow_retreat_motion
+                    )[0]:
+                        nav_handle.cancel_goal_async()
+                        return False
+                    if allow_retreat_interrupt and self._pending_retreat_reason is not None:
+                        nav_handle.cancel_goal_async()
+                        return False
+                    if allow_yield_pulloff and not allow_retreat_motion:
+                        yld_mid = self._eval_forklift_yield(next_wp=wp)
+                        both_safe = self.planner.is_in_safe_pocket(self.patrol_xy) and self.planner.is_in_safe_pocket((wp.x, wp.y))
+                        if yld_mid.should_yield and not both_safe:
+                            self.get_logger().info(
+                                f"[YIELD] {wp.zone_id} 주행 중 지게차 접근 감지({yld_mid.reason}) -> 주행 일시 중단 및 안전 포켓 대피"
+                            )
+                            cancel_fut = nav_handle.cancel_goal_async()
+                            t_c = time.monotonic()
+                            while not cancel_fut.done() and (time.monotonic() - t_c) < 1.0:
+                                time.sleep(0.05)
+                            self._publish_zero_cmd_vel()
+                            interrupted_for_yield = True
+                            break
+                    if (self._now_sec() - t_start_ros) > self.nav_timeout_sec or (
+                        time.monotonic() - t_start_wall
+                    ) > max(self.nav_timeout_sec * 2.5, 180.0):
+                        nav_handle.cancel_goal_async()
+                        return False
+                    time.sleep(0.1)
+                if not interrupted_for_yield:
+                    nav_res = res_fut.result()
+                    return nav_res is not None and nav_res.status == 4
+            finally:
+                with self._nav_handle_lock:
+                    if self._active_nav_handle is nav_handle:
+                        self._active_nav_handle = None
+
+        return False
 
     def _execute_safe_retreat(self, reason: str, goal_handle: _MissionHandle) -> bool:
         target_name, (hx, hy) = self.safety.select_safe_retreat_target(self.patrol_xy)
@@ -1189,6 +1325,40 @@ class PatrolNavigatorNode(Node):
                         if handle.stop_on_alert:
                             break
                     idx += 1
+
+                # 순찰 루프 완료 후 Q1 등 지게차 주행 통로에 멈춰 길을 막지 않도록(격리 구역이면 3단계 제염 에어록 경유) HOME_SAFE 로 귀환
+                if (
+                    viewpoint_filter is None
+                    and not handle.is_cancel_requested
+                    and not self.safety.is_motion_blocked()[0]
+                    and self._pending_retreat_reason is None
+                ):
+                    return_wps = self.planner.build_return_home_route(self.patrol_xy)
+                    return_failed = False
+                    for rwp in return_wps:
+                        if handle.is_cancel_requested or self.safety.is_motion_blocked()[0] or self._pending_retreat_reason is not None:
+                            return_failed = True
+                            break
+                        if self.pallet_runner is not None and rwp.zone_id in (
+                            "AIRLOCK_INSIDE",
+                            "AIRLOCK_SOUTH_EXIT",
+                            "AIRLOCK_NORTH_EXIT",
+                        ):
+                            ok_r = self._cross_airlock(rwp, handle)
+                        else:
+                            ok_r = self._drive_to_waypoint(rwp, handle)
+                        if not ok_r:
+                            return_failed = True
+                            break
+                        if self.planner.has_patrol_airlock and rwp.zone_id.startswith("AIRLOCK_"):
+                            why_r = self._airlock_handshake(rwp, handle)
+                            if why_r:
+                                self.get_logger().warn(f"[RETURN_HOME] 에어록 귀환 대기/실패({why_r}) -> 안전 포켓 주차로 대체")
+                                return_failed = True
+                                break
+                    if return_failed and not self.planner.is_in_safe_pocket(self.patrol_xy):
+                        fallback_wp = self.planner.select_pulloff_point(self.patrol_xy, self.forklift_xy)
+                        self._drive_to_waypoint(fallback_wp, handle, allow_yield_pulloff=False)
 
                 self.safety.fsm_state = "IDLE"
                 self._mission_state = "SUCCEEDED"

@@ -658,7 +658,7 @@ class OverpackCell:
 
     # ------------------------------------------------------------------ 오버팩 팔레트
     def _spawn_unit(self, xy, time: float) -> Dict:
-        from pxr import Gf, Sdf, UsdGeom
+        from pxr import Gf, Sdf, UsdGeom, UsdPhysics
 
         self.unit_count += 1
         path = f"{self.units_root}/Unit_{self.unit_count:03d}"
@@ -670,6 +670,11 @@ class OverpackCell:
             xform = UsdGeom.Xformable(prim)
             xform.ClearXformOpOrder()
             xform.AddTranslateOp().Set(Gf.Vec3d(float(xy[0]), float(xy[1]), 0.002))
+            # 재생 중 동적 스폰(INTAKE_PHYSX_FABRIC=on) 시에도 concrete Pallet prim 의 강체 스키마 알림이
+            # usdrt.population / omni.physx.fabric 에 즉시 전달되도록 명시합니다.
+            pallet_prim = self.stage.GetPrimAtPath(f"{path}/Pallet")
+            if pallet_prim:
+                UsdPhysics.RigidBodyAPI.Apply(pallet_prim).CreateRigidBodyEnabledAttr(True)
         unit = dict(index=self.unit_count, path=path, pallet=f"{path}/Pallet", body=f"{path}/Overpack/Body", state="infeed",
                     spawned_at=round(time, 3), xy=None, z=None, op_xy=None, op_est=None, op_source=None, op_est_error_mm=None,
                     locate_tries=0, locate_next=0.0, drum=None, drum_index=None, at_load=None,

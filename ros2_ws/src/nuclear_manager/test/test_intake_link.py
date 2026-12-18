@@ -263,3 +263,40 @@ def test_exchange_and_overpack_respect_fixed_and_fifo_eviction():
                       slots=qslots, occupied=[0, 1, 2, 3, 4, 5], fifo=[2, 0, 1, 3, 4, 5]))
     (mo,) = d.poll()
     assert mo["slot"] == 2
+
+
+def test_forklift_dispatch_defers_while_patrol_occupies_lane_and_reports_active_lanes():
+    import yaml
+    from pathlib import Path
+    from nuclear_manager.intake_link import ForkliftDispatch, patrol_occupied_storage_lanes
+
+    zones = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "facility_zones.yaml").read_text())
+
+    # 1. 에어록 내부, HOME_SAFE, 청정 북쪽 뒤통로(y >= 25.0), Q_SAFE 대기 중은 잠그지 않음
+    assert patrol_occupied_storage_lanes(zones, (29.20, 11.52)) == set()
+    assert patrol_occupied_storage_lanes(zones, (29.00, 26.45)) == set()
+    assert patrol_occupied_storage_lanes(zones, (35.20, 26.15)) == set()
+    assert patrol_occupied_storage_lanes(zones, (29.20, 6.20), patrol_fsm="IDLE") == set()
+
+    # 2. Q1/Q2 점검 중에는 QUARANTINE 잠금, 청정 전면/본선 주행 중에는 CLEAN 잠금
+    assert patrol_occupied_storage_lanes(zones, (33.85, 3.00), patrol_fsm="PATROLLING") == {"QUARANTINE"}
+    assert patrol_occupied_storage_lanes(zones, (35.20, 23.15), patrol_fsm="PATROLLING") == {"CLEAN"}
+
+    # 3. QUARANTINE 이 잠겨 있는 동안 overpack 임무는 대기열에 보류되고, CLEAN 교체 임무는 정상 배차됨
+    d = ForkliftDispatch()
+    d.on_request(dict(kind="overpack", id="REQ-Q", run="r2", unit=1, dock_xy=[16.95, 5.2], zone="Q1",
+                      slots=[[33.2, 9.0], [35.6, 9.0]], occupied=[]))
+    d.on_request(dict(kind="exchange", id="REQ-A", run="r2", grade="A", indices=[1, 2, 3, 4],
+                      dock_xy=[13.6, 22.45], slots=[[32.5, 21.85]], levels=1, occupied=[]))
+    sent_clean = d.poll(blocked_lanes=["QUARANTINE"])
+    assert [m["kind"] for m in sent_clean] == ["exchange"]
+    assert d.active_lanes() == ["CLEAN"]
+    assert d.status()["waiting"] == ["REQ-Q"]
+
+    # 순찰 로봇이 격리 구역에서 퇴출하면 보류됐던 overpack 임무가 즉시 배차되고 완료 시 active_lanes 해제
+    sent_q = d.poll(blocked_lanes=[])
+    assert [m["kind"] for m in sent_q] == ["overpack"]
+    assert d.active_lanes() == ["CLEAN", "QUARANTINE"]
+    d.on_event(dict(run="r2", event="MISSION_DONE", id=sent_clean[0]["id"]))
+    d.on_event(dict(run="r2", event="MISSION_DONE", id=sent_q[0]["id"]))
+    assert d.active_lanes() == []

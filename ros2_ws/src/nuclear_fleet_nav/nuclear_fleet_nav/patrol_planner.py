@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -106,6 +106,9 @@ class PatrolPlanner:
         y_max = float(fac_cfg.get("bounds_m", {}).get("y_max", 20.0))
         wall_t = float(fac_cfg.get("shielding_wall_thickness_m", 0.80))
         north_inner_wall = y_max - wall_t
+        self.north_inner_wall: float = north_inner_wall
+        self.east_safe_x: float = max(self.cross_aisle_x + 1.5, self.east_inner_x - 1.0)
+        self.clean_rear_safe_y: float = max(self.home_safe_xy[1] - 0.30, north_inner_wall - 1.05)
 
         for z_id, zcfg in facility_zones["storage_zones"].items():
             ex, _ = map(float, zcfg["entry_xy"])
@@ -135,13 +138,85 @@ class PatrolPlanner:
                 wp = PatrolWaypoint(z_id, ex, self.quarantine_lane_y, 0.0, "QUARANTINE")
             self.zone_waypoints[z_id] = wp
 
-        # Safe pull-off pockets along East Cross-Aisle & lane margins for yielding to Forklift B
+        # Safe pull-off pockets completely off Forklift B/C main travel corridors & door alignments
         cross_standoff = self.airlock_inside_xy if self.has_patrol_airlock else (self.cross_aisle_x, 0.0)
         self.yield_standoff_points: Dict[str, Tuple[float, float]] = {
-            "CLEAN": (self.cross_aisle_x, self.clean_lane_y),
-            "QUARANTINE": (self.cross_aisle_x, self.quarantine_lane_y),
+            "CLEAN": self.home_safe_xy,
+            "QUARANTINE": self.q_safe_xy,
             "CROSS_AISLE": cross_standoff,
         }
+
+    def is_in_safe_pocket(self, xy: Tuple[float, float]) -> bool:
+        """지게차 주행·회전 반경 밖의 안전 대기 구역(에어록 내부, 청정 북쪽 뒤통로·HOME_SAFE, 격리 Q_SAFE 포켓)인지 판정합니다."""
+        px, py = float(xy[0]), float(xy[1])
+        p_lane = self.classify_lane(px, py)
+        if p_lane == "CROSS_AISLE":
+            return True
+        if p_lane == "CLEAN":
+            return (
+                py >= (self.north_inner_wall - 2.20)
+                or math.hypot(px - self.home_safe_xy[0], py - self.home_safe_xy[1]) <= 0.95
+            )
+        return (
+            math.hypot(px - self.q_safe_xy[0], py - self.q_safe_xy[1]) <= 0.95
+            or math.hypot(px - self.east_safe_x, py - self.q_safe_xy[1]) <= 0.95
+            or math.hypot(px - self.airlock_south_wait_xy[0], py - self.airlock_south_wait_xy[1]) <= 0.85
+        )
+
+    def select_pulloff_point(
+        self,
+        patrol_xy: Tuple[float, float],
+        forklift_xy: Optional[Tuple[float, float]] = None,
+    ) -> PatrolWaypoint:
+        """지게차 반대 방향(서쪽 또는 동쪽)의 지게차 경로 밖 안전 대피 웨이포인트를 선택합니다 (갇힘·차폐벽 침범 방지)."""
+        px, py = float(patrol_xy[0]), float(patrol_xy[1])
+        p_lane = self.classify_lane(px, py)
+        if p_lane == "CROSS_AISLE":
+            sx, sy = self.yield_standoff_points["CROSS_AISLE"]
+            return PatrolWaypoint("YIELD_PULLOFF", sx, sy, -math.pi / 2.0, "CROSS_AISLE", is_transition=True, patrol_only=True)
+        if p_lane == "QUARANTINE":
+            west_xy = self.q_safe_xy
+            east_xy = (self.east_safe_x, self.q_safe_xy[1])
+            use_east = forklift_xy is not None and float(forklift_xy[0]) < (px - 0.5) and px > (west_xy[0] + 3.0)
+            sx, sy = east_xy if use_east else west_xy
+            return PatrolWaypoint("YIELD_PULLOFF", sx, sy, math.pi / 2.0, "QUARANTINE", is_transition=True, patrol_only=True)
+        west_xy = self.home_safe_xy
+        east_xy = (self.east_safe_x, self.clean_rear_safe_y)
+        use_east = forklift_xy is not None and float(forklift_xy[0]) < (px - 0.5) and px > (west_xy[0] + 3.0)
+        sx, sy = east_xy if use_east else west_xy
+        return PatrolWaypoint("YIELD_PULLOFF", sx, sy, math.pi, "CLEAN", is_transition=True, patrol_only=True)
+
+    def build_return_home_route(self, current_xy: Tuple[float, float]) -> List[PatrolWaypoint]:
+        """순찰 종료 후 지게차 주행 통로에 정차해 길을 막지 않도록(격리 구역이면 3단계 제염 에어록 경유) HOME_SAFE 로 귀환합니다."""
+        if math.hypot(current_xy[0] - self.home_safe_xy[0], current_xy[1] - self.home_safe_xy[1]) <= 0.90:
+            return []
+        cur_lane = self.classify_lane(current_xy[0], current_xy[1])
+        route: List[PatrolWaypoint] = []
+        if cur_lane == "QUARANTINE":
+            if current_xy[1] < self.q_safe_xy[1] - 0.50:
+                route.append(
+                    PatrolWaypoint("Q_SAFE", self.q_safe_xy[0], self.q_safe_xy[1], math.pi / 2.0, "QUARANTINE", is_transition=True, patrol_only=True)
+                )
+            if self.has_patrol_airlock:
+                route.extend([
+                    PatrolWaypoint("AIRLOCK_SOUTH_WAIT", self.airlock_south_wait_xy[0], self.airlock_south_wait_xy[1], math.pi / 2.0, "CROSS_AISLE", is_transition=True),
+                    PatrolWaypoint("AIRLOCK_INSIDE", self.airlock_inside_xy[0], self.airlock_inside_xy[1], math.pi / 2.0, "CROSS_AISLE", is_transition=True, decon_dwell_sec=self.decon_dwell_sec),
+                    PatrolWaypoint("AIRLOCK_NORTH_EXIT", self.airlock_north_wait_xy[0], self.airlock_north_wait_xy[1], math.pi, "CROSS_AISLE", is_transition=True),
+                ])
+            else:
+                route.extend([
+                    PatrolWaypoint("CROSS_AISLE_S", self.cross_aisle_x, self.quarantine_lane_y, math.pi / 2.0, "CROSS_AISLE", is_transition=True),
+                    PatrolWaypoint("CROSS_AISLE_MID", self.cross_aisle_x, 0.0, math.pi / 2.0, "CROSS_AISLE", is_transition=True, decon_dwell_sec=self.decon_dwell_sec),
+                    PatrolWaypoint("CROSS_AISLE_N", self.cross_aisle_x, self.clean_lane_y, math.pi, "CROSS_AISLE", is_transition=True),
+                ])
+        elif cur_lane == "CROSS_AISLE" and self.has_patrol_airlock:
+            route.append(
+                PatrolWaypoint("AIRLOCK_NORTH_EXIT", self.airlock_north_wait_xy[0], self.airlock_north_wait_xy[1], math.pi, "CROSS_AISLE", is_transition=True)
+            )
+        route.append(
+            PatrolWaypoint("HOME_SAFE", self.home_safe_xy[0], self.home_safe_xy[1], 0.0, "CLEAN", is_transition=True, patrol_only=True)
+        )
+        return route
 
     def classify_lane(self, x: float, y: float) -> str:
         if self.has_patrol_airlock:
@@ -237,64 +312,127 @@ class PatrolPlanner:
         next_wp: Optional[PatrolWaypoint] = None,
         yield_distance_m: float = 2.6,
         gate_clearance_m: float = 2.0,
+        *,
+        active_forklift_lanes: Sequence[str] = (),
     ) -> YieldDecision:
-        """Give Forklift B strict right-of-way in shared aisles and shielded gates."""
-        if forklift_xy is None:
+        """Give Forklift B/C strict right-of-way in shared aisles and shielded gates."""
+        locked_lanes = {str(x).upper() for x in (active_forklift_lanes or ())}
+        if forklift_xy is None and not locked_lanes:
             return YieldDecision(False, "NO_FORKLIFT_DATA")
 
         px, py = patrol_xy
-        fx, fy = forklift_xy
-        dist = math.hypot(px - fx, py - fy)
         p_lane = self.classify_lane(px, py)
-        f_lane = self.classify_lane(fx, fy)
 
-        # 1. Shared shielded gate Zone Lock check (never enter a gate occupied by Forklift B)
-        for gate_name, (gx, gy) in (
-            ("clean_gate", self.clean_gate_xy),
-            ("quarantine_gate", self.quarantine_gate_xy),
-        ):
-            forklift_in_gate = math.hypot(fx - gx, fy - gy) <= gate_clearance_m
-            patrol_near_gate = math.hypot(px - gx, py - gy) <= (gate_clearance_m + 1.0)
-            if forklift_in_gate and patrol_near_gate:
+        # 안전 대피 포켓(YIELD_PULLOFF / HOME_SAFE / Q_SAFE)으로 빠져나가는 이동은 지게차와 초근접하지 않는 한 허용(통로 내 얼어붙음 방지)
+        if next_wp is not None and next_wp.zone_id in ("YIELD_PULLOFF", "HOME_SAFE", "Q_SAFE"):
+            if forklift_xy is not None:
+                fx0, fy0 = forklift_xy
+                if p_lane == self.classify_lane(fx0, fy0) and math.hypot(px - fx0, py - fy0) <= 1.8:
+                    return YieldDecision(True, "YIELD_CLOSE_DURING_PULLOFF", standoff_xy=(next_wp.x, next_wp.y))
+            return YieldDecision(False, "PULLOFF_EVACUATION")
+
+        if forklift_xy is not None:
+            fx, fy = forklift_xy
+            dist = math.hypot(px - fx, py - fy)
+            f_lane = self.classify_lane(fx, fy)
+
+            # 1. Shared shielded gate Zone Lock check (never enter a gate occupied or being aligned by Forklift B/C)
+            for gate_name, gate_lane, (gx, gy) in (
+                ("clean_gate", "CLEAN", self.clean_gate_xy),
+                ("quarantine_gate", "QUARANTINE", self.quarantine_gate_xy),
+            ):
+                forklift_in_gate = math.hypot(fx - gx, fy - gy) <= gate_clearance_m
+                patrol_near_gate = math.hypot(px - gx, py - gy) <= (gate_clearance_m + 1.0)
+                if forklift_in_gate and patrol_near_gate:
+                    pull = self.select_pulloff_point(patrol_xy, forklift_xy)
+                    return YieldDecision(
+                        True,
+                        f"YIELD_GATE_LOCK:{gate_name}",
+                        standoff_xy=(pull.x, pull.y),
+                    )
+                # 지게차가 차폐문 서쪽 정렬 구간(문 중심 -3.6 m 이내, |y - 문| <= 2.2 m)에 진입하면 해당 레인 사전 잠금
+                if (self.east_storage_x_min - 3.6) <= fx < self.east_storage_x_min and abs(fy - gy) <= 2.2:
+                    locked_lanes.add(gate_lane)
+
+            # 2. Same-lane close proximity check (Forklift carries heavy load -> strict right-of-way)
+            if p_lane == f_lane and dist <= yield_distance_m:
+                pull = self.select_pulloff_point(patrol_xy, forklift_xy)
                 return YieldDecision(
                     True,
-                    f"YIELD_GATE_LOCK:{gate_name}",
-                    standoff_xy=self.yield_standoff_points.get(p_lane),
+                    f"YIELD_SAME_LANE:{p_lane} dist={dist:.2f}m",
+                    standoff_xy=(pull.x, pull.y),
                 )
 
-        # 2. Same-lane close proximity check (Forklift B carries up to ~745 kg -> strict right-of-way)
-        if p_lane == f_lane and dist <= yield_distance_m:
-            return YieldDecision(
-                True,
-                f"YIELD_SAME_LANE:{p_lane} dist={dist:.2f}m",
-                standoff_xy=self.yield_standoff_points.get(p_lane),
+            # 2b. Aisle-level mutual exclusion (Aisle Lock): prohibit simultaneous presence in the same
+            # storage aisle when Forklift is operating east of the central shielding wall.
+            # 단, 순찰로봇이 이미 청정 북쪽 적재 구역(20.5 <= y < 25.0) 안에 있으면 갇히지 않고 빠져나가도록 허용하고,
+            # 안전 포켓(뒤통로 y >= 25.0, Q_SAFE, 에어록) 안에서는 안전 구역 간 이동만 허용하고 공유 통로 진입 전 대기합니다.
+            if f_lane in ("CLEAN", "QUARANTINE") and fx >= self.east_storage_x_min:
+                in_north_clean = p_lane == "CLEAN" and py >= 20.5
+                in_pocket = self.is_in_safe_pocket(patrol_xy)
+                next_is_safe = next_wp is not None and (
+                    next_wp.lane != f_lane or self.is_in_safe_pocket((next_wp.x, next_wp.y))
+                )
+                if p_lane == f_lane and not (in_north_clean or in_pocket):
+                    pull = self.select_pulloff_point(patrol_xy, forklift_xy)
+                    return YieldDecision(
+                        True,
+                        f"YIELD_AISLE_LOCK:{f_lane} dist={dist:.2f}m",
+                        standoff_xy=(pull.x, pull.y),
+                    )
+                if (
+                    next_wp is not None
+                    and next_wp.lane == f_lane
+                    and not next_is_safe
+                    and not (in_north_clean and not in_pocket)
+                ):
+                    hold_xy = (px, py) if (p_lane == f_lane and in_pocket) else self.yield_standoff_points.get("CROSS_AISLE")
+                    return YieldDecision(
+                        True,
+                        f"YIELD_AISLE_LOCK:{f_lane} hold_at={p_lane}",
+                        standoff_xy=hold_xy,
+                    )
+
+            # 3. Target waypoint directly occupied by Forklift
+            if next_wp is not None and math.hypot(fx - next_wp.x, fy - next_wp.y) <= 1.6:
+                pull = self.select_pulloff_point(patrol_xy, forklift_xy)
+                return YieldDecision(
+                    True,
+                    f"YIELD_WAYPOINT_OCCUPIED:{next_wp.zone_id}",
+                    standoff_xy=(pull.x, pull.y),
+                )
+
+        # 4. Manager mission-level lane lock (active EXCHANGE -> CLEAN, OVERPACK -> QUARANTINE)
+        for locked_lane in ("QUARANTINE", "CLEAN"):
+            if locked_lane not in locked_lanes:
+                continue
+            next_enters_shared = (
+                next_wp is not None
+                and next_wp.lane == locked_lane
+                and not self.is_in_safe_pocket((next_wp.x, next_wp.y))
             )
-
-        # 2b. Aisle-level mutual exclusion (Aisle Lock): prohibit simultaneous presence in the same
-        # storage aisle when Forklift B is operating east of the central shielding wall.
-        # 단, 순찰로봇이 이미 청정 저장고 북쪽 적재 구역(y >= 20.5, 팔레트 앞/뒷줄) 안에 있고 지게차와
-        # 충분한 거리(> yield_distance_m)가 있으면 제자리에 얼어붙지 않고 빠져나가도록 허용(상호 교착 방지).
-        if f_lane in ("CLEAN", "QUARANTINE") and fx >= self.east_storage_x_min:
-            if p_lane == f_lane and not (p_lane == "CLEAN" and py >= 20.5):
+            if p_lane != locked_lane and next_enters_shared:
+                hold_xy = (px, py) if self.is_in_safe_pocket(patrol_xy) else self.yield_standoff_points.get("CROSS_AISLE")
                 return YieldDecision(
                     True,
-                    f"YIELD_AISLE_LOCK:{f_lane} dist={dist:.2f}m",
-                    standoff_xy=self.yield_standoff_points.get(p_lane),
+                    f"YIELD_LANE_LOCK:{locked_lane} hold_at={p_lane}",
+                    standoff_xy=hold_xy,
                 )
-            if next_wp is not None and next_wp.lane == f_lane and not (p_lane == "CLEAN" and py >= 20.5):
-                return YieldDecision(
-                    True,
-                    f"YIELD_AISLE_LOCK:{f_lane} hold_at={p_lane}",
-                    standoff_xy=self.yield_standoff_points.get("CROSS_AISLE"),
-                )
-
-        # 3. Target waypoint directly occupied by Forklift B
-        if next_wp is not None and math.hypot(fx - next_wp.x, fy - next_wp.y) <= 1.6:
-            return YieldDecision(
-                True,
-                f"YIELD_WAYPOINT_OCCUPIED:{next_wp.zone_id}",
-                standoff_xy=self.yield_standoff_points.get(p_lane),
-            )
+            if p_lane == locked_lane:
+                if self.is_in_safe_pocket(patrol_xy):
+                    if next_enters_shared:
+                        return YieldDecision(
+                            True,
+                            f"YIELD_LANE_LOCK:{locked_lane} hold_at_safe_pocket",
+                            standoff_xy=(px, py),
+                        )
+                elif not (locked_lane == "CLEAN" and py >= 20.5):
+                    pull = self.select_pulloff_point(patrol_xy, forklift_xy)
+                    return YieldDecision(
+                        True,
+                        f"YIELD_LANE_LOCK:{locked_lane}",
+                        standoff_xy=(pull.x, pull.y),
+                    )
 
         return YieldDecision(False, "CLEAR")
 
