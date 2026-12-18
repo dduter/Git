@@ -16,6 +16,8 @@ import re
 import sqlite3
 from typing import Callable, Optional
 
+from .history_store import clear_history, ensure_history_schema, infer_defect, record_history
+
 LEVELS = ("intermediate", "low")
 RESULTS = ("PASS", "MISMATCH", "UNREGISTERED", "CODE_CONFLICT", "RETAKE")
 REQUIRED_TABLES = ("pallets", "overpacks", "drums", "inspections")
@@ -136,6 +138,7 @@ class DrumDbStore:
 
         self.con = sqlite3.connect(self.db_path, timeout=5)
         self.con.execute("PRAGMA foreign_keys = ON")
+        ensure_history_schema(self.con)
         self.labels: dict[tuple[int, int], object] = {}
         # 반입 목록 (/intake/sim/manifest: 일련번호 -> 라벨 종류). 라벨을 못 읽은 드럼도 drums 표에 올려
         # 뒤의 팔레트 · 오버팩 · 보관 위치 기록이 끊기지 않게 합니다 (검사 기록의 판정은 RETAKE 그대로)
@@ -155,6 +158,7 @@ class DrumDbStore:
     def clear_tables(self, why: str) -> None:
         for table in ("inspections", "drums", "pallets", "overpacks"):
             self.con.execute(f"DELETE FROM {table}")
+        clear_history(self.con)
         has_seq = self.con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
         ).fetchone()
@@ -203,6 +207,18 @@ class DrumDbStore:
                         "INSERT INTO drums (serial, level, date, radrate, pallet) VALUES (?, ?, ?, ?, ?)",
                         (r["serial"], r["label_level"], today, float(r["surface_dose_msvh"]), pallet),
                     )
+                    record_history(
+                        self.con,
+                        serial=r["serial"],
+                        stage="STORAGE_SEED",
+                        source="storage_csv",
+                        occurred_at=today,
+                        level=r["label_level"],
+                        location=location,
+                        container=f"pallet:{pallet}",
+                        dose_msvh=float(r["surface_dose_msvh"]),
+                        detail={"tier": int(r["tier"])},
+                    )
                     n_drums += 1
 
                 elif r["container_type"] == "320L_OVERPACK":
@@ -217,6 +233,18 @@ class DrumDbStore:
                     self.con.execute(
                         "INSERT INTO drums (serial, level, date, radrate, overpack) VALUES (?, ?, ?, ?, ?)",
                         (info["serial"], info["level"], today, float(r["surface_dose_msvh"]), cur.lastrowid),
+                    )
+                    record_history(
+                        self.con,
+                        serial=info["serial"],
+                        stage="STORAGE_SEED",
+                        source="storage_csv",
+                        occurred_at=today,
+                        level=info["level"],
+                        location=location,
+                        container=f"overpack:{cur.lastrowid}",
+                        dose_msvh=float(r["surface_dose_msvh"]),
+                        defect=info["reason"],
                     )
                     n_overpacks += 1
         self.con.commit()
@@ -250,6 +278,18 @@ class DrumDbStore:
             self.record_packed(msg)
         elif msg.stage == "palletized":
             self.record_palletized(msg)
+        elif msg.stage in ("decon", "decon_done", "sealed"):
+            record_history(
+                self.con,
+                serial=str(getattr(msg, "serial", "") or ""),
+                stage=str(msg.stage).upper(),
+                source="conveyor_status",
+                occurred_at=self._now().strftime("%Y-%m-%d %H:%M:%S"),
+                dose_msvh=getattr(msg, "dose_measured_msvh", None),
+                route=getattr(msg, "route", None),
+                detail={"reasons": list(getattr(msg, "reasons", ()) or ())},
+                commit=True,
+            )
 
     def record_gated(self, msg) -> None:
         now = self._now().strftime("%Y-%m-%d %H:%M:%S")
@@ -280,6 +320,28 @@ class DrumDbStore:
             "INSERT INTO inspections (time, serial, level, result, defect, route) VALUES (?, ?, ?, ?, ?, ?)",
             (now, read_serial or msg.serial or None, kind or None, result, defect, msg.route or None),
         )
+        inferred_defect = infer_defect(
+            getattr(v, "appearance_flags", None) if v is not None else None,
+            getattr(msg, "reasons", None),
+            msg.route,
+        )
+        record_history(
+            self.con,
+            serial=str(read_serial or msg.serial or ""),
+            stage="INTAKE_GATED",
+            source="intake_gate",
+            occurred_at=now,
+            level=level or kind or None,
+            dose_msvh=float(msg.dose_measured_msvh),
+            label_status=result,
+            defect=inferred_defect,
+            route=msg.route or None,
+            detail={
+                "drum_index": getattr(msg, "drum_index", None),
+                "reasons": list(getattr(msg, "reasons", ()) or ()),
+                "raw_defect": defect,
+            },
+        )
         self.con.commit()
         self._info(
             f"[기록] {msg.serial}: 판정 {result}, 경로 {msg.route}, 선량 {msg.dose_measured_msvh:.2f}"
@@ -305,6 +367,16 @@ class DrumDbStore:
         num = cur.lastrowid
 
         cur = self.con.execute("UPDATE drums SET overpack = ? WHERE serial = ?", (num, msg.serial))
+        record_history(
+            self.con,
+            serial=str(msg.serial),
+            stage="OVERPACKED",
+            source="arm2_repack",
+            occurred_at=self._now().strftime("%Y-%m-%d %H:%M:%S"),
+            container=f"overpack:{num}",
+            defect=reason,
+            detail={"reasons": list(getattr(msg, "reasons", ()) or ())},
+        )
         self.con.commit()
 
         if cur.rowcount == 0:
@@ -338,6 +410,15 @@ class DrumDbStore:
             self._info(f"[새 팔레트] {pallet} ({level})")
 
         self.con.execute("UPDATE drums SET pallet = ? WHERE serial = ?", (pallet, msg.serial))
+        record_history(
+            self.con,
+            serial=str(msg.serial),
+            stage="PALLETIZED",
+            source="arm1_palletizer",
+            occurred_at=self._now().strftime("%Y-%m-%d %H:%M:%S"),
+            level=level,
+            container=f"pallet:{pallet}",
+        )
         self.con.commit()
         self._info(f"[팔레트] {msg.serial} → {pallet}")
 
@@ -395,6 +476,15 @@ class DrumDbStore:
                         )
                         if cur.rowcount:
                             updated += cur.rowcount
+                            record_history(
+                                self.con,
+                                serial=ser,
+                                stage="STORAGE_STORED",
+                                source="forklift_storage",
+                                occurred_at=now,
+                                location=location,
+                                container=f"overpack:{row[0]}",
+                            )
                             self._info(f"[보관소 연결] 오버팩 {row[0]} ({ser}) → {location}")
                 continue
 
@@ -413,6 +503,16 @@ class DrumDbStore:
                 )
                 if cur.rowcount:
                     updated += cur.rowcount
+                    for ser in drum_serials:
+                        record_history(
+                            self.con,
+                            serial=ser,
+                            stage="STORAGE_STORED",
+                            source="forklift_storage",
+                            occurred_at=now,
+                            location=location,
+                            container=f"pallet:{linked_pallet}",
+                        )
                     self._info(f"[보관소 연결] 팔레트 {linked_pallet} ({len(drum_serials)}드럼) → {location}")
             else:
                 # 아직 pallet 이 안 묶인 드럼들이라면 독립 팔레트 일련번호를 만들어 연결
@@ -426,6 +526,16 @@ class DrumDbStore:
                 )
                 for ser in drum_serials:
                     self.con.execute("UPDATE drums SET pallet = ? WHERE serial = ?", (pallet_id, ser))
+                    record_history(
+                        self.con,
+                        serial=ser,
+                        stage="STORAGE_STORED",
+                        source="forklift_storage",
+                        occurred_at=now,
+                        level=first_row[0],
+                        location=location,
+                        container=f"pallet:{pallet_id}",
+                    )
                 updated += 1
                 self._info(f"[보관소 연결] 팔레트 {pallet_id} ({len(drum_serials)}드럼) → {location}")
         for c in (cleared_in if isinstance(cleared_in, list) else ()):
@@ -452,6 +562,15 @@ class DrumDbStore:
                         )
                         if cur.rowcount:
                             updated += cur.rowcount
+                            record_history(
+                                self.con,
+                                serial=ser,
+                                stage="DISPOSED",
+                                source="forklift_cleared",
+                                occurred_at=now,
+                                location=disposed,
+                                container=f"overpack:{row[0]}",
+                            )
                             self._info(f"[폐기 완료] 오버팩 {row[0]} ({ser}) → {disposed}")
                 continue
             linked_pallet = None
@@ -467,6 +586,16 @@ class DrumDbStore:
                 )
                 if cur.rowcount:
                     updated += cur.rowcount
+                    for ser in drum_serials:
+                        record_history(
+                            self.con,
+                            serial=ser,
+                            stage="DISPOSED",
+                            source="forklift_cleared",
+                            occurred_at=now,
+                            location=disposed,
+                            container=f"pallet:{linked_pallet}",
+                        )
                     self._info(f"[폐기 완료] 팔레트 {linked_pallet} ({len(drum_serials)}드럼) → {disposed}")
         if updated:
             self.con.commit()

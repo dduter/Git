@@ -1,0 +1,134 @@
+"""`wiki_compiler.py` 환각 방지 고정 원장 + LLM 가드레일 + 오프라인 폴백 단위 테스트."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+
+from nuclear_patrol_kg.wiki_compiler import (
+    call_openai_compatible_llm,
+    check_hallucinated_serials,
+    compile_wiki,
+)
+
+
+def _seed_sample(tmp_path: Path):
+    db_path = tmp_path / "drums.db"
+    con = sqlite3.connect(db_path)
+    con.executescript(
+        """
+        CREATE TABLE pallets (pallet TEXT PRIMARY KEY, level TEXT, location TEXT, time TEXT);
+        CREATE TABLE overpacks (overpack INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT, time TEXT, location TEXT);
+        CREATE TABLE drums (serial TEXT PRIMARY KEY, level TEXT, date TEXT, radrate REAL, pallet TEXT, overpack INTEGER);
+        CREATE TABLE inspections (id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, serial TEXT, level TEXT, result TEXT, defect TEXT, route TEXT);
+        INSERT INTO pallets VALUES ('PLT-1', 'low', 'A-1', '2026-12-18 08:00:00');
+        INSERT INTO drums VALUES ('2026100011', 'low', '2026-12-18', 0.25, 'PLT-1', NULL);
+        INSERT INTO drums VALUES ('2026100001', 'low', '2026-12-18', 0.24, 'PLT-1', NULL);
+        INSERT INTO inspections (time, serial, level, result, defect, route)
+        VALUES ('2026-12-18 08:00:00', '2026100011', 'low', 'PASS', 'none', 'straight');
+        """
+    )
+    con.commit()
+    con.close()
+
+    log_dir = tmp_path / "patrol"
+    insp_dir = log_dir / "snapshots" / "pallet_inspection"
+    insp_dir.mkdir(parents=True)
+    event = {
+        "run": "RUN_1",
+        "viewpoint": "A1_FRONT",
+        "zone": "A",
+        "status": "ALARM",
+        "expected": 2,
+        "confirmed": 2,
+        "missing": [],
+        "problems": ["GRADE_MISMATCH 0.83mSv/h->RELOCATE_TO_BAY_B"],
+        "photos": ["/tmp/a1_front.png"],
+        "docking": {"ok": True},
+        "dose": {
+            "ok": False,
+            "estimated_surface_dose_msvh": 0.83,
+            "zone_limit_msvh": 0.50,
+            "alert_type": "GRADE_MISMATCH",
+            "localized_drum": {"serial": "2026100011", "tier": 2, "estimated_surface_dose_msvh": 1.25},
+        },
+        "results": [
+            {"status": "PASS", "serial": "2026100011", "label_px": 140.0},
+            {"status": "PASS", "serial": "2026100001", "label_px": 152.0},
+        ],
+    }
+    (insp_dir / "inspections.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    return db_path, log_dir
+
+
+def test_offline_compile_writes_deterministic_ledger_and_wikilinks(tmp_path):
+    db_path, log_dir = _seed_sample(tmp_path)
+    out_dir = tmp_path / "wiki_out"
+    res = compile_wiki(db_path=db_path, patrol_log_dir=log_dir, output_dir=out_dir, use_llm=False)
+
+    assert res["ok"] is True
+    assert res["llm_used"] == 0
+    assert (out_dir / "index.md").is_file()
+    assert (out_dir / "manifest.json").is_file()
+    assert (out_dir / "drums" / "2026100011.md").is_file()
+    assert (out_dir / "zones" / "A1_FRONT.md").is_file()
+
+    md = (out_dir / "drums" / "2026100011.md").read_text(encoding="utf-8")
+    assert "0.250 mSv/h" in md and "1.250 mSv/h" in md
+    assert "DOSE_DRIFT" in md
+    assert "[[A1_FRONT]]" in md
+
+
+def test_llm_structured_narrative_and_hallucination_guardrail(tmp_path):
+    db_path, log_dir = _seed_sample(tmp_path)
+
+    # 1) 정상 LLM 응답 (허용된 드럼 번호만 참조) -> 채택
+    def ok_llm(_prompt: str):
+        return (
+            {
+                "summary": "드럼 [[2026100011]] 의 선량이 급증해 즉시 격리가 필요합니다.",
+                "cause_analysis": "반입 시점 대비 순찰 시점 선량이 크게 상승했습니다.",
+                "recommended_actions": ["중준위 B 구역 재배치", "표면 밀봉 점검"],
+                "related_links": ["[[A1_FRONT]]"],
+            },
+            "llm:mock-gpt",
+        )
+
+    res_ok = compile_wiki(db_path=db_path, patrol_log_dir=log_dir, use_llm=True, llm_call=ok_llm)
+    assert res_ok["llm_used"] >= 1
+    assert res_ok["guardrail_blocks"] == 0
+    assert res_ok["drums"]["2026100011"]["mode"] == "llm:mock-gpt"
+    # 고정 원장 숫자는 그대로 유지
+    assert "0.250 mSv/h" in res_ok["drums"]["2026100011"]["markdown"]
+    assert "1.250 mSv/h" in res_ok["drums"]["2026100011"]["markdown"]
+
+    # 2) 원장에 없는 10자리 드럼 번호(2026999999)를 지어낸 환각 응답 -> 가드레일 차단 및 폴백
+    def hallucinating_llm(_prompt: str):
+        return (
+            {
+                "summary": "드럼 2026999999 에서 이상이 발생했습니다.",
+                "cause_analysis": "가짜 드럼 번호 환각",
+                "recommended_actions": ["확인"],
+                "related_links": [],
+            },
+            "llm:bad-mock",
+        )
+
+    res_bad = compile_wiki(db_path=db_path, patrol_log_dir=log_dir, use_llm=True, llm_call=hallucinating_llm)
+    assert res_bad["guardrail_blocks"] >= 1
+    assert res_bad["drums"]["2026100011"]["mode"].startswith("fallback_guardrail")
+    assert "2026999999" not in res_bad["drums"]["2026100011"]["markdown"]
+
+
+def test_local_ollama_blocked_while_isaac_running():
+    out, reason = call_openai_compatible_llm(
+        "test",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen3.5:9b",
+        isaac_running_fn=lambda: True,
+    )
+    assert out is None and reason == "blocked_isaac_running"
+    assert check_hallucinated_serials({"summary": "2026100011 ok", "cause_analysis": "2026888888"}, {"2026100011"}) == [
+        "2026888888"
+    ]

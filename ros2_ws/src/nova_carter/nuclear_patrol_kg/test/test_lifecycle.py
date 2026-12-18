@@ -1,0 +1,195 @@
+"""`lifecycle.py` 다중 공정 생애주기 모순 검출(4대 규칙 + 실측 로그 통합) 단위 테스트."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+
+from nuclear_patrol_kg.lifecycle import analyze_lifecycle, normalize_location_id
+
+
+def _make_drums_db(db_path: Path) -> None:
+    con = sqlite3.connect(db_path)
+    con.executescript(
+        """
+        CREATE TABLE pallets (pallet TEXT PRIMARY KEY, level TEXT, location TEXT, time TEXT);
+        CREATE TABLE overpacks (overpack INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT, time TEXT, location TEXT);
+        CREATE TABLE drums (
+            serial TEXT PRIMARY KEY, level TEXT, date TEXT, radrate REAL,
+            pallet TEXT, overpack INTEGER
+        );
+        CREATE TABLE inspections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, serial TEXT,
+            level TEXT, result TEXT, defect TEXT, route TEXT
+        );
+        INSERT INTO pallets VALUES ('PLT-1', 'low', 'A-1', '2026-12-18 08:00:00');
+        INSERT INTO pallets VALUES ('PLT-2', 'low', 'A-2', '2026-12-18 08:05:00');
+        INSERT INTO pallets VALUES ('PLT-3', 'low', NULL, '2026-12-18 08:10:00');
+
+        -- 2026100011: 반입 선량 0.25 -> 순찰 1.25 (DOSE_DRIFT)
+        INSERT INTO drums VALUES ('2026100011', 'low', '2026-12-18', 0.25, 'PLT-1', NULL);
+        INSERT INTO inspections (time, serial, level, result, defect, route)
+        VALUES ('2026-12-18 08:00:00', '2026100011', 'low', 'PASS', 'none', 'straight');
+
+        -- 2026101000: 반입 PASS -> 순찰 미판독 (LABEL_DEGRADATION)
+        INSERT INTO drums VALUES ('2026101000', 'low', '2026-12-18', 0.22, 'PLT-2', NULL);
+        INSERT INTO inspections (time, serial, level, result, defect, route)
+        VALUES ('2026-12-18 08:05:00', '2026101000', 'low', 'PASS', 'none', 'straight');
+
+        -- 2026101001: 반입 정상 + 위치 불일치
+        INSERT INTO drums VALUES ('2026101001', 'low', '2026-12-18', 0.24, 'PLT-2', NULL);
+        INSERT INTO inspections (time, serial, level, result, defect, route)
+        VALUES ('2026-12-18 08:06:00', '2026101001', 'low', 'PASS', 'none', 'straight');
+
+        -- 2026001099: 이송 진행 중(location=NULL) -> LOCATION_MISMATCH 대신 IN_PROGRESS_MOVE
+        INSERT INTO drums VALUES ('2026001099', 'low', '2026-12-18', 0.20, 'PLT-3', NULL);
+        """
+    )
+    con.commit()
+    con.close()
+
+
+def test_normalize_location_id():
+    assert normalize_location_id("A-1") == "A1"
+    assert normalize_location_id("A-3-1") == "A3"
+    assert normalize_location_id("Q1-1") == "Q1_1"
+    assert normalize_location_id("B1") == "B1"
+    assert normalize_location_id(None) is None
+
+
+def test_all_four_lifecycle_contradiction_rules(tmp_path):
+    db_path = tmp_path / "drums.db"
+    _make_drums_db(db_path)
+
+    log_dir = tmp_path / "patrol"
+    insp_dir = log_dir / "snapshots" / "pallet_inspection"
+    insp_dir.mkdir(parents=True)
+
+    # 1) A1_FRONT: 2026100011 선량 급증(0.25 -> 1.25 mSv/h) + 정상 판독
+    # 2) A2_FRONT 1회차·2회차: 2026101000·2026101002 반복 미판독 + 재촬영 누적 -> LABEL_DEGRADATION + SLOT_RECURRING_DEFECT
+    insp_events = [
+        {
+            "run": "RUN_1",
+            "viewpoint": "A1_FRONT",
+            "zone": "A",
+            "status": "ALARM",
+            "expected": 1,
+            "confirmed": 1,
+            "missing": [],
+            "problems": ["GRADE_MISMATCH 0.85mSv/h->RELOCATE_TO_BAY_B"],
+            "photos": ["/tmp/a1.png"],
+            "docking": {"ok": True},
+            "dose": {
+                "ok": False,
+                "estimated_surface_dose_msvh": 0.85,
+                "zone_limit_msvh": 0.50,
+                "alert_type": "GRADE_MISMATCH",
+                "localized_drum": {"serial": "2026100011", "tier": 2, "estimated_surface_dose_msvh": 1.25},
+            },
+            "results": [{"status": "PASS", "serial": "2026100011", "label_px": 148.0}],
+        },
+        {
+            "run": "RUN_1",
+            "viewpoint": "A2_FRONT",
+            "zone": "A",
+            "status": "ALARM",
+            "expected": 2,
+            "confirmed": 0,
+            "missing": ["2026101000", "2026101002"],
+            "problems": [],
+            "photos": ["/tmp/a2_1.png"],
+            "docking": {"ok": True},
+            "dose": {"ok": True, "estimated_surface_dose_msvh": 0.30, "zone_limit_msvh": 0.50},
+            "results": [
+                {"status": "RETAKE", "serial": None, "label_px": 95.0},
+                {"status": "RETAKE", "serial": None, "label_px": 96.0},
+            ],
+        },
+        {
+            "run": "RUN_2",
+            "viewpoint": "A2_FRONT",
+            "zone": "A",
+            "status": "ALARM",
+            "expected": 2,
+            "confirmed": 1,
+            "missing": ["2026101000"],
+            "problems": [],
+            "photos": ["/tmp/a2_2.png"],
+            "docking": {"ok": True},
+            "dose": {"ok": True, "estimated_surface_dose_msvh": 0.31, "zone_limit_msvh": 0.50},
+            "results": [
+                {"status": "RETAKE", "serial": None, "label_px": 98.0},
+                {"status": "PASS", "serial": "2026101002", "label_px": 152.0},
+            ],
+        },
+    ]
+    (insp_dir / "inspections.jsonl").write_text(
+        "\n".join(json.dumps(e, ensure_ascii=False) for e in insp_events) + "\n",
+        encoding="utf-8",
+    )
+
+    decisions = [
+        {"event": "VERDICT", "run": "RUN_1", "serial": "2026101002", "viewpoint": "A2_FRONT", "status": "RECHECK_NEEDED"},
+        {"event": "VERDICT", "run": "RUN_2", "serial": "2026101002", "viewpoint": "A2_FRONT", "status": "NORMAL"},
+        {
+            "event": "VERDICT",
+            "run": "RUN_1",
+            "serial": "2026101001",
+            "viewpoint": "B1_FRONT",
+            "status": "LOCATION_MISMATCH",
+            "reason": "이동 기록 없이 다른 팔레트에서 관측",
+        },
+        {
+            "event": "VERDICT",
+            "run": "RUN_1",
+            "serial": "2026001099",
+            "viewpoint": "A1_FRONT",
+            "status": "LOCATION_MISMATCH",
+            "reason": "미등록 위치 관측",
+        },
+    ]
+    (log_dir / "patrol_kg_decisions.jsonl").write_text(
+        "\n".join(json.dumps(d, ensure_ascii=False) for d in decisions) + "\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_lifecycle(db_path=db_path, patrol_log_dir=log_dir)
+    assert result["ok"] is True
+    codes = {c["code"] for c in result["contradictions"]}
+    assert {"DOSE_DRIFT", "LOCATION_MISMATCH", "IN_PROGRESS_MOVE", "LABEL_DEGRADATION", "SLOT_RECURRING_DEFECT"} <= codes
+
+    # 2026100011 선량 급증 확인
+    c_dose = [c for c in result["drums"]["2026100011"]["contradictions"] if c["code"] == "DOSE_DRIFT"]
+    assert len(c_dose) == 1 and c_dose[0]["severity"] == "HIGH"
+    assert c_dose[0]["intake_dose_msvh"] == 0.25 and c_dose[0]["patrol_dose_msvh"] == 1.25
+
+    # 2026101002 는 RUN_2 에서 해소되어 LABEL_DEGRADATION 이 없어야 하고 recheck_resolved == 1 이어야 함
+    assert not any(c["code"] == "LABEL_DEGRADATION" for c in result["drums"]["2026101002"]["contradictions"])
+    assert result["metrics"]["recheck_opened"] == 1
+    assert result["metrics"]["recheck_resolved"] == 1
+    assert result["metrics"]["recheck_resolution_rate"] == 1.0
+    assert result["metrics"]["in_progress_holds"] == 1
+
+    # Cytoscape 그래프 요소 확인
+    assert result["graph_elements"]["nodes"]
+    assert result["graph_elements"]["edges"]
+
+
+def test_real_captured_samples_integration():
+    repo = Path(__file__).resolve().parents[5]
+    db_path = repo / "isaacsim/nova_carter/artifacts/intake_sample_20261218/drums.db"
+    patrol_dir = repo / "isaacsim/nova_carter/artifacts/patrol_verified_full_20261218"
+    if not (db_path.is_file() and patrol_dir.is_dir()):
+        return
+
+    res = analyze_lifecycle(db_path=db_path, patrol_log_dir=patrol_dir)
+    assert res["db_available"] is True and res["patrol_available"] is True
+    assert res["metrics"]["total_drums"] >= 34
+    assert res["metrics"]["patrolled_drums"] == 20
+    # 2026100011 의도된 GRADE_MISMATCH 가 정확히 1건 잡히고, Bay B 정상 드럼에 허위 LOCATION_MISMATCH 가 없어야 함
+    assert any(
+        c["code"] in ("GRADE_MISMATCH", "DOSE_DRIFT") and c["serial"] == "2026100011"
+        for c in res["contradictions"]
+    )
+    assert not any(c["code"] == "LOCATION_MISMATCH" for c in res["contradictions"])

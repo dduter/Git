@@ -17,6 +17,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 
 from .db_node import check_schema_ready, default_db_path
 from .patrol_bridge import PatrolBridge, extract_db_moves
+from .wiki_routes import register_wiki_routes
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -121,6 +122,8 @@ def create_app(
         body = request.get_json(silent=True) or {}
         code, payload = patrol_bridge.ask(body.get("question", ""))
         return jsonify(payload), code
+
+    register_wiki_routes(app, resolved_db, patrol_bridge)
 
     return app
 
