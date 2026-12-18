@@ -208,7 +208,8 @@ class PalletInspectRunner:
     def _allowed(self, goal_handle) -> bool:
         blocked, _ = self.node.safety.is_motion_blocked()
         return not (blocked or goal_handle.is_cancel_requested or self.node.manual_teleop_override
-                    or self.node._pending_retreat_reason is not None)
+                    or self.node._pending_retreat_reason is not None
+                    or getattr(self.node, "_yield_timeout", None) is not None)   # 양보 대기 상한을 넘은 구역은 그만 둠
 
     def _yield_forklift(self, goal_handle) -> float:
         """지게차 우선 통행 규칙에 걸리면 정지하고 기다립니다. 기다린 시간(초)을 돌려줍니다.
@@ -216,8 +217,14 @@ class PalletInspectRunner:
         좁은 곳에서 우회를 시도하지 않고 지게차가 비킬 때까지 섭니다. 정지 · 취소 조건이면 바로 풀립니다.
         """
         node, t0, alerted, reason = self.node, time.monotonic(), False, None
+        now_sim = getattr(node, "_now_sec", time.monotonic)
+        t0_sim, max_wait = now_sim(), float(getattr(node, "yield_max_wait_sec", float("inf")))
+        evaluate = getattr(node, "_eval_forklift_yield", None)     # 위치 끊김 · 임무 레인 잠금 · 지게차 정지를 같은 규칙으로
         while self._allowed(goal_handle):
-            decision = node.planner.evaluate_forklift_yield(node.patrol_xy, node.forklift_xy, next_wp=self._target)
+            if callable(evaluate):
+                decision = evaluate(next_wp=self._target)
+            else:
+                decision = node.planner.evaluate_forklift_yield(node.patrol_xy, node.forklift_xy, next_wp=self._target)
             if not decision.should_yield:
                 break
             self._stop()
@@ -227,6 +234,13 @@ class PalletInspectRunner:
             if not alerted and time.monotonic() - t0 > node.yield_wait_limit_sec:
                 alerted = True
                 node._publish_patrol_alert("LANE_BLOCKED", self._target.zone_id, "HIGH", f"지게차 대기 중: {decision.reason}")
+            waited = now_sim() - t0_sim
+            if waited > max_wait:
+                node._yield_timeout = {"zone_id": getattr(self._target, "zone_id", "UNKNOWN"), "reason": decision.reason, "waited_sec": round(waited, 1)}
+                node.get_logger().warn(
+                    f"[YIELD] 직접 주행 양보 대기 {waited:.0f} s 가 상한 {max_wait:.0f} s 를 넘음 ({decision.reason}) -> 구역 보류"
+                )
+                break
             time.sleep(0.1)
         if reason is None:
             return 0.0

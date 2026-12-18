@@ -87,6 +87,9 @@ class PatrolPlanner:
         qg = gates.get("quarantine_auto_door") or gates["quarantine_gate"]
         self.clean_gate_xy: Tuple[float, float] = tuple(map(float, cg["center_xy"]))
         self.quarantine_gate_xy: Tuple[float, float] = tuple(map(float, qg["center_xy"]))
+        # 매니저의 임무 레인 잠금(active_lanes)은 지게차가 그 레인 안(차폐벽 동쪽)에 있거나, 그 레인 차폐문에서 이 거리 안으로
+        # 다가왔을 때만 적용합니다. 임무 전체 기간(도크에서 오버팩을 집는 동안 등)으로 잠그면 순찰이 무한히 밀립니다.
+        self.lane_lock_approach_m: float = 8.0
 
         # Patrol Airlock & ALARA safe points
         pcfg = facility_zones.get("robots", {}).get("patrol_carter", {})
@@ -305,6 +308,23 @@ class PatrolPlanner:
 
         return route
 
+    def forklift_engages_lane(self, forklift_xy: Tuple[float, float], lane: str, *, carrying: bool = False) -> bool:
+        """지게차가 보관 레인(CLEAN | QUARANTINE)을 실제로 점유하거나 곧 들어올 것인지.
+
+        - 짐을 실음: 그 레인 임무의 짐(오버팩 · 적재 팔레트)을 들고 저장 구역으로 가는 중 (짐을 실으면 최대 2.5 m/s 라
+          문 앞에서 잠그면 순찰 로봇이 비킬 시간이 없으므로 짐을 드는 순간부터 잠급니다)
+        - 레인 안: 차폐벽 동쪽(x >= east_storage_x_min)이고 그 레인 쪽 y
+        - 다가옴: 차폐벽 서쪽에서 그 레인 차폐문 중심까지 lane_lock_approach_m 이내 (빈 차로 다가올 때)
+        """
+        if carrying:
+            return True
+        fx, fy = float(forklift_xy[0]), float(forklift_xy[1])
+        lane = str(lane).upper()
+        if fx >= self.east_storage_x_min and self.classify_lane(fx, fy) == lane:
+            return True
+        gate = self.clean_gate_xy if lane == "CLEAN" else self.quarantine_gate_xy
+        return fx < self.east_storage_x_min and math.hypot(fx - gate[0], fy - gate[1]) <= self.lane_lock_approach_m
+
     def evaluate_forklift_yield(
         self,
         patrol_xy: Tuple[float, float],
@@ -314,8 +334,14 @@ class PatrolPlanner:
         gate_clearance_m: float = 2.0,
         *,
         active_forklift_lanes: Sequence[str] = (),
+        forklift_carrying: bool = False,
+        forklift_stopped: bool = False,
     ) -> YieldDecision:
-        """Give Forklift B/C strict right-of-way in shared aisles and shielded gates."""
+        """Give Forklift B/C strict right-of-way in shared aisles and shielded gates.
+
+        forklift_carrying: 지게차가 짐을 들고 있음 (매니저 임무 레인 잠금을 바로 적용)
+        forklift_stopped: 지게차가 서 있음 (순찰 로봇 때문에 양보 중일 수 있으므로 대피 이동은 막지 않음: 마주 보고 서로 기다리는 교착 방지)
+        """
         locked_lanes = {str(x).upper() for x in (active_forklift_lanes or ())}
         if forklift_xy is None and not locked_lanes:
             return YieldDecision(False, "NO_FORKLIFT_DATA")
@@ -325,7 +351,9 @@ class PatrolPlanner:
 
         # 안전 대피 포켓(YIELD_PULLOFF / HOME_SAFE / Q_SAFE)으로 빠져나가는 이동은 지게차와 초근접하지 않는 한 허용(통로 내 얼어붙음 방지)
         if next_wp is not None and next_wp.zone_id in ("YIELD_PULLOFF", "HOME_SAFE", "Q_SAFE"):
-            if forklift_xy is not None:
+            # 지게차가 서 있으면(대개 순찰 로봇에게 길을 비워 달라고 기다리는 중) 대피를 멈추지 않습니다.
+            # 여기서 순찰 로봇까지 서면 지게차와 마주 본 채 둘 다 움직이지 않습니다.
+            if forklift_xy is not None and not forklift_stopped:
                 fx0, fy0 = forklift_xy
                 if p_lane == self.classify_lane(fx0, fy0) and math.hypot(px - fx0, py - fy0) <= 1.8:
                     return YieldDecision(True, "YIELD_CLOSE_DURING_PULLOFF", standoff_xy=(next_wp.x, next_wp.y))
@@ -403,8 +431,12 @@ class PatrolPlanner:
                 )
 
         # 4. Manager mission-level lane lock (active EXCHANGE -> CLEAN, OVERPACK -> QUARANTINE)
+        #    지게차 위치를 알면 실제로 그 레인에 들어와 있거나 차폐문에 다가오는 동안만 잠급니다 (위치 기준 잠금).
+        #    위치를 모르면(None) 보수적으로 임무 잠금을 그대로 따릅니다 (유효 시간은 호출하는 쪽이 정함).
         for locked_lane in ("QUARANTINE", "CLEAN"):
             if locked_lane not in locked_lanes:
+                continue
+            if forklift_xy is not None and not self.forklift_engages_lane(forklift_xy, locked_lane, carrying=forklift_carrying):
                 continue
             next_enters_shared = (
                 next_wp is not None

@@ -123,6 +123,12 @@ class PatrolNavigatorNode(Node):
         self.declare_parameter("default_laps", 1)
         self.declare_parameter("max_goal_reject_retries", 15)
         self.declare_parameter("max_detour_attempts", 3)
+        # 지게차 양보 대기 상한 (시뮬레이션 시계 초, /clock). 넘으면 그 구역을 보류하고 다른 구역부터 돈 뒤 다시 옵니다.
+        # 레인 잠금이 지게차 위치 기준이라 한 번 지나가는 시간(짐 들고 약 60~90 s)의 1.5 배 남짓.
+        self.declare_parameter("yield_max_wait_sec", 120.0)
+        self.declare_parameter("yield_max_deferrals", 1)        # 구역마다 보류 뒤 다시 시도하는 횟수 (넘으면 이번 순찰에서 생략)
+        # 지게차 위치를 모를 때(상태 토픽 끊김) 매니저 임무 레인 잠금을 따르는 최대 시간 (시뮬레이션 초)
+        self.declare_parameter("forklift_unknown_lock_ttl_sec", 60.0)
         self.declare_parameter("pallet_inspection_enabled", True)
         self.declare_parameter("inspector_rpc_timeout_sec", 45.0)
         self.declare_parameter("nav2_action_name", "/nova_carter/navigate_to_pose")
@@ -150,6 +156,9 @@ class PatrolNavigatorNode(Node):
         self.wait_for_sim_ready = bool(self.get_parameter("wait_for_sim_ready").value)
         nav2_action_name = str(self.get_parameter("nav2_action_name").value)
         self.yield_wait_limit_sec = 20.0
+        self.yield_max_wait_sec = max(1.0, float(self.get_parameter("yield_max_wait_sec").value))
+        self.yield_max_deferrals = max(0, int(self.get_parameter("yield_max_deferrals").value))
+        self.forklift_unknown_lock_ttl_sec = max(1.0, float(self.get_parameter("forklift_unknown_lock_ttl_sec").value))
 
         self.facility_zones = yaml.safe_load((cfg_dir / zones_file).read_text(encoding="utf-8"))
         self.drum_specs = yaml.safe_load((cfg_dir / "drum_specs.yaml").read_text(encoding="utf-8"))
@@ -169,6 +178,11 @@ class PatrolNavigatorNode(Node):
         self.patrol_xy: Tuple[float, float] = (float(home_xy[0]), float(home_xy[1]))
         self._last_valid_yaw: float = 0.0
         self.forklift_xy: Optional[Tuple[float, float]] = None
+        self.forklift_carrying: bool = False
+        self._forklift_stopped_since: Optional[float] = None    # 지게차가 서 있기 시작한 벽시계 (hold 또는 |v| < 0.05)
+        self._forklift_unknown_since: Optional[float] = None    # 지게차 위치를 잃은 시각 (ROS 시계)
+        self._forklift_unknown_lock_dropped: bool = False
+        self._yield_timeout: Optional[Dict[str, Any]] = None     # 양보 대기 상한을 넘은 구역 (미션 루프가 보류 처리)
         self._forklift_active_lanes: Tuple[str, ...] = ()
         self._forklift_lanes_t: float = 0.0
         self.current_zone_hint: str = "HOME"
@@ -532,7 +546,18 @@ class PatrolNavigatorNode(Node):
                 self.forklift_xy = (float(origin[0]), float(origin[1]))
                 self.safety.heartbeat_forklift(time.monotonic())
             except (TypeError, ValueError):
-                pass
+                return
+            self.forklift_carrying = bool(data.get("carried", False))
+            ref = data.get("ref")
+            try:
+                speed = abs(float(ref[3])) if isinstance(ref, (list, tuple)) and len(ref) >= 4 else None
+            except (TypeError, ValueError):
+                speed = None
+            stopped = bool(data.get("hold", False)) or (speed is not None and speed < 0.05)
+            if not stopped:
+                self._forklift_stopped_since = None
+            elif self._forklift_stopped_since is None:
+                self._forklift_stopped_since = time.monotonic()
 
     def _on_intake_manager_status(self, msg: String) -> None:
         """중앙 매니저(/intake/manager/status)의 지게차 활성 임무 레인(`active_lanes`)을 받아 선제 구역 양보에 반영합니다."""
@@ -554,14 +579,40 @@ class PatrolNavigatorNode(Node):
             return ()
         return self._forklift_active_lanes
 
+    def _forklift_stopped(self, now_m: float, settle_sec: float = 1.5) -> bool:
+        return self._forklift_stopped_since is not None and (now_m - self._forklift_stopped_since) >= settle_sec
+
+    def _lanes_for_unknown_forklift(self, lanes: Tuple[str, ...]) -> Tuple[str, ...]:
+        """지게차 위치를 모르면 임무 레인 잠금을 forklift_unknown_lock_ttl_sec 동안만 따릅니다 (끝 이벤트 유실 · 토픽 끊김 대비)."""
+        now_s = self._now_sec()
+        if self._forklift_unknown_since is None:
+            self._forklift_unknown_since = now_s
+        if (now_s - self._forklift_unknown_since) <= self.forklift_unknown_lock_ttl_sec:
+            return lanes
+        if not self._forklift_unknown_lock_dropped:
+            self._forklift_unknown_lock_dropped = True
+            self.get_logger().warn(
+                f"[YIELD] 지게차 위치를 {self.forklift_unknown_lock_ttl_sec:.0f} s 넘게 받지 못해 임무 레인 잠금 {list(lanes)} 을 더 따르지 않습니다"
+            )
+        return ()
+
     def _eval_forklift_yield(self, next_wp: Optional[PatrolWaypoint] = None):
         now_m = time.monotonic()
         fk_xy = None if (self.forklift_xy is None or self.safety.is_forklift_odom_stale(now_m)) else self.forklift_xy
+        lanes = self._active_forklift_lanes()
+        if fk_xy is None:
+            if lanes:
+                lanes = self._lanes_for_unknown_forklift(lanes)
+        else:
+            self._forklift_unknown_since = None
+            self._forklift_unknown_lock_dropped = False
         return self.planner.evaluate_forklift_yield(
             self.patrol_xy,
             fk_xy,
             next_wp=next_wp,
-            active_forklift_lanes=self._active_forklift_lanes(),
+            active_forklift_lanes=lanes,
+            forklift_carrying=bool(fk_xy is not None and self.forklift_carrying),
+            forklift_stopped=bool(fk_xy is not None and self._forklift_stopped(now_m)),
         )
 
     def _on_sim_dose(self, msg: String) -> None:
@@ -967,8 +1018,12 @@ class PatrolNavigatorNode(Node):
         *,
         allow_retreat_interrupt: bool,
         allow_yield_pulloff: bool,
+        budget: Optional[Dict[str, float]] = None,
     ) -> bool:
-        """지게차 양보 조건이 걸려 있으면 먼저 공유 통로 밖 안전 포켓으로 대피한 뒤 해제될 때까지 대기합니다."""
+        """지게차 양보 조건이 걸려 있으면 먼저 공유 통로 밖 안전 포켓으로 대피한 뒤 해제될 때까지 대기합니다.
+
+        대기는 시뮬레이션 시계로 yield_max_wait_sec 까지입니다 (budget["spent"] 에 같은 웨이포인트에서 이미 기다린 시간을
+        더해 셈). 넘으면 _yield_timeout 에 구역을 적고 False 를 돌려줍니다 (미션 루프가 그 구역을 보류하고 다음 구역으로)."""
         yld = self._eval_forklift_yield(next_wp=wp)
         if not yld.should_yield:
             return True
@@ -985,20 +1040,33 @@ class PatrolNavigatorNode(Node):
                     allow_yield_pulloff=False,
                 )
         yield_logged = False
-        while rclpy.ok() and not self._stop_event.is_set():
-            if (
-                goal_handle.is_cancel_requested
-                or self.safety.is_motion_blocked(allow_retreat_motion=False)[0]
-                or (allow_retreat_interrupt and self._pending_retreat_reason)
-            ):
-                return False
-            yld = self._eval_forklift_yield(next_wp=wp)
-            if not yld.should_yield:
-                break
-            if not yield_logged:
-                yield_logged = True
-                self.get_logger().info(f"[YIELD] {wp.zone_id} 진입 전 안전 구역에서 지게차 양보 대기: {yld.reason}")
-            time.sleep(0.1)
+        spent_before = float((budget or {}).get("spent", 0.0))
+        t_wait0 = self._now_sec()
+        try:
+            while rclpy.ok() and not self._stop_event.is_set():
+                if (
+                    goal_handle.is_cancel_requested
+                    or self.safety.is_motion_blocked(allow_retreat_motion=False)[0]
+                    or (allow_retreat_interrupt and self._pending_retreat_reason)
+                ):
+                    return False
+                yld = self._eval_forklift_yield(next_wp=wp)
+                if not yld.should_yield:
+                    break
+                if not yield_logged:
+                    yield_logged = True
+                    self.get_logger().info(f"[YIELD] {wp.zone_id} 진입 전 안전 구역에서 지게차 양보 대기: {yld.reason}")
+                waited = spent_before + max(0.0, self._now_sec() - t_wait0)
+                if waited > self.yield_max_wait_sec:
+                    self._yield_timeout = {"zone_id": wp.zone_id, "reason": yld.reason, "waited_sec": round(waited, 1)}
+                    self.get_logger().warn(
+                        f"[YIELD] {wp.zone_id} 양보 대기 {waited:.0f} s 가 상한 {self.yield_max_wait_sec:.0f} s 를 넘음 ({yld.reason}) -> 구역 보류"
+                    )
+                    return False
+                time.sleep(0.1)
+        finally:
+            if budget is not None:
+                budget["spent"] = spent_before + max(0.0, self._now_sec() - t_wait0)
         if yield_logged:
             self.get_logger().info(f"[YIELD] 지게차 통과 확인 -> {wp.zone_id} 이동 재개")
         return True
@@ -1025,6 +1093,9 @@ class PatrolNavigatorNode(Node):
             return False
         if self.safety.is_motion_blocked(allow_retreat_motion=allow_retreat_motion)[0]:
             return False
+        if not allow_retreat_motion and self._yield_timeout is not None:
+            return False        # 양보 대기 상한을 넘은 구역: 미션 루프가 보류 처리할 때까지 그 구역의 다음 주행을 하지 않음
+        yield_budget: Dict[str, float] = {"spent": 0.0}
 
         # 기동 직후 AMCL 초기 동기화(map -> odom) 완료 대기: 첫 목표(A1_REAR 등) 조기 실패 방지
         if self.wait_for_sim_ready and not self._amcl_synced:
@@ -1047,6 +1118,7 @@ class PatrolNavigatorNode(Node):
                     goal_handle,
                     allow_retreat_interrupt=allow_retreat_interrupt,
                     allow_yield_pulloff=allow_yield_pulloff,
+                    budget=yield_budget,
                 ):
                     return False
 
@@ -1140,6 +1212,54 @@ class PatrolNavigatorNode(Node):
         self._audit("SAFE_RETREAT_END", target_name, f"reason={reason} ok={ok}")
         return ok
 
+    def _defer_after_yield_timeout(
+        self,
+        route: List[PatrolWaypoint],
+        idx: int,
+        zones_now: Optional[List[str]],
+        deferred: List[str],
+        defer_counts: Dict[str, int],
+        skipped: List[str],
+        include_rear: bool,
+    ) -> Tuple[List[PatrolWaypoint], int]:
+        """양보 대기 상한을 넘은 구역을 보류(또는 생략)하고, 남은 구역으로 경로를 현재 위치에서 다시 만듭니다.
+
+        zones_now: 점검하던 구역 (None 이면 route[idx:] 에서 다음 보관 구역). route[idx:] 의 남은 구역 중 zones_now 를 빼고
+        에어록 등 전환 웨이포인트는 build_route 가 현재 위치에 맞춰 다시 넣습니다."""
+        info = self._yield_timeout or {}
+        self._yield_timeout = None
+        storage = set(self.planner.zone_waypoints)
+        remaining: List[str] = []
+        for w in route[idx:]:
+            if w.is_transition or w.zone_id not in storage:
+                continue
+            if not remaining or remaining[-1] != w.zone_id:     # 뒤통로 점검 웨이포인트(같은 구역 이름) 중복 제거
+                remaining.append(w.zone_id)
+        targets = list(zones_now) if zones_now else remaining[:1]
+        # 양보는 레인 단위로 걸리므로 같은 레인의 남은 구역도 함께 미룹니다 (Q1 을 미루고 곧바로 Q2 에서 또 기다리지 않게)
+        blocked_lanes = {self.planner.zone_waypoints[z].lane for z in targets if z in self.planner.zone_waypoints}
+        targets += [z for z in remaining if z not in targets and self.planner.zone_waypoints[z].lane in blocked_lanes]
+        for z in targets:
+            if z in remaining:
+                remaining.remove(z)
+            n = defer_counts.get(z, 0)
+            why = f"{info.get('reason', 'FORKLIFT')} ({info.get('waited_sec', '?')} s)"
+            if n < self.yield_max_deferrals:
+                defer_counts[z] = n + 1
+                if z not in deferred:
+                    deferred.append(z)
+                self.get_logger().warn(f"[YIELD] {z} 점검 보류: 지게차 양보 대기 상한 초과 {why} -> 다른 구역 먼저, 나중에 다시")
+                self._audit("ZONE_DEFERRED", z, why)
+                self._publish_patrol_alert("LANE_BLOCKED", z, "MEDIUM", f"{z} 점검 보류 (지게차 대기 상한 초과): {why}")
+            else:
+                if z not in skipped:
+                    skipped.append(z)
+                self.get_logger().warn(f"[YIELD] {z} 점검 생략: 다시 시도해도 지게차로 막힘 {why}")
+                self._audit("ZONE_SKIPPED", z, why)
+                self._publish_patrol_alert("LANE_BLOCKED", z, "HIGH", f"{z} 이번 순찰에서 점검 생략 (지게차로 계속 막힘): {why}")
+        new_route = self.planner.build_route(remaining, self.patrol_xy, include_rear_aisle=include_rear) if remaining else []
+        return new_route, 0
+
     def _execute_return_home_worker(self, handle: _MissionHandle) -> None:
         with self._mission_lock:
             self._active_mission = handle
@@ -1185,9 +1305,32 @@ class PatrolNavigatorNode(Node):
                 )
                 self._audit("PATROL_START", self.current_zone_hint, f"mission={handle.mission_id} targets={zones}")
 
+                self._yield_timeout = None
+                include_rear = self.pallet_runner is None
+                deferred: List[str] = []            # 양보 대기 상한을 넘어 뒤로 미룬 구역 (남은 구역을 다 돈 뒤 다시)
+                defer_counts: Dict[str, int] = {}
+                skipped: List[str] = []             # 다시 시도해도 막혀 이번 순찰에서 생략한 구역
                 idx = 0
-                while idx < len(route):
+                while True:
+                    if idx >= len(route):
+                        if (
+                            deferred
+                            and not handle.is_cancel_requested
+                            and not self.safety.is_motion_blocked()[0]
+                            and self._pending_retreat_reason is None
+                        ):
+                            retry, deferred = list(deferred), []
+                            self.get_logger().info(f"[YIELD] 보류했던 구역 다시 점검: {retry}")
+                            self._audit("ZONE_RETRY", self.current_zone_hint, f"zones={retry}")
+                            route, idx = self.planner.build_route(retry, self.patrol_xy, include_rear_aisle=include_rear), 0
+                            continue
+                        break
                     wp = route[idx]
+                    if self._yield_timeout is not None:
+                        route, idx = self._defer_after_yield_timeout(
+                            route, idx, None, deferred, defer_counts, skipped, include_rear
+                        )
+                        continue
                     if self._pending_retreat_reason is not None:
                         reason = self._pending_retreat_reason
                         self._pending_retreat_reason = None
@@ -1244,6 +1387,11 @@ class PatrolNavigatorNode(Node):
 
                     if not reached:
                         if self.safety.is_motion_blocked()[0] or self._pending_retreat_reason or handle.is_cancel_requested:
+                            continue
+                        if self._yield_timeout is not None:     # 지게차 양보 대기 상한: 이 구역을 보류하고 다음 구역으로
+                            route, idx = self._defer_after_yield_timeout(
+                                route, idx, None, deferred, defer_counts, skipped, include_rear
+                            )
                             continue
                         alerts_detected += 1
                         detour_attempts += 1
@@ -1311,8 +1459,18 @@ class PatrolNavigatorNode(Node):
                         alerts_detected += self.pallet_runner.inspect_zones(
                             batch_zones, handle, viewpoint_filter=viewpoint_filter
                         )
+                        if self._yield_timeout is not None:     # 점검 도중 양보 대기 상한: 이 구역들을 보류
+                            route, idx = self._defer_after_yield_timeout(
+                                route, idx + 1, batch_zones, deferred, defer_counts, skipped, include_rear
+                            )
+                            continue
                     elif not wp.is_transition and wp.zone_id in ("Q1", "Q2") and self.pallet_runner is not None:
                         alerts_detected += self.pallet_runner.inspect_quarantine_zone(wp.zone_id, handle)
+                        if self._yield_timeout is not None:
+                            route, idx = self._defer_after_yield_timeout(
+                                route, idx + 1, [wp.zone_id], deferred, defer_counts, skipped, include_rear
+                            )
+                            continue
 
                     if not wp.is_transition and self.bay_dwell_sec > 0.0:
                         if not self._sleep_cancelable(self.bay_dwell_sec, handle):
@@ -1363,6 +1521,8 @@ class PatrolNavigatorNode(Node):
                 self.safety.fsm_state = "IDLE"
                 self._mission_state = "SUCCEEDED"
                 elapsed = round(time.monotonic() - t0, 2)
+                if skipped:
+                    self._audit("ZONES_SKIPPED", "COMPLETE", f"mission={handle.mission_id} zones={skipped}")
                 self._audit("PATROL_SUCCEEDED", "COMPLETE", f"mission={handle.mission_id} elapsed={elapsed}s")
                 self._publish_event(
                     "MISSION_DONE",
@@ -1372,8 +1532,10 @@ class PatrolNavigatorNode(Node):
                     success=True,
                     alerts_detected=alerts_detected,
                     elapsed_sec=elapsed,
+                    skipped_zones=list(skipped),
                 )
             finally:
+                self._yield_timeout = None
                 self._active_mission = None
 
     def _watchdog_and_status_worker(self) -> None:
