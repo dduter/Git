@@ -1646,27 +1646,29 @@ def build_facility_scene(
 
     # [한글] 빈 팔레트 공급 벨트: 북벽 투입구 -> ARM #1 팔레트 자리. 끝에 ARM 이 집을 빈 팔레트 1장 (겉모양).
     #        예전의 바닥 적재 스택(Arm1PalletStack) 자리를 벨트가 대신한다.
-    ps = cfg["conveyors"]["pallet_supply"]
-    (sx0, sy0), (sx1, sy1) = [tuple(map(float, p)) for p in ps["waypoints_xy"]]
-    pbw = float(ps.get("belt_width_m", 1.50))
-    belt_z = float(ps.get("surface_z_m", cfg["conveyors"]["surface_z_m"]))   # [한글] 팔레트 벨트 전용 높이
-    end_half = float(pz["pallet_size_m"][1]) / 2.0 + 0.04
-    seg_y0, seg_y1 = sy1 - end_half, sy0
-    seg_len, cy_b = seg_y1 - seg_y0, (seg_y0 + seg_y1) / 2.0
-    pr = f"{root_path}/Conveyors/PalletSupply"
-    _add_tiled_box(stage, f"{pr}_Bed", (sx1, cy_b, belt_z - 0.10), (pbw, seg_len, 0.14), mats["steel_carbon"], tile_m=1.2, collide=True)
-    _add_box(stage, f"{pr}_Belt", (sx1, cy_b, belt_z - 0.005), (pbw - 0.06, seg_len - 0.04, 0.03), mats["rubber_dark"], collide=False)
-    for sgn, tag in ((1.0, "E"), (-1.0, "W")):
-        _add_box(stage, f"{pr}_Rail{tag}", (sx1 + sgn * (pbw / 2.0 - 0.025), cy_b, belt_z + 0.04), (0.045, seg_len, 0.07), mats["steel_stainless"], collide=False)
-        _add_box(stage, f"{pr}_Trim{tag}", (sx1 + sgn * (pbw / 2.0 + 0.006), cy_b, belt_z - 0.10), (0.014, seg_len, 0.05), mats["safety_amber"], collide=False)
-    _add_merged_parts(stage, f"{pr}_Legs", mats["steel_carbon"], boxes=[
-        ((sx1 + sgn * (pbw / 2.0 - 0.08), ly, (belt_z - 0.17) / 2.0), (0.08, 0.08, belt_z - 0.17))
-        for ly in (seg_y0 + 0.15, cy_b, seg_y1 - 0.15) for sgn in (1.0, -1.0)])
-    _add_box(stage, f"{pr}_InletDark", (sx0, sy0 - 0.015, belt_z + 0.30), (pbw + 0.02, 0.02, 0.60), mats["rubber_dark"], collide=False)
-    _add_box(stage, f"{pr}_InletHeader", (sx0, sy0 - 0.06, belt_z + 0.66), (pbw + 0.24, 0.12, 0.12), mats["safety_amber"], collide=False)
-    for sgn, tag in ((1.0, "E"), (-1.0, "W")):
-        _add_box(stage, f"{pr}_InletPost{tag}", (sx0 + sgn * (pbw / 2.0 + 0.07), sy0 - 0.06, belt_z + 0.26), (0.10, 0.12, 0.70), mats["safety_amber"], collide=False)
-    spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/SupplyBeltPallet", (sx1, sy1, belt_z + 0.012), grade_label="EMPTY", num_drums=0, collide=False, height_m=0.15)
+    ps = cfg["conveyors"].get("pallet_supply")
+    # 순찰 단독 시연 설정(facility_zones_patrol_demo.yaml)에는 반입 라인이 없어 공급 벨트 설정도 없습니다
+    if ps is not None:
+        (sx0, sy0), (sx1, sy1) = [tuple(map(float, p)) for p in ps["waypoints_xy"]]
+        pbw = float(ps.get("belt_width_m", 1.50))
+        belt_z = float(ps.get("surface_z_m", cfg["conveyors"]["surface_z_m"]))   # [한글] 팔레트 벨트 전용 높이
+        end_half = float(pz["pallet_size_m"][1]) / 2.0 + 0.04
+        seg_y0, seg_y1 = sy1 - end_half, sy0
+        seg_len, cy_b = seg_y1 - seg_y0, (seg_y0 + seg_y1) / 2.0
+        pr = f"{root_path}/Conveyors/PalletSupply"
+        _add_tiled_box(stage, f"{pr}_Bed", (sx1, cy_b, belt_z - 0.10), (pbw, seg_len, 0.14), mats["steel_carbon"], tile_m=1.2, collide=True)
+        _add_box(stage, f"{pr}_Belt", (sx1, cy_b, belt_z - 0.005), (pbw - 0.06, seg_len - 0.04, 0.03), mats["rubber_dark"], collide=False)
+        for sgn, tag in ((1.0, "E"), (-1.0, "W")):
+            _add_box(stage, f"{pr}_Rail{tag}", (sx1 + sgn * (pbw / 2.0 - 0.025), cy_b, belt_z + 0.04), (0.045, seg_len, 0.07), mats["steel_stainless"], collide=False)
+            _add_box(stage, f"{pr}_Trim{tag}", (sx1 + sgn * (pbw / 2.0 + 0.006), cy_b, belt_z - 0.10), (0.014, seg_len, 0.05), mats["safety_amber"], collide=False)
+        _add_merged_parts(stage, f"{pr}_Legs", mats["steel_carbon"], boxes=[
+            ((sx1 + sgn * (pbw / 2.0 - 0.08), ly, (belt_z - 0.17) / 2.0), (0.08, 0.08, belt_z - 0.17))
+            for ly in (seg_y0 + 0.15, cy_b, seg_y1 - 0.15) for sgn in (1.0, -1.0)])
+        _add_box(stage, f"{pr}_InletDark", (sx0, sy0 - 0.015, belt_z + 0.30), (pbw + 0.02, 0.02, 0.60), mats["rubber_dark"], collide=False)
+        _add_box(stage, f"{pr}_InletHeader", (sx0, sy0 - 0.06, belt_z + 0.66), (pbw + 0.24, 0.12, 0.12), mats["safety_amber"], collide=False)
+        for sgn, tag in ((1.0, "E"), (-1.0, "W")):
+            _add_box(stage, f"{pr}_InletPost{tag}", (sx0 + sgn * (pbw / 2.0 + 0.07), sy0 - 0.06, belt_z + 0.26), (0.10, 0.12, 0.70), mats["safety_amber"], collide=False)
+        spawn_mockup_2x2_pallet(stage, f"{root_path}/Pallets/SupplyBeltPallet", (sx1, sy1, belt_z + 0.012), grade_label="EMPTY", num_drums=0, collide=False, height_m=0.15)
 
     # Option 2-Plus: Mechanical L-shaped Pallet Alignment Guides (±5mm datum stops) & Pallet Seating Presence Sensors
     pal_w, pal_h = float(pz["pallet_size_m"][0]), float(pz["pallet_size_m"][1])
