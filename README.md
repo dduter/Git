@@ -149,7 +149,7 @@ colcon 은 `ros2_ws/src/` 아래를 깊이 찾으므로 로봇 디렉토리 안�
 | 실행 산출물 | `isaacsim/*/artifacts/` 안의 파일 (`.gitkeep` 제외) |
 | NVIDIA 공식 에셋 캐시 | `isaacsim/scene/assets/*/nvidia_*/`. `scene/facility/cache_facility_assets.py`(시설), `scene/flange_closure/cache_assets.py`(Factory M16 볼트 · 너트, RealSense D455)로 다시 받습니다 |
 | 시설 씬을 내보낸 USD | `isaacsim/scene/facility/*.usd` (`facility.usd`, D455 를 얹은 `facility_gate_d455.usd`, `facility_diverter1.usd`, 재생용 반입 라인 `facility_intake_line.usd`, 검사 기준을 모으는 라인 `facility_intake_line_calibration.usd`) |
-| 이상 탐지 모델 가중치와 venv | `isaacsim/scene/intake_inspection/models/weights/`, `.venv-models/`. 이 디렉토리에는 실행에 필요한 것만 넣어 두었습니다: 검사 기준 `inspection/` (2.2 GB), AnomalyDINO 백본 캐시 `hub/` (DINOv2 ViT-S/14, 85 MB), 모델용 venv (592 MB, `ultralytics` 는 지움). venv 는 `intake_inspection/models.sh --setup` 으로 다시 만듭니다 |
+| 이상 탐지 모델 가중치와 venv | `isaacsim/scene/intake_inspection/models/weights/`, `.venv-models/`. 현재 `main` 의 `M7` 설정(`inspection.yaml`)에 맞는 120드럼 가중치(`inspection/` + `hub/` 백본 캐시)는 Git 제외 대상이므로 [Google Drive](https://drive.google.com/file/d/1iPSRU05GG9-5nmAhviLrrMEl0g-loiCS/view?usp=drive_link)에서 받아 `isaacsim/scene/intake_inspection/models/weights/` 아래에 풀어 넣습니다. venv 는 `intake_inspection/models.sh --setup` 으로 다시 만듭니다 |
 | 파이썬 캐시, 가상환경 | `__pycache__/`, `.pytest_cache/`, `.venv/` |
 
 ## 실행
@@ -158,6 +158,11 @@ colcon 은 `ros2_ws/src/` 아래를 깊이 찾으므로 로봇 디렉토리 안�
 
 ```bash
 cd ~/rokey_b1
+
+# 외형 검출 모델 가중치 다운로드 및 압축 해제 (최초 1회, M7 120드럼 기준)
+# 다운로드: https://drive.google.com/file/d/1iPSRU05GG9-5nmAhviLrrMEl0g-loiCS/view?usp=drive_link
+mkdir -p isaacsim/scene/intake_inspection/models/weights
+tar -xf ~/Downloads/m7_weights_slim.tar -C isaacsim/scene/intake_inspection/models/weights
 
 # 반입 라인 (Isaac Sim, 로컬 제어): 첫 실행에서 시설 USD 와 재생용 USD 를 다시 만듭니다 (몇 분)
 bash isaacsim/scene/conveyor_diverter/intake_line.sh

@@ -73,9 +73,12 @@ Isaac Sim PC                                         ROS PC (이 컨테이너)
    colcon build --symlink-install
    cd ..
    ```
-4. 모델 기준 폴더를 옮겨 옵니다: Isaac Sim PC 의 `isaacsim/scene/intake_inspection/models/weights/` (약 2.3 GB, 백본 캐시
-   `hub/` 와 기준 `inspection/`) 를 이 PC 의 같은 자리에 둡니다. 다른 자리면 `INTAKE_WEIGHTS_DIR=<폴더>` 로 줍니다.
-   기준은 Isaac Sim PC 에서 `intake_line.sh --calibrate-only` 로 만듭니다 (영상을 모으는 데 Isaac Sim 이 필요).
+4. 모델 기준 폴더를 내려받거나 옮겨 옵니다: 현재 `main` (`M7` 120드럼) 기준 가중치 묶음은 [Google Drive](https://drive.google.com/file/d/1iPSRU05GG9-5nmAhviLrrMEl0g-loiCS/view?usp=drive_link)에서 받아 아래처럼 풀어 둡니다 (`hub/` + `inspection/`). 다른 자리면 `INTAKE_WEIGHTS_DIR=<폴더>` 로 줍니다.
+   ```bash
+   mkdir -p isaacsim/scene/intake_inspection/models/weights
+   tar -xf ~/Downloads/m7_weights_slim.tar -C isaacsim/scene/intake_inspection/models/weights
+   ```
+   기준을 새로 만들 때는 Isaac Sim PC 에서 `intake_line.sh --calibrate-only` 로 만듭니다 (영상을 모으는 데 Isaac Sim 이 필요).
    이미지에는 가중치를 넣지 않습니다.
 
 ### 이미지 만들기
