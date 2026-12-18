@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import sqlite3
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -134,28 +135,29 @@ class ReasonerNode(Node):
             reason=res.get("trigger_reason", ""),
         )
         try:
-            self.judge.db.execute(
-                """
-                INSERT INTO archive_runs(
-                    run_id, lap, timestamp_utc, mission_id, mission_state,
-                    total_drums, total_contradictions, rising_dose_drums, wiki_dir
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    str(res.get("run_id") or self.judge.run),
-                    res.get("lap"),
-                    str(res.get("timestamp_utc") or datetime.now(timezone.utc).isoformat()),
-                    str(res.get("trigger_reason") or ""),
-                    "WIKI_COMPILED",
-                    int(m.get("total_drums", 0)),
-                    int(m.get("total_contradictions", 0)),
-                    int(m.get("rising_dose_drums", 0)),
-                    str(res.get("output_dir") or ""),
-                ),
-            )
-            self.judge.db.commit()
-        except Exception:
-            pass
+            with sqlite3.connect(self.decisions.parent / "patrol_kg.sqlite", timeout=5) as con:
+                con.execute(
+                    """
+                    INSERT INTO archive_runs(
+                        run_id, lap, timestamp_utc, mission_id, mission_state,
+                        total_drums, total_contradictions, rising_dose_drums, wiki_dir
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(res.get("run_id") or self.judge.run),
+                        res.get("lap"),
+                        str(res.get("timestamp_utc") or datetime.now(timezone.utc).isoformat()),
+                        str(res.get("trigger_reason") or ""),
+                        "WIKI_COMPILED",
+                        int(m.get("total_drums", 0)),
+                        int(m.get("total_contradictions", 0)),
+                        int(m.get("rising_dose_drums", 0)),
+                        str(res.get("output_dir") or ""),
+                    ),
+                )
+                con.commit()
+        except Exception as exc:
+            self.get_logger().warn(f"[KG] archive_runs 기록 실패: {exc}")
         self.get_logger().info(
             f"[KG] 위키 자동 갱신 완료 ({res.get('mode')}): 모순 {m.get('total_contradictions', 0)}건 -> {res.get('output_dir')}"
         )
