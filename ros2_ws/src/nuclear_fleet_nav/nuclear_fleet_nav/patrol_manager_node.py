@@ -67,8 +67,8 @@ class PatrolManagerNode(Node):
         self.declare_parameter("default_zones", ["B", "A", "Q2", "Q1"])
         self.declare_parameter("default_laps", 1)
         self.declare_parameter("auto_start", False)
-        self.declare_parameter("continuous_patrol", False)
-        self.declare_parameter("continuous_interval_sec", 600.0)
+        self.declare_parameter("continuous_patrol", True)
+        self.declare_parameter("continuous_interval_sec", 45.0)
         self.declare_parameter("offline_timeout_sec", 3.0)
         self.declare_parameter("status_hz", 1.0)
         # true: 중앙 매니저의 시설 비상정지 값을 한 번 받기 전까지 출발 금지.
