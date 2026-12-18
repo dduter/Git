@@ -17,6 +17,7 @@ from geometry_msgs.msg import Twist
 import numpy as np
 
 from nuclear_fleet_nav import pallet_docking as dock
+from nuclear_fleet_nav.inspector_engine import merge_single_photo_reads
 from nuclear_fleet_nav.pallet_inspection import (
     CAMERA_FORWARD_M,
     DRUM_RADIUS_M,
@@ -323,6 +324,24 @@ class PalletInspectRunner:
         x, y = view.stand_xy
         self._target = PatrolWaypoint(view.zone, x, y, 0.0, self.node.planner.classify_lane(x, y))
         if self._uses_pan_tilt(view):
+            # Nav2 정차 시 통로 축(0° 또는 180°)에서 6° 넘게 틀어져 있으면 먼저 통로 축과 평행하게 미세 정렬합니다.
+            if abs(math.cos(pose[2])) < 0.994:
+                aisle_yaw = 0.0 if math.cos(pose[2]) >= 0.0 else math.pi
+                yaw_deadline = time.monotonic() + 4.0
+                try:
+                    while time.monotonic() < yaw_deadline and self._allowed(goal_handle):
+                        cur = self.map_pose()
+                        if cur is None:
+                            break
+                        yerr = dock.wrap(aisle_yaw - cur[2])
+                        if abs(yerr) <= 0.05:
+                            break
+                        self._cmd(0.0, math.copysign(max(0.25, min(0.60, 1.6 * abs(yerr))), yerr))
+                        time.sleep(0.05)
+                finally:
+                    self._stop()
+                pose = self.map_pose() or pose
+
             target_x = view.stand_xy[0] + float(offset)
             dx0 = target_x - pose[0]
             # Nav2 도착 허용오차로 팔레트 정면에서 좌우로 치우쳐 멈춘 경우(offset=0.0 포함)
@@ -578,18 +597,26 @@ class PalletInspectRunner:
             return None
         return self._photo_path or None
 
-    def _read(self, path: str, view: Viewpoint) -> tuple[List[Dict], Dict[str, Dict]]:
+    def _read(self, path: str, view: Viewpoint, *, tier: Optional[int] = None) -> tuple[List[Dict], Dict[str, Dict]]:
         import cv2
 
         bgr = cv2.imread(path)
         if bgr is None:
             return [], {}
         keys = ("status", "serial", "kind", "label_px", "reason")
-        results = self.reader.read_labels(bgr, self.templates, self.db)
+        all_expected = {d.serial for d in view.drums}
+        tier_expected = {d.serial for d in view.drums if tier is None or d.tier == int(tier)} or all_expected
+
+        def _tier_done(items) -> bool:
+            passed = {str(r.get("serial")) for r in items if r.get("status") == "PASS" and r.get("serial") in all_expected}
+            return bool(tier_expected) and tier_expected <= passed
+
+        raw_list = list(self.reader.read_labels(bgr, self.templates, self.db))
+        results = merge_single_photo_reads(raw_list, all_expected)
         serial_reads = {}
-        if evaluate(view, results)["status"] == "RECHECK_NEEDED":
+        if not _tier_done(results):
             # 한 장에서만 읽힌 숫자는 보류하고, 독립된 두 번째 촬영에서도 같을 때 사용합니다.
-            for result in results:
+            for result in raw_list:
                 if result["status"] != "RETAKE" or result["serial"] is not None:
                     continue
                 serial, confidence = self.reader.read_digits(result["_img"], self.templates)
@@ -607,10 +634,17 @@ class PalletInspectRunner:
             # 뒤쪽 통로의 그림자(0.6) 또는 천장 조명 하이라이트 반사(1.8, 2.2)로 흐려지면 톤을 보정해 재판독합니다.
             for gamma in (0.6, 1.8, 2.2):
                 curve = np.rint(255.0 * (np.arange(256) / 255.0) ** gamma).astype(np.uint8)
-                results += self.reader.read_labels(cv2.LUT(bgr, curve), self.templates, self.db)
-                if evaluate(view, results)["status"] != "RECHECK_NEEDED":
+                raw_list += list(self.reader.read_labels(cv2.LUT(bgr, curve), self.templates, self.db))
+                results = merge_single_photo_reads(raw_list, all_expected)
+                if _tier_done(results):
                     break
-        return [{k: r[k] for k in keys} for r in results], serial_reads
+        cleaned = []
+        for r in results:
+            entry = {k: r[k] for k in keys}
+            if r.get("digits"):
+                entry["digits"] = r["digits"]
+            cleaned.append(entry)
+        return cleaned, serial_reads
 
     def _single_row(self) -> bool:
         """청정 팔레트가 구역마다 한 줄이면 True (앞뒤 통로가 넓어 어디서든 돌 수 있음)."""
@@ -624,7 +658,7 @@ class PalletInspectRunner:
     def _unread(state: Dict) -> bool:
         if state.get("_remote"):
             return not bool(state.get("_remote_complete", False))
-        return not state["photos"] or evaluate(state["view"], state["results"])["status"] == "RECHECK_NEEDED"
+        return not state["photos"] or bool(evaluate(state["view"], state["results"])["missing"])
 
     @staticmethod
     def _unread_tiers(state: Dict) -> List[int]:
@@ -632,8 +666,6 @@ class PalletInspectRunner:
         if not state["photos"]:
             return list(view.tiers)
         report = evaluate(view, state["results"])
-        if report["status"] != "RECHECK_NEEDED":
-            return []
         missing = set(report["missing"])
         return [t for t in view.tiers if any(d.tier == t and d.serial in missing for d in view.drums)]
 
@@ -702,12 +734,16 @@ class PalletInspectRunner:
                         samples = state.setdefault("dose_samples", [])
                         if not samples or math.dist(samples[-1][0], self._photo_xy) > 0.08:
                             samples.append((self._photo_xy, self._photo_dose, self._photo_upper_dose))
-                    reads, serial_reads = self._read(path, view)
-                    state["results"] += reads
+                    photo_idx = len(state["photos"]) - 1
+                    try:
+                        reads, serial_reads = self._read(path, view, tier=tier)
+                    except TypeError:
+                        reads, serial_reads = self._read(path, view)
+                    state["results"] += [{**r, "photo": photo_idx} for r in reads]
                     for serial, read in serial_reads.items():
                         previous = state["digits"].get(serial)
                         if previous is not None and previous["kind"] == read["kind"]:
-                            state["results"].append(read)
+                            state["results"].append({**read, "photo": photo_idx})
                     state["digits"].update(serial_reads)
                     if not self._unread(state):
                         return

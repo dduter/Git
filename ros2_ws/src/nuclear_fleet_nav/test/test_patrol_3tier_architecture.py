@@ -275,3 +275,111 @@ def test_ros2_three_nodes_start_stop_estop_reset_and_manifest_sync(tmp_path):
                 n.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+
+
+def test_single_frame_barcode_and_gamma_misreads_do_not_trigger_false_label_mismatch(tmp_path):
+    """실제 B1_REAR(단발 UNREGISTERED 8991895302) 및 A1_REAR(감마 2.2 CODE_CONFLICT 2023105313) 오인식 회귀 검증."""
+    from nuclear_fleet_nav.inspector_engine import PatrolInspectorEngine, merge_single_photo_reads
+    from nuclear_fleet_nav.pallet_inspection import build_viewpoints, evaluate
+
+    views = {v.vid: v for v in build_viewpoints(ZONES)}
+    b1_rear = views["B1_REAR"]
+    a1_rear = views["A1_REAR"]
+
+    # 1. 동일 라벨 박스에서 원본이 UNREGISTERED 오인식이어도 감마 보정(0.6)에서 PASS 가 나오면 PASS 로 병합
+    merged = merge_single_photo_reads(
+        [
+            {"status": "UNREGISTERED", "serial": "8991895302", "kind": "intermediate", "box": [875, 184, 209, 118], "kind_score": 0.72},
+            {"status": "PASS", "serial": "2026200002", "kind": "intermediate", "box": [875, 184, 209, 118], "kind_score": 0.75},
+        ],
+        [d.serial for d in b1_rear.drums],
+    )
+    assert len(merged) == 1 and merged[0]["status"] == "PASS" and merged[0]["serial"] == "2026200002"
+
+    # 2. 1단 첫 촬영에서 단발 UNREGISTERED 만 나와도 2단 촬영을 중단하지 않고 끝까지 읽어 4/4 PASS 시 transient_reads 로 흡수
+    shots = []
+
+    def cap_fn(req):
+        shots.append((req["tier"], len(shots)))
+        return {"request_id": req["request_id"], "path": f"b1_t{req['tier']}_{len(shots)}.png", "ambient_dose_msvh": 0.35}
+
+    def read_fn(path, view):
+        if path.endswith("_1.png"):
+            return ([{"status": "UNREGISTERED", "serial": "8991895302", "kind": "intermediate", "label_px": 188.0, "reason": "DB에 없는 번호"}], {})
+        tier = 1 if "_t1_" in path else 2
+        return (
+            [{"status": "PASS", "serial": d.serial, "kind": d.level, "label_px": 170.0, "reason": "확인"} for d in view.drums if d.tier == tier],
+            {},
+        )
+
+    engine = PatrolInspectorEngine(ZONES, SPECS, tmp_path, capture_fn=cap_fn, read_fn=read_fn)
+    step = engine.step_viewpoint(
+        session_id="S_B1R", viewpoint_id="B1_REAR", offset_m=0.0, max_shots_per_tier=2, robot_pose_map=None, docking={"ok": True}
+    )
+    assert step["complete"] is True and [t for t, _ in shots] == [1, 1, 2]
+    fin = engine.finalize_viewpoint(session_id="S_B1R", viewpoint_id="B1_REAR", allow_dose_localize_request=False)
+    assert fin["alarm"] == 0 and fin["verdict"] == "OK"
+    assert fin["report"]["confirmed"] == 4 and fin["report"]["problems"] == []
+
+    # 3. A1_REAR: 4개 등록 드럼이 모두 PASS 인 상태에서 1장의 CODE_CONFLICT(바코드 오독 2023105313, 숫자 2026100013)가 섞여도 정상(OK)
+    a1_reads = [
+        {"status": "PASS", "serial": d.serial, "kind": "low", "photo": idx // 2}
+        for idx, d in enumerate(a1_rear.drums)
+    ] + [
+        {"status": "CODE_CONFLICT", "serial": "2023105313", "digits": "2026100013", "kind": "low", "photo": 1}
+    ]
+    rep_a1 = evaluate(a1_rear, a1_reads)
+    assert rep_a1["status"] == "OK" and rep_a1["problems"] == []
+    assert "CODE_CONFLICT 2023105313" in rep_a1.get("transient_reads", [])
+
+    # 반대로 실제 미등록 드럼이 서로 다른 2장 이상에서 반복 검출되면 정상적으로 ALARM 발생
+    rep_real_unreg = evaluate(
+        b1_rear,
+        [{"status": "PASS", "serial": d.serial, "kind": "intermediate", "photo": 0} for d in b1_rear.drums]
+        + [
+            {"status": "UNREGISTERED", "serial": "9999999999", "kind": "intermediate", "photo": 0},
+            {"status": "UNREGISTERED", "serial": "9999999999", "kind": "intermediate", "photo": 1},
+        ],
+    )
+    assert rep_real_unreg["status"] == "ALARM" and "UNREGISTERED 9999999999" in rep_real_unreg["problems"]
+
+
+def test_amcl_divergence_while_stationary_resyncs_without_false_keepout_estop():
+    """정차 대기 중 지게차 LiDAR 가림으로 AMCL 공분산이 폭주(549 m^2, x=3.66)해도 거짓 KEEPOUT_VIOLATION 을 내지 않음."""
+    rclpy = pytest.importorskip("rclpy")
+    import time
+    from geometry_msgs.msg import PoseWithCovarianceStamped
+    from nuclear_fleet_nav.patrol_navigator_node import PatrolNavigatorNode
+
+    rclpy.init()
+    nav = None
+    try:
+        nav = PatrolNavigatorNode()
+        alerts = []
+        reseeded = []
+        nav._publish_patrol_alert = lambda *a: alerts.append(a)
+        nav._publish_initial_pose = lambda xy=None, yaw_rad=0.0: reseeded.append(xy)
+        nav._amcl_synced = True
+        nav._robot_is_moving = False
+        nav.patrol_xy = (33.98, 3.23)
+        nav.latest_dose_xy = (33.98, 3.23)
+        nav._last_raw_dose_t = time.monotonic()
+
+        bad_msg = PoseWithCovarianceStamped()
+        bad_msg.pose.pose.position.x = 3.657  # keepout(< 28.10m) 안쪽으로 튄 가짜 AMCL 좌표
+        bad_msg.pose.pose.position.y = 4.197
+        bad_msg.pose.pose.orientation.w = 1.0
+        cov = [0.0] * 36
+        cov[0], cov[7] = 300.0, 249.0         # cov = 549.0 > 1.5 m^2
+        bad_msg.pose.covariance = cov
+
+        nav._on_amcl_pose(bad_msg)
+        assert nav.patrol_xy == (33.98, 3.23)
+        assert nav.safety.in_keepout is False
+        assert alerts == []
+        assert reseeded == [(33.98, 3.23)]
+    finally:
+        if nav is not None:
+            nav.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

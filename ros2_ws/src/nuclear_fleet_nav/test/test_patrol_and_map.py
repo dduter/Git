@@ -177,3 +177,39 @@ def test_arm1_safety_fence_blocks_map_except_openings(configs):
     assert not grid.is_free(x1, (door["from"] + door["to"]) / 2.0)
     for bx, by in fence["bollards_xy"]:
         assert not grid.is_free(bx, by)
+
+
+def test_pulloff_avoids_forklift_direction_and_patrol_returns_home_via_decon_airlock(configs):
+    zones, specs = configs
+    planner = PatrolPlanner(zones, specs)
+    grid = build_facility_map(zones, resolution=0.05)
+
+    # 1. 서쪽에서 지게차가 진입 중일 때(fx=29.0 < px=35.0) 서쪽 차폐문/keepout 쪽이 아닌 동쪽 안전 포켓으로 대피
+    pull_east_q = planner.select_pulloff_point(patrol_xy=(35.0, 3.0), forklift_xy=(29.0, 3.6))
+    assert pull_east_q.x > 40.0 and pull_east_q.y == pytest.approx(6.20)
+    assert grid.is_free(pull_east_q.x, pull_east_q.y) and planner.is_in_safe_pocket((pull_east_q.x, pull_east_q.y))
+
+    # 동쪽에 지게차가 있을 때는 서쪽 Q_SAFE(29.20, 6.20) 포켓으로 대피 (keepout 28.10m 동쪽 유지)
+    pull_west_q = planner.select_pulloff_point(patrol_xy=(31.0, 3.0), forklift_xy=(36.0, 3.0))
+    assert (pull_west_q.x, pull_west_q.y) == pytest.approx((29.20, 6.20))
+    assert pull_west_q.x > planner.keepout_x_max_m + 0.8
+
+    # 2. 대피 이동(YIELD_PULLOFF) 자체는 지게차 잠금 때문에 도중에 얼어붙지 않음
+    assert planner.evaluate_forklift_yield(
+        patrol_xy=(35.0, 3.0), forklift_xy=(29.0, 3.6), next_wp=pull_east_q, active_forklift_lanes=["QUARANTINE"]
+    ).should_yield is False
+
+    # 3. 매니저 QUARANTINE 잠금 중 에어록에 있는 순찰 로봇은 Q2 진입 전에 대기하고, 이미 Q_SAFE 에 있으면 그 자리에서 대기
+    wp_q2 = planner.zone_waypoints["Q2"]
+    yld_airlock = planner.evaluate_forklift_yield(
+        patrol_xy=(29.20, 11.52), forklift_xy=None, next_wp=wp_q2, active_forklift_lanes=["QUARANTINE"]
+    )
+    assert yld_airlock.should_yield is True and "QUARANTINE" in yld_airlock.reason
+
+    # 4. 순찰 마지막 구역(Q1: 33.85, 3.00) 종료 후 통로에 방치되지 않고 3단계 제염 에어록을 거쳐 HOME_SAFE 로 귀환
+    ret_route = planner.build_return_home_route((33.85, 3.00))
+    ret_ids = [w.zone_id for w in ret_route]
+    assert ret_ids[0] == "Q_SAFE"
+    assert "AIRLOCK_INSIDE" in ret_ids and ret_ids[-1] == "HOME_SAFE"
+    decon_wp = next(w for w in ret_route if w.zone_id == "AIRLOCK_INSIDE")
+    assert decon_wp.decon_dwell_sec >= 4.0

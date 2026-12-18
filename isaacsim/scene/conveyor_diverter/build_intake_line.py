@@ -124,6 +124,11 @@ def _build(facility_usd: Path, out_usd: Path, repack: bool = False, seal: bool =
         roof = stage.GetPrimAtPath("/World/Facility/Roof")
         if roof and roof.IsValid():
             UsdGeom.Imageable(roof).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
+        lighting = stage.GetPrimAtPath("/World/Facility/Lighting")
+        if lighting and lighting.IsValid():
+            for p in Usd.PrimRange(lighting):
+                if p.GetName() in ("Housing", "Diffuser"):
+                    UsdGeom.Imageable(p).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
 
     attach_gate_structure(stage)                                 # 스캐너 게이트를 옮겨 세움 (시설의 게이트는 이 USD 에서만 끔)
     attach_inspection_lights(stage)                              # 첫 검출부 검사 조명 (gate_camera.yaml 의 lighting)

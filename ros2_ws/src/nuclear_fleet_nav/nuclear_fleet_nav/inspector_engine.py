@@ -36,6 +36,60 @@ from nuclear_fleet_nav.pallet_inspection import (
 DOSE_LOCALIZE_OFFSETS_M: Tuple[float, float] = (-0.34, 0.34)
 
 
+def _boxes_same_label(a: Sequence[int], b: Sequence[int]) -> bool:
+    if len(a) < 4 or len(b) < 4:
+        return False
+    ax, ay, aw, ah = float(a[0]), float(a[1]), float(a[2]), float(a[3])
+    bx, by, bw, bh = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+    ix = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
+    iy = max(0.0, min(ay + ah, by + bh) - max(ay, by))
+    inter = ix * iy
+    iou = inter / (aw * ah + bw * bh - inter + 1e-6)
+    if iou >= 0.35:
+        return True
+    acx, acy = ax + aw * 0.5, ay + ah * 0.5
+    bcx, bcy = bx + bw * 0.5, by + bh * 0.5
+    return (bx <= acx <= bx + bw and by <= acy <= by + bh) or (ax <= bcx <= ax + aw and ay <= bcy <= ay + ah)
+
+
+def merge_single_photo_reads(raw_reads: Sequence[Dict[str, Any]], expected_serials: Sequence[str]) -> List[Dict[str, Any]]:
+    """단일 촬영 이미지의 원본·감마 보정 판독에서 물리적으로 같은 라벨 박스(`box`)는 가장 신뢰도 높은 판독 하나만 남깁니다."""
+    exp = {str(s) for s in expected_serials}
+
+    def _rank(r: Dict[str, Any]) -> Tuple[int, float]:
+        st = str(r.get("status") or "")
+        ser = str(r.get("serial") or "")
+        if st == "PASS" and ser in exp:
+            pri = 0
+        elif st == "PASS":
+            pri = 1
+        elif st == "MISMATCH":
+            pri = 2
+        elif st in ("CODE_CONFLICT", "UNREGISTERED"):
+            pri = 3
+        else:
+            pri = 4
+        return (pri, -float(r.get("kind_score") or 0.0))
+
+    clusters: List[Dict[str, Any]] = []
+    for r in raw_reads:
+        box = r.get("box")
+        if not isinstance(box, (list, tuple)) or len(box) < 4:
+            clusters.append(r)
+            continue
+        matched_idx = None
+        for idx, cur in enumerate(clusters):
+            cbox = cur.get("box")
+            if isinstance(cbox, (list, tuple)) and _boxes_same_label(box, cbox):
+                matched_idx = idx
+                break
+        if matched_idx is None:
+            clusters.append(r)
+        elif _rank(r) < _rank(clusters[matched_idx]):
+            clusters[matched_idx] = r
+    return clusters
+
+
 def compute_pan_deg_for_view(view: Viewpoint, robot_pose_map: Optional[Sequence[float]]) -> float:
     """차체 현재 자세(`(x, y, yaw)`)에서 팔레트 중심(`view.look_at`)을 바라보는 마스트 Pan 각도(deg)."""
     if robot_pose_map is not None and len(robot_pose_map) >= 3:
@@ -215,16 +269,20 @@ class PatrolInspectorEngine:
         if not sess["photos"]:
             return list(view.tiers)
         report = evaluate(view, sess["results"])
-        if report["status"] != "RECHECK_NEEDED":
-            return []
         missing = set(report["missing"])
         return [t for t in view.tiers if any(d.tier == t and d.serial in missing for d in view.drums)]
 
     @classmethod
     def is_unread(cls, sess: Dict[str, Any]) -> bool:
-        return (not sess["photos"]) or evaluate(sess["view"], sess["results"])["status"] == "RECHECK_NEEDED"
+        return (not sess["photos"]) or bool(evaluate(sess["view"], sess["results"])["missing"])
 
-    def read_image(self, path: str, view: Viewpoint) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    def read_image(
+        self,
+        path: str,
+        view: Viewpoint,
+        *,
+        tier: Optional[int] = None,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
         if self._custom_read_fn is not None:
             return self._custom_read_fn(path, view)
         if self.reader is None or self.templates is None:
@@ -235,10 +293,18 @@ class PatrolInspectorEngine:
         if bgr is None:
             return [], {}
         keys = ("status", "serial", "kind", "label_px", "reason")
-        results = self.reader.read_labels(bgr, self.templates, self.db)
+        all_expected = {d.serial for d in view.drums}
+        tier_expected = {d.serial for d in view.drums if tier is None or d.tier == int(tier)} or all_expected
+
+        def _tier_done(items: Sequence[Dict[str, Any]]) -> bool:
+            passed = {str(r.get("serial")) for r in items if r.get("status") == "PASS" and r.get("serial") in all_expected}
+            return bool(tier_expected) and tier_expected <= passed
+
+        raw_list = list(self.reader.read_labels(bgr, self.templates, self.db))
+        results = merge_single_photo_reads(raw_list, all_expected)
         serial_reads: Dict[str, Dict[str, Any]] = {}
-        if evaluate(view, results)["status"] == "RECHECK_NEEDED":
-            for result in results:
+        if not _tier_done(results):
+            for result in raw_list:
                 if result["status"] != "RETAKE" or result["serial"] is not None:
                     continue
                 serial, confidence = self.reader.read_digits(result["_img"], self.templates)
@@ -255,10 +321,18 @@ class PatrolInspectorEngine:
                 }
             for gamma in (0.6, 1.8, 2.2):
                 curve = np.rint(255.0 * (np.arange(256) / 255.0) ** gamma).astype(np.uint8)
-                results += self.reader.read_labels(cv2.LUT(bgr, curve), self.templates, self.db)
-                if evaluate(view, results)["status"] != "RECHECK_NEEDED":
+                raw_list += list(self.reader.read_labels(cv2.LUT(bgr, curve), self.templates, self.db))
+                results = merge_single_photo_reads(raw_list, all_expected)
+                if _tier_done(results):
                     break
-        return [{k: r[k] for k in keys} for r in results], serial_reads
+
+        cleaned: List[Dict[str, Any]] = []
+        for r in results:
+            entry = {k: r[k] for k in keys}
+            if r.get("digits"):
+                entry["digits"] = r["digits"]
+            cleaned.append(entry)
+        return cleaned, serial_reads
 
     def step_viewpoint(
         self,
@@ -332,12 +406,13 @@ class PatrolInspectorEngine:
                     if not samples or math.dist(samples[-1][0], xy) > 0.08:
                         samples.append((xy, float(amb_d), float(up_d) if up_d is not None else None))
 
-                reads, serial_reads = self.read_image(path, view)
-                sess["results"] += reads
+                photo_idx = len(sess["photos"]) - 1
+                reads, serial_reads = self.read_image(path, view, tier=int(tier))
+                sess["results"] += [{**r, "photo": photo_idx} for r in reads]
                 for serial, read in serial_reads.items():
                     previous = sess["digits"].get(serial)
                     if previous is not None and previous["kind"] == read["kind"]:
-                        sess["results"].append(read)
+                        sess["results"].append({**read, "photo": photo_idx})
                 sess["digits"].update(serial_reads)
                 if not self.is_unread(sess):
                     return {"ok": True, "complete": True, "unread_tiers": [], "photos": len(sess["photos"])}

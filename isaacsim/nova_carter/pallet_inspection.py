@@ -978,20 +978,65 @@ def evaluate(viewpoint: Viewpoint, results: Sequence[Dict], *, dose_check: Optio
     """판독 결과를 '있어야 할 드럼' 과 비교하고 (선택) 방사선량 판정까지 반영합니다.
 
     status: OK / ALARM(틀린 라벨·미등록·다른 자리 드럼·구역 선량 초과) / RECHECK_NEEDED(덜 보이거나 번호를 못 읽음)
+
+    - 등록 드럼의 바코드와 인쇄 숫자가 다르게 읽힌 `CODE_CONFLICT` 는 숫자/바코드 단발 오인식일 수 있으므로
+      먼저 재촬영(`RECHECK_NEEDED`)하고, 다른 촬영에서 해당 등록 드럼이 `PASS` 로 확인되면 해소합니다.
+    - 촬영 번호(`photo`)가 붙은 `UNREGISTERED` · `MISMATCH` · 비등록 `CODE_CONFLICT` 는 서로 다른 2장 이상에서
+      반복 검출될 때 즉시 `ALARM` 으로 확정합니다. 1장에서만 나온 단발 오인식은 미확인 등록 드럼이 남아 있는 동안
+      재촬영을 계속하고, 모든 등록 드럼이 `PASS` 로 확인되면 `transient_reads` 에만 기록해 오경보를 막습니다.
     """
     expected = {d.serial for d in viewpoint.drums}
-    seen, problems = set(), []
+    seen: Set[str] = set()
+    problems: List[str] = []
+    conflicts: List[str] = []
+    doubtful: Dict[str, Set[int]] = {}
+    doubtful_digits: Dict[str, Set[str]] = {}
+
     for r in results:
         status, serial = r.get("status"), r.get("serial")
         if status == "PASS" and serial in expected:
-            seen.add(serial)
+            seen.add(str(serial))
         elif status == "PASS":
-            problems.append(f"WRONG_PLACE {serial}")
+            msg = f"WRONG_PLACE {serial}"
+            if msg not in problems:
+                problems.append(msg)
+        elif status == "CODE_CONFLICT" and serial in expected:
+            conflicts.append(str(serial))
+        elif status in ("MISMATCH", "UNREGISTERED", "CODE_CONFLICT") and "photo" in r:
+            key = f"{status} {serial}"
+            doubtful.setdefault(key, set()).add(int(r["photo"]))
+            digits = r.get("digits")
+            if digits:
+                doubtful_digits.setdefault(key, set()).add(str(digits))
         elif status in ("MISMATCH", "UNREGISTERED", "CODE_CONFLICT"):
-            problems.append(f"{status} {serial}")
+            msg = f"{status} {serial}"
+            if msg not in problems:
+                problems.append(msg)
+
     missing = sorted(expected - seen)
+    for key, photos in doubtful.items():
+        linked_digits = doubtful_digits.get(key, set())
+        if len(photos) >= 2 and not (key.startswith("CODE_CONFLICT ") and linked_digits and linked_digits <= seen):
+            if key not in problems:
+                problems.append(key)
+
     status = "ALARM" if problems else ("RECHECK_NEEDED" if missing else "OK")
-    report = {
+    for s in dict.fromkeys(conflicts):
+        if s not in seen:
+            msg = f"CODE_CONFLICT {s}"
+            if msg not in problems:
+                problems.append(msg)
+
+    single = [
+        key for key, photos in doubtful.items()
+        if key not in problems and (len(photos) < 2 or (key.startswith("CODE_CONFLICT ") and doubtful_digits.get(key, set()) <= seen))
+    ]
+    if missing:
+        for key in single:
+            if key not in problems:
+                problems.append(key)
+
+    report: Dict = {
         "viewpoint": viewpoint.vid,
         "zone": viewpoint.zone,
         "status": status,
@@ -1000,4 +1045,6 @@ def evaluate(viewpoint: Viewpoint, results: Sequence[Dict], *, dose_check: Optio
         "missing": missing,
         "problems": problems,
     }
+    if single and not missing:
+        report["transient_reads"] = list(single)
     return apply_dose_check(report, dose_check)
