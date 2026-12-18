@@ -735,9 +735,10 @@ class IntakeLink:
         return effective
 
     def _dispatch(self) -> None:
+        # 지게차는 순찰 로봇을 기다리지 않고 항상 우선 즉시 배차합니다.
+        # active_lanes 는 /intake/manager/status 로 계속 발행해 순찰 로봇이 비켜 서도록 합니다.
         with self._lock:
-            blocked = self._blocked_storage_lanes_for_forklift() if self.forklift.queue else set()
-            missions = self.forklift.poll(blocked_lanes=blocked)
+            missions = self.forklift.poll()
         self._send_missions(missions)
 
     # ------------------------------------------------------------------ 웹 브리지
