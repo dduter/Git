@@ -10,7 +10,7 @@
     ros2 launch nuclear_intake intake_all.launch.py forklift:=false        Forklift C 주행 노드 없이 (다른 PC 에서 forklift_node.py 를 띄울 때)
     ros2 launch nuclear_intake intake_all.launch.py patrol:=false sim_args:="--patrol local"   순찰은 Isaac Sim 안에서
 
-ROS_DOMAIN_ID 는 domain 인자(기본 129)로 Isaac Sim 과 노드에 같게 넣습니다. Isaac Sim 쪽 스크립트는 저장소의
+ROS_DOMAIN_ID 는 domain 인자(기본: 셸의 ROS_DOMAIN_ID, 없으면 129)로 Isaac Sim 과 노드에 같게 넣습니다. Isaac Sim 쪽 스크립트는 저장소의
 isaacsim/scene/conveyor_diverter/intake_line.sh 입니다: 이 파일에서 위로 올라가며 찾고 (colcon build 를 저장소 안에서 한 경우),
 못 찾으면 repo:=<저장소 경로> 또는 환경 변수 NUCLEAR_REPO 로 알려 줍니다.
 intake_line.sh 가 ROS 2 셸의 PYTHONPATH · AMENT_PREFIX_PATH 를 지우고 Isaac Sim 의 jazzy 라이브러리로 띄웁니다.
@@ -26,7 +26,7 @@ from launch.actions import (DeclareLaunchArgument, EmitEvent, ExecuteProcess, In
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 
 SIM_DIR = Path("isaacsim") / "scene" / "conveyor_diverter"
 SIM_SCRIPT = SIM_DIR / "intake_line.sh"
@@ -70,7 +70,8 @@ def generate_launch_description():
         DeclareLaunchArgument("control", default_value="ros",
                               description="Isaac Sim 이 ROS 2 에 넘길 부분: ros (전부) | line,cams,arm1,repack,bolts,forklift 중 고른 것 "
                                           "(line 필수). ros 면 순찰도 ROS 2 (Nav2) 로 돕니다"),
-        DeclareLaunchArgument("domain", default_value="129", description="ROS_DOMAIN_ID (Isaac Sim 과 노드 모두)"),
+        DeclareLaunchArgument("domain", default_value=EnvironmentVariable("ROS_DOMAIN_ID", default_value="129"),
+                              description="ROS_DOMAIN_ID (Isaac Sim 과 노드 모두). 기본은 셸의 ROS_DOMAIN_ID, 없으면 129"),
         DeclareLaunchArgument("repo", default_value="", description="저장소 경로 (비우면 이 파일 위치 · NUCLEAR_REPO 에서 찾음)"),
         DeclareLaunchArgument("auto_start", default_value="true", description="뜨자마자 투입 시작"),
         DeclareLaunchArgument("interval_s", default_value="0.0", description="투입 간격 (0 = Isaac Sim 설정)"),
