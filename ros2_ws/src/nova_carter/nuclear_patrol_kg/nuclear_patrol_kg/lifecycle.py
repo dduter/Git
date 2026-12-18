@@ -37,6 +37,88 @@ GRADE_LIMIT_MSVH = {
 DOSE_DRIFT_HIGH_DELTA = 0.35
 DOSE_DRIFT_HIGH_RATIO = 1.80
 DOSE_DRIFT_WARN_DELTA = 0.20
+DOSE_TREND_MIN_DELTA = 0.05
+DOSE_RISING_TREND_DELTA = 0.12
+DOSE_RISING_TREND_RATIO = 1.35
+
+
+def compute_dose_trend(
+    intake_dose_msvh: Optional[float],
+    series_obs: List[Dict[str, Any]],
+    *,
+    include_intake: bool = True,
+) -> Dict[str, Any]:
+    """반입 선량과 순찰 회차별 실측 선량 시계열로부터 추세 지표를 계산합니다."""
+    points: List[float] = []
+    if include_intake and intake_dose_msvh is not None:
+        points.append(float(intake_dose_msvh))
+    for o in series_obs:
+        val = o.get("dose_msvh")
+        if val is not None:
+            points.append(float(val))
+
+    if not points:
+        return {
+            "sample_count": 0,
+            "direction": "INSUFFICIENT",
+            "baseline_msvh": None,
+            "latest_msvh": None,
+            "peak_msvh": None,
+            "delta_msvh": None,
+            "ratio": None,
+            "slope_msvh_per_step": None,
+            "monotonic_rising": False,
+        }
+
+    baseline = round(points[0], 3)
+    latest = round(points[-1], 3)
+    peak = round(max(points), 3)
+    if len(points) < 2:
+        return {
+            "sample_count": 1,
+            "direction": "INSUFFICIENT",
+            "baseline_msvh": baseline,
+            "latest_msvh": latest,
+            "peak_msvh": peak,
+            "delta_msvh": 0.0,
+            "ratio": 1.0 if baseline > 0 else None,
+            "slope_msvh_per_step": 0.0,
+            "monotonic_rising": False,
+        }
+
+    delta = round(latest - baseline, 3)
+    ratio = round(latest / baseline, 2) if baseline > 0 else None
+    n = len(points)
+    mean_x = (n - 1) / 2.0
+    mean_y = sum(points) / n
+    denom = sum((i - mean_x) ** 2 for i in range(n))
+    slope = round(
+        sum((i - mean_x) * (y - mean_y) for i, y in enumerate(points)) / denom,
+        4,
+    ) if denom > 0 else 0.0
+    monotonic_rising = bool(
+        n >= 3
+        and all(points[i] >= points[i - 1] for i in range(1, n))
+        and points[-1] > points[0]
+    )
+    if delta >= DOSE_TREND_MIN_DELTA or slope >= 0.03:
+        direction = "RISING"
+    elif delta <= -DOSE_TREND_MIN_DELTA or slope <= -0.03:
+        direction = "FALLING"
+    else:
+        direction = "STABLE"
+
+    return {
+        "sample_count": n,
+        "direction": direction,
+        "baseline_msvh": baseline,
+        "latest_msvh": latest,
+        "peak_msvh": peak,
+        "delta_msvh": delta,
+        "ratio": ratio,
+        "slope_msvh_per_step": slope,
+        "monotonic_rising": monotonic_rising,
+    }
 
 
 def normalize_location_id(raw: Optional[str]) -> Optional[str]:
@@ -420,6 +502,22 @@ def analyze_lifecycle(
             }
             for o in series_obs
         ]
+        can_attribute_to_drum = bool(localized_obs) or (
+            bool(series_obs)
+            and all(
+                not any(
+                    ve.get("localized_serial") and ve.get("localized_serial") != ser
+                    for ve in patrol["viewpoint_events"].get(o["viewpoint"], ())
+                    if ve["index"] == o["seq"]
+                )
+                for o in series_obs
+            )
+        )
+        dose_trend = compute_dose_trend(
+            intake_dose,
+            series_obs if can_attribute_to_drum else [],
+            include_intake=True,
+        )
 
         # 1-a) 반입/기준 선량 vs 순찰 측정 선량 급증 (DOSE_DRIFT)
         if intake_dose is not None and series_obs:
@@ -521,6 +619,45 @@ def analyze_lifecycle(
                 "evidence_seq": h["seq"],
                 "photos": h["photos"][:2],
                 "recommended_action": "RELOCATE_TO_BAY_B (중준위 B 구역 재배치 및 반입 선량 재검증)",
+            }
+            drum_contradictions.append(item)
+            contradictions.append(item)
+
+        # 1-c) 시계열 선량 상승 추세 조기 경보 (DOSE_RISING_TREND)
+        if (
+            can_attribute_to_drum
+            and not any(c["code"] in ("DOSE_DRIFT", "GRADE_MISMATCH") for c in drum_contradictions)
+            and dose_trend["sample_count"] >= 2
+            and dose_trend["direction"] == "RISING"
+            and (
+                (
+                    (dose_trend["delta_msvh"] or 0.0) >= DOSE_RISING_TREND_DELTA
+                    and (dose_trend["ratio"] or 1.0) >= DOSE_RISING_TREND_RATIO
+                )
+                or dose_trend["monotonic_rising"]
+            )
+        ):
+            last_s = series_obs[-1]
+            item = {
+                "id": f"DOSE_RISING_TREND:{ser}:{last_s['viewpoint']}",
+                "code": "DOSE_RISING_TREND",
+                "severity": "MEDIUM",
+                "serial": ser,
+                "viewpoint": last_s["viewpoint"],
+                "zone": last_s["zone"],
+                "summary": (
+                    f"시계열 선량 상승 추세 감지: {dose_trend['baseline_msvh']:.2f} → "
+                    f"{dose_trend['latest_msvh']:.2f} mSv/h "
+                    f"(+{dose_trend['delta_msvh']:.2f} mSv/h, {dose_trend['sample_count']}회 관측)"
+                ),
+                "intake_dose_msvh": intake_dose,
+                "patrol_dose_msvh": dose_trend["latest_msvh"],
+                "delta_msvh": dose_trend["delta_msvh"],
+                "ratio": dose_trend["ratio"],
+                "slope_msvh_per_step": dose_trend["slope_msvh_per_step"],
+                "evidence_seq": last_s["seq"],
+                "photos": last_s["photos"][:2],
+                "recommended_action": "차기 순찰 시 선량 변화 추적 및 밀봉·차폐 상태 사전 점검",
             }
             drum_contradictions.append(item)
             contradictions.append(item)
@@ -685,6 +822,7 @@ def analyze_lifecycle(
             "intake_dose_msvh": intake_dose,
             "patrol_dose_msvh": dose_series[-1]["dose_msvh"] if dose_series else None,
             "dose_series": dose_series,
+            "dose_trend": dose_trend,
             "intake_inspections": db_insp,
             "patrol_observations": obs_list,
             "verdicts": verdict_list,
@@ -779,6 +917,10 @@ def analyze_lifecycle(
         "recheck_resolution_rate": round(recheck_resolved / recheck_opened, 3) if recheck_opened else None,
         "in_progress_holds": in_progress_holds,
         "unverified_to_resolved": unverified_to_resolved,
+        "rising_dose_drums": sum(
+            1 for d in drum_ledgers.values()
+            if (d.get("dose_trend") or {}).get("direction") == "RISING"
+        ),
     }
 
     return {

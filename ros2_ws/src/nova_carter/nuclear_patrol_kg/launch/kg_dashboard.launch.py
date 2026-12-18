@@ -48,7 +48,7 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("dashboard", default_value="true", description="nuclear_dashboard 함께 실행"),
         DeclareLaunchArgument("start_db_node", default_value="false", description="drum_db_node 함께 실행 (반입과 동시면 false)"),
         DeclareLaunchArgument("host", default_value="0.0.0.0"),
-        DeclareLaunchArgument("port", default_value="5000"),
+        DeclareLaunchArgument("port", default_value="5050"),
         DeclareLaunchArgument("patrol", default_value="false", description="nuclear_fleet_nav patrol.launch.py 함께 실행"),
         DeclareLaunchArgument("auto_start", default_value="true", description="patrol:=true 일 때 자동 순찰 시작"),
         Node(

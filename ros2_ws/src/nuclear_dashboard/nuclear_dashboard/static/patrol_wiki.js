@@ -42,6 +42,11 @@
       .wikilink-btn:hover { background:#164C8C; color:#fff; }
       .wiki-thumbs { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
       .wiki-thumbs img { width:150px; height:94px; object-fit:cover; border:1px solid var(--line); display:block; }
+      .wiki-search-box { display:flex; gap:6px; align-items:center; margin-bottom:10px; }
+      .wiki-search-box input { flex:1; padding:6px 8px; border:1px solid var(--line); font-size:13px; }
+      .wiki-search-hits { border:1px solid var(--line); background:#F9FBFD; padding:8px; margin-bottom:10px; max-height:180px; overflow:auto; font-size:12px; }
+      .wiki-hit-item { padding:4px 6px; border-bottom:1px solid #E5EAEE; cursor:pointer; }
+      .wiki-hit-item:hover { background:#EDF4FC; }
       @media (max-width: 960px) { .wiki-layout { grid-template-columns:1fr; } .wiki-kpis { grid-template-columns:repeat(2,1fr); } }
     `;
     document.head.appendChild(style);
@@ -118,6 +123,12 @@
           <span id="wiki-status-msg" class="meta" style="margin:0;"></span>
         </div>
       </div>
+      <div class="wiki-search-box">
+        <input type="search" id="wiki-fts-input" placeholder="FTS5 위키 전문 검색 (예: GRADE_MISMATCH, 2026100011, 상승)">
+        <button type="button" id="wiki-fts-btn">위키 검색</button>
+        <button type="button" id="wiki-fts-clear" style="display:none;">닫기</button>
+      </div>
+      <div id="wiki-fts-results" class="wiki-search-hits" style="display:none;"></div>
       <div class="wiki-kpis" id="wiki-kpis"></div>
       <div class="wiki-layout">
         <div>
@@ -146,6 +157,19 @@
     document.getElementById("wiki-open-index").addEventListener("click", () => openWikiPage("index", "index"));
     document.getElementById("wiki-compile-offline").addEventListener("click", () => triggerCompile(false));
     document.getElementById("wiki-compile-llm").addEventListener("click", () => triggerCompile(true));
+    document.getElementById("wiki-fts-btn").addEventListener("click", runWikiSearch);
+    document.getElementById("wiki-fts-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runWikiSearch();
+    });
+    document.getElementById("wiki-fts-clear").addEventListener("click", () => {
+      document.getElementById("wiki-fts-results").style.display = "none";
+      document.getElementById("wiki-fts-clear").style.display = "none";
+    });
+    document.getElementById("wiki-fts-results").addEventListener("click", (e) => {
+      const item = e.target.closest(".wiki-hit-item");
+      if (!item) return;
+      openWikiPage(item.dataset.wkind, item.dataset.wkey);
+    });
     document.getElementById("wiki-md-view").addEventListener("click", (e) => {
       const btn = e.target.closest(".wikilink-btn");
       if (!btn) return;
@@ -314,6 +338,38 @@
       await refreshLifecycle(false);
     } catch (e) {
       msg.textContent = "컴파일 요청 오류";
+    }
+  }
+
+  async function runWikiSearch() {
+    const inp = document.getElementById("wiki-fts-input");
+    const box = document.getElementById("wiki-fts-results");
+    const clr = document.getElementById("wiki-fts-clear");
+    const q = (inp && inp.value || "").trim();
+    if (!q) {
+      box.style.display = "none";
+      clr.style.display = "none";
+      return;
+    }
+    box.style.display = "block";
+    clr.style.display = "inline-block";
+    box.innerHTML = `<div class="meta">FTS5 검색 중...</div>`;
+    try {
+      const r = await fetch(`/api/patrol/wiki/search?q=${encodeURIComponent(q)}&limit=15`);
+      const data = await r.json();
+      if (!data.ok || !data.results || !data.results.length) {
+        box.innerHTML = `<div class="meta">검색 결과가 없습니다: ${escHtml(q)}</div>`;
+        return;
+      }
+      box.innerHTML = data.results.map((h) => `
+        <div class="wiki-hit-item" data-wkind="${escHtml(h.kind)}" data-wkey="${escHtml(h.key)}">
+          <strong>[${escHtml(h.kind)}] ${escHtml(h.key)}</strong>
+          <span class="meta">(${escHtml(h.status || "-")}, run=${escHtml(h.run_id || "-")})</span>
+          <div>${escHtml(h.snippet || h.contradictions || "")}</div>
+        </div>
+      `).join("");
+    } catch (e) {
+      box.innerHTML = `<div class="meta" style="color:var(--alarm)">FTS5 검색 요청 오류</div>`;
     }
   }
 

@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -362,6 +363,17 @@ def render_drum_wiki_markdown(
         f"| 순찰 최신 선량 | `{_fmt_dose(ledger.get('patrol_dose_msvh'))}` |",
         f"| 순찰 관측 횟수 | {len(ledger.get('patrol_observations') or ())}회 |",
         f"| 검출 모순 건수 | {len(ledger.get('contradictions') or ())}건 |",
+    ]
+    trend = ledger.get("dose_trend")
+    if isinstance(trend, dict) and (trend.get("sample_count") or 0) >= 2:
+        delta = trend.get("delta_msvh")
+        delta_s = f"{delta:+.3f} mSv/h" if delta is not None else "-"
+        lines.append(
+            f"| 선량 시계열 추세 | `{trend.get('direction')}` "
+            f"(`{_fmt_dose(trend.get('baseline_msvh'))}` → `{_fmt_dose(trend.get('latest_msvh'))}`, "
+            f"{delta_s}, {trend.get('sample_count')}회) |"
+        )
+    lines.extend([
         "",
         "## 2. 요약 및 원인 해석",
         "",
@@ -369,7 +381,7 @@ def render_drum_wiki_markdown(
         "",
         f"- **원인 분석**: {narrative['cause_analysis']}",
         "- **권고 조치**:",
-    ]
+    ])
     for act in narrative.get("recommended_actions") or ():
         lines.append(f"  - {act}")
     if narrative.get("related_links"):
@@ -652,6 +664,17 @@ def compile_wiki(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         written_dir = str(target_dir)
+        fts_path = build_wiki_fts_index(
+            {
+                "index_markdown": index_md,
+                "drums": drum_pages,
+                "zones": zone_pages,
+            },
+            target_dir / "wiki_fts.sqlite",
+            run_id=target_dir.parent.name or "default",
+        )
+    else:
+        fts_path = None
 
     return {
         "ok": True,
@@ -660,11 +683,168 @@ def compile_wiki(
         "llm_used": llm_used,
         "guardrail_blocks": guardrail_blocks,
         "output_dir": written_dir,
+        "fts_db_path": str(fts_path) if fts_path is not None else None,
         "index_markdown": index_md,
         "drums": drum_pages,
         "zones": zone_pages,
         "metrics": result["metrics"],
     }
+
+
+def _sanitize_fts_query(query: str) -> str:
+    """FTS5 syntax error 를 유발하는 특수문자를 정리해 안전한 MATCH 질의를 생성합니다."""
+    tokens = [t.strip().replace('"', "") for t in re.split(r"\s+", query.strip()) if t.strip()]
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return ""
+    return " AND ".join(f'"{t}"' for t in tokens)
+
+
+def build_wiki_fts_index(
+    compiled: Dict[str, Any],
+    fts_db_path: Path | str,
+    *,
+    run_id: str = "default",
+) -> Path:
+    """컴파일된 위키 문서를 SQLite FTS5 가상 테이블(`wiki_fts`)에 색인합니다."""
+    path = Path(fts_db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=5)
+    try:
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            pass
+        con.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS wiki_fts USING fts5(
+                run_id UNINDEXED,
+                kind UNINDEXED,
+                key,
+                title,
+                status,
+                contradictions,
+                body,
+                tokenize='unicode61'
+            )
+            """
+        )
+        con.execute("DELETE FROM wiki_fts WHERE run_id = ?", (run_id,))
+        rows: List[Tuple[str, str, str, str, str, str, str]] = [
+            (
+                run_id,
+                "index",
+                "index",
+                "방사성폐기물 반입 · 순찰 통합 위키 인덱스",
+                "INDEX",
+                "",
+                str(compiled.get("index_markdown") or ""),
+            )
+        ]
+        for ser, page in (compiled.get("drums") or {}).items():
+            narrative = page.get("narrative") or {}
+            rows.append(
+                (
+                    run_id,
+                    "drum",
+                    str(ser),
+                    f"드럼 {ser}",
+                    str(page.get("status") or ""),
+                    str(narrative.get("summary") or ""),
+                    str(page.get("markdown") or ""),
+                )
+            )
+        for zkey, page in (compiled.get("zones") or {}).items():
+            narrative = page.get("narrative") or {}
+            rows.append(
+                (
+                    run_id,
+                    "zone",
+                    str(zkey),
+                    f"구역/촬영면 {zkey}",
+                    str(page.get("status") or ""),
+                    str(narrative.get("summary") or ""),
+                    str(page.get("markdown") or ""),
+                )
+            )
+        con.executemany(
+            "INSERT INTO wiki_fts(run_id, kind, key, title, status, contradictions, body) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        con.commit()
+    finally:
+        con.close()
+    return path
+
+
+def search_wiki_fts(
+    fts_db_path: Path | str,
+    query: str,
+    *,
+    limit: int = 20,
+    run_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """SQLite FTS5 인덱스에서 위키 문서를 전문 검색합니다 (부분 문자열 LIKE 폴백 포함)."""
+    path = Path(fts_db_path)
+    q_raw = (query or "").strip()
+    if not path.exists() or not q_raw:
+        return []
+    safe_limit = max(1, min(int(limit), 100))
+    fts_q = _sanitize_fts_query(q_raw)
+
+    con = sqlite3.connect(path, timeout=5)
+    con.row_factory = sqlite3.Row
+    try:
+        rows: List[sqlite3.Row] = []
+        if fts_q:
+            sql = (
+                "SELECT run_id, kind, key, title, status, contradictions, "
+                "snippet(wiki_fts, 6, '[', ']', '...', 24) AS snippet, "
+                "bm25(wiki_fts) AS score "
+                "FROM wiki_fts WHERE wiki_fts MATCH ?"
+            )
+            params: List[Any] = [fts_q]
+            if run_id:
+                sql += " AND run_id = ?"
+                params.append(run_id)
+            sql += " ORDER BY score ASC LIMIT ?"
+            params.append(safe_limit)
+            try:
+                rows = con.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+
+        if not rows:
+            like = f"%{q_raw}%"
+            sql_like = (
+                "SELECT run_id, kind, key, title, status, contradictions, "
+                "substr(body, 1, 220) AS snippet, 0.0 AS score "
+                "FROM wiki_fts WHERE (key LIKE ? OR title LIKE ? OR contradictions LIKE ? OR body LIKE ?)"
+            )
+            params_like: List[Any] = [like, like, like, like]
+            if run_id:
+                sql_like += " AND run_id = ?"
+                params_like.append(run_id)
+            sql_like += " LIMIT ?"
+            params_like.append(safe_limit)
+            rows = con.execute(sql_like, params_like).fetchall()
+
+        return [
+            {
+                "run_id": r["run_id"],
+                "kind": r["kind"],
+                "key": r["key"],
+                "title": r["title"],
+                "status": r["status"],
+                "contradictions": r["contradictions"],
+                "snippet": r["snippet"],
+                "score": round(float(r["score"]), 4) if r["score"] is not None else 0.0,
+            }
+            for r in rows
+        ]
+    finally:
+        con.close()
 
 
 class AsyncWikiCompiler:

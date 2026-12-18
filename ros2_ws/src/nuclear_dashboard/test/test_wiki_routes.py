@@ -118,3 +118,11 @@ def test_wiki_routes_on_real_captured_samples(tmp_path):
     r_q1 = client.get("/api/patrol/wiki/drum/2026001001")
     assert r_q1.status_code == 200
     assert "Q1-1" in r_q1.get_json()["markdown"]
+
+    # 6) FTS5 전문 검색 엔드포인트
+    r_search = client.get("/api/patrol/wiki/search?q=2026100011")
+    assert r_search.status_code == 200
+    sdata = r_search.get_json()
+    assert sdata["ok"] is True
+    assert sdata["count"] >= 1
+    assert any(item["key"] == "2026100011" for item in sdata["results"])

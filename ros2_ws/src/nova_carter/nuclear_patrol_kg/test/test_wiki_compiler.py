@@ -212,3 +212,53 @@ def test_openai_compatible_strips_fences_and_retries_429():
         urlopen_fn=always_429,
     )
     assert out2 is None and mode2 == "llm_rate_limited"
+
+
+def test_wiki_fts_index_and_multi_run_search(tmp_path):
+    """compile_wiki 가 생성하는 wiki_fts.sqlite 에서 FTS5 검색·특수문자·run_id 분리가 동작해야 함."""
+    from nuclear_patrol_kg.wiki_compiler import build_wiki_fts_index, search_wiki_fts
+
+    fts_db = tmp_path / "wiki_fts.sqlite"
+    compiled_run1 = {
+        "index_markdown": "# 인덱스\n전체 요약",
+        "drums": {
+            "2026100011": {
+                "status": "ALARM",
+                "narrative": {"summary": "A1_FRONT 선량 초과 GRADE_MISMATCH"},
+                "markdown": "# 드럼 2026100011\nA1_FRONT 에서 GRADE_MISMATCH 1.25 mSv/h 검출",
+            }
+        },
+        "zones": {
+            "A1_FRONT": {
+                "status": "WARN",
+                "narrative": {"summary": "A1_FRONT 구역 점검"},
+                "markdown": "# 구역 A1_FRONT\n저준위 한도 초과",
+            }
+        },
+    }
+    compiled_run2 = {
+        "index_markdown": "# 인덱스 2차",
+        "drums": {
+            "2026100011": {
+                "status": "CONFIRMED",
+                "narrative": {"summary": "B1 재배치 후 정상 확인"},
+                "markdown": "# 드럼 2026100011\nB1_FRONT 에서 정상 확인됨",
+            }
+        },
+        "zones": {},
+    }
+    build_wiki_fts_index(compiled_run1, fts_db, run_id="run_20261218_1")
+    build_wiki_fts_index(compiled_run2, fts_db, run_id="run_20261218_2")
+
+    # 특수문자(_) 포함 FTS5 검색
+    hits_grade = search_wiki_fts(fts_db, "GRADE_MISMATCH")
+    assert any(h["key"] == "2026100011" and h["run_id"] == "run_20261218_1" for h in hits_grade)
+
+    # run_id 필터로 동일 일련번호의 회차별 결과 분리
+    hits_r2 = search_wiki_fts(fts_db, "2026100011", run_id="run_20261218_2")
+    assert len(hits_r2) == 1
+    assert hits_r2[0]["status"] == "CONFIRMED"
+
+    # 부분 문자열 LIKE 폴백
+    hits_sub = search_wiki_fts(fts_db, "0011")
+    assert any(h["key"] == "2026100011" for h in hits_sub)

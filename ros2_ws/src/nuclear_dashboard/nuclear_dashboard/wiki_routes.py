@@ -126,6 +126,33 @@ def register_wiki_routes(
             }
         )
 
+    @app.route("/api/patrol/wiki/search")
+    def api_patrol_wiki_search():
+        query = (request.args.get("q") or "").strip()
+        run_id = (request.args.get("run_id") or "").strip() or None
+        try:
+            limit = int(request.args.get("limit", "20"))
+        except ValueError:
+            limit = 20
+        if not query:
+            return jsonify({"ok": True, "query": "", "count": 0, "results": []})
+
+        _ensure_kg_importable()
+        from nuclear_patrol_kg.wiki_compiler import build_wiki_fts_index, search_wiki_fts
+
+        _, compiled = _get_or_compute()
+        fts_path = Path(compiled["fts_db_path"]) if compiled.get("fts_db_path") else (
+            patrol_bridge.log_dir / "wiki" / "wiki_fts.sqlite"
+        )
+        if not fts_path.exists():
+            fts_path = build_wiki_fts_index(
+                compiled,
+                fts_path,
+                run_id=patrol_bridge.log_dir.name or "default",
+            )
+        results = search_wiki_fts(fts_path, query, limit=limit, run_id=run_id)
+        return jsonify({"ok": True, "query": query, "count": len(results), "results": results})
+
     @app.route("/api/patrol/wiki/<kind>/<path:key>")
     def api_patrol_wiki_page(kind: str, key: str):
         _, compiled = _get_or_compute()

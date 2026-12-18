@@ -271,3 +271,78 @@ def test_no_photo_approach_failure_does_not_trigger_label_degradation(tmp_path):
         c["serial"] for c in res["contradictions"] if c["code"] == "LABEL_DEGRADATION"
     }
     assert label_serials == {"2026100010"}
+
+
+def test_dose_trend_and_rising_warning(tmp_path):
+    """다회 순찰에서 선량이 지속 상승하면 dose_trend=RISING 및 DOSE_RISING_TREND 경보를 생성해야 함."""
+    log_dir = tmp_path / "patrol_rising"
+    snap = log_dir / "snapshots" / "pallet_inspection"
+    snap.mkdir(parents=True)
+    records = [
+        {
+            "viewpoint": "A2_FRONT",
+            "zone": "A",
+            "status": "OK",
+            "expected": 1,
+            "confirmed": 1,
+            "missing": [],
+            "problems": [],
+            "dose": {
+                "estimated_surface_dose_msvh": 0.14,
+                "zone_limit_msvh": 0.50,
+                "localized_drum": {"serial": "2026101000", "estimated_surface_dose_msvh": 0.14},
+            },
+            "docking": {"ok": True},
+            "photos": ["/tmp/r1.png"],
+            "results": [{"status": "PASS", "serial": "2026101000", "kind": "low"}],
+        },
+        {
+            "viewpoint": "A2_FRONT",
+            "zone": "A",
+            "status": "OK",
+            "expected": 1,
+            "confirmed": 1,
+            "missing": [],
+            "problems": [],
+            "dose": {
+                "estimated_surface_dose_msvh": 0.21,
+                "zone_limit_msvh": 0.50,
+                "localized_drum": {"serial": "2026101000", "estimated_surface_dose_msvh": 0.21},
+            },
+            "docking": {"ok": True},
+            "photos": ["/tmp/r2.png"],
+            "results": [{"status": "PASS", "serial": "2026101000", "kind": "low"}],
+        },
+        {
+            "viewpoint": "A2_FRONT",
+            "zone": "A",
+            "status": "OK",
+            "expected": 1,
+            "confirmed": 1,
+            "missing": [],
+            "problems": [],
+            "dose": {
+                "estimated_surface_dose_msvh": 0.29,
+                "zone_limit_msvh": 0.50,
+                "localized_drum": {"serial": "2026101000", "estimated_surface_dose_msvh": 0.29},
+            },
+            "docking": {"ok": True},
+            "photos": ["/tmp/r3.png"],
+            "results": [{"status": "PASS", "serial": "2026101000", "kind": "low"}],
+        },
+    ]
+    (snap / "inspections.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+    res = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
+    trend = res["drums"]["2026101000"]["dose_trend"]
+    assert trend["direction"] == "RISING"
+    assert trend["sample_count"] == 3
+    assert trend["monotonic_rising"] is True
+    assert trend["delta_msvh"] == 0.15
+    assert res["metrics"]["rising_dose_drums"] == 1
+    assert any(
+        c["code"] == "DOSE_RISING_TREND" and c["serial"] == "2026101000"
+        for c in res["contradictions"]
+    )
