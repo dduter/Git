@@ -71,10 +71,13 @@ class ReasonerNode(Node):
         self.decisions = log_dir / "patrol_kg_decisions.jsonl"
         self.auto_wiki = bool(self.get_parameter("auto_wiki").value)
         db_path = _resolve_db_path(str(self.get_parameter("db_path").value).strip(), log_dir)
+        tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%f")
         self.wiki_compiler = AsyncWikiCompiler(
             patrol_log_dir=log_dir,
             db_path=db_path,
             use_llm=bool(self.get_parameter("wiki_use_llm").value),
+            run_id=tag,
+            archive_fts_db=log_dir.parent / "wiki_archive_fts.sqlite",
             on_done=self._on_wiki_done,
             on_error=self._on_wiki_error,
         )
@@ -82,13 +85,29 @@ class ReasonerNode(Node):
             str(self.get_parameter("zones_file").value).strip(),
             str(self.get_parameter("specs_file").value).strip(),
         )
-        tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%f")
         self.judge = LiveJudge(
             log_dir / "snapshots" / "pallet_inspection" / "inspections.jsonl",
             connect(log_dir / "patrol_kg.sqlite"),
             tag,
             catalog=catalog,
         )
+        self.judge.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS archive_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                lap INTEGER,
+                timestamp_utc TEXT NOT NULL,
+                mission_id TEXT,
+                mission_state TEXT,
+                total_drums INTEGER,
+                total_contradictions INTEGER,
+                rising_dose_drums INTEGER,
+                wiki_dir TEXT
+            )
+            """
+        )
+        self.judge.db.commit()
         self.cmd_pub = self.create_publisher(String, "/patrol/manager/command", 10)
         self.alarms_pub = self.create_publisher(
             String, "~/alarms", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -107,10 +126,36 @@ class ReasonerNode(Node):
             event="WIKI_COMPILED",
             mode=res.get("mode"),
             output_dir=res.get("output_dir"),
+            run_id=res.get("run_id"),
+            lap=res.get("lap"),
             contradictions=m.get("total_contradictions", 0),
+            rising_dose_drums=m.get("rising_dose_drums", 0),
             llm_used=res.get("llm_used", 0),
             reason=res.get("trigger_reason", ""),
         )
+        try:
+            self.judge.db.execute(
+                """
+                INSERT INTO archive_runs(
+                    run_id, lap, timestamp_utc, mission_id, mission_state,
+                    total_drums, total_contradictions, rising_dose_drums, wiki_dir
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(res.get("run_id") or self.judge.run),
+                    res.get("lap"),
+                    str(res.get("timestamp_utc") or datetime.now(timezone.utc).isoformat()),
+                    str(res.get("trigger_reason") or ""),
+                    "WIKI_COMPILED",
+                    int(m.get("total_drums", 0)),
+                    int(m.get("total_contradictions", 0)),
+                    int(m.get("rising_dose_drums", 0)),
+                    str(res.get("output_dir") or ""),
+                ),
+            )
+            self.judge.db.commit()
+        except Exception:
+            pass
         self.get_logger().info(
             f"[KG] 위키 자동 갱신 완료 ({res.get('mode')}): 모순 {m.get('total_contradictions', 0)}건 -> {res.get('output_dir')}"
         )
@@ -165,7 +210,10 @@ class ReasonerNode(Node):
                 if history["compared"] and not history["changes"]:
                     self.get_logger().info("[KG] 지난 순찰 대비: 변화 없음")
             if self.auto_wiki:
-                self.wiki_compiler.trigger(reason=str(data.get("mission_id") or "mission_end"))
+                self.wiki_compiler.trigger(
+                    reason=str(data.get("mission_id") or "mission_end"),
+                    lap=len(self.judge.done),
+                )
 
     def _check_graph(self):
         """지식그래프를 갱신하고 이번 회차의 안전 검사 결과를 남깁니다. 실패해도 판정 · 재확인은 계속 돕니다."""

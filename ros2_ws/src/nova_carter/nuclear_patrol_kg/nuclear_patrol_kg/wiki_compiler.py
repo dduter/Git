@@ -531,6 +531,9 @@ def compile_wiki(
     use_llm: bool = False,
     llm_call: Optional[Callable[[str], Tuple[Optional[Dict[str, Any]], str]]] = None,
     analysis: Optional[Dict[str, Any]] = None,
+    run_id: Optional[str] = None,
+    lap: Optional[int] = None,
+    archive_fts_db: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
     """생애주기 분석 결과를 `wiki/` 마크다운 문서 세트로 컴파일합니다.
 
@@ -649,6 +652,9 @@ def compile_wiki(
             (target_dir / "zones" / f"{safe_name}.md").write_text(page["markdown"], encoding="utf-8")
         manifest = {
             "compiled_at": compiled_at,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "run_id": run_id or target_dir.parent.name or "default",
+            "lap": lap,
             "mode": mode_summary,
             "metrics": result["metrics"],
             "drums": [
@@ -664,26 +670,39 @@ def compile_wiki(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         written_dir = str(target_dir)
+        resolved_run_id = run_id or target_dir.parent.name or "default"
+        fts_payload = {
+            "index_markdown": index_md,
+            "drums": drum_pages,
+            "zones": zone_pages,
+        }
         fts_path = build_wiki_fts_index(
-            {
-                "index_markdown": index_md,
-                "drums": drum_pages,
-                "zones": zone_pages,
-            },
+            fts_payload,
             target_dir / "wiki_fts.sqlite",
-            run_id=target_dir.parent.name or "default",
+            run_id=resolved_run_id,
         )
+        if archive_fts_db is not None:
+            build_wiki_fts_index(
+                fts_payload,
+                archive_fts_db,
+                run_id=resolved_run_id,
+            )
     else:
         fts_path = None
+        resolved_run_id = run_id or "default"
 
     return {
         "ok": True,
         "compiled_at": compiled_at,
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "run_id": resolved_run_id,
+        "lap": lap,
         "mode": mode_summary,
         "llm_used": llm_used,
         "guardrail_blocks": guardrail_blocks,
         "output_dir": written_dir,
         "fts_db_path": str(fts_path) if fts_path is not None else None,
+        "archive_fts_db": str(archive_fts_db) if archive_fts_db is not None else None,
         "index_markdown": index_md,
         "drums": drum_pages,
         "zones": zone_pages,
@@ -860,6 +879,8 @@ class AsyncWikiCompiler:
         db_path: Optional[Path | str] = None,
         output_dir: Optional[Path | str] = None,
         use_llm: bool = False,
+        run_id: Optional[str] = None,
+        archive_fts_db: Optional[Path | str] = None,
         on_done: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_error: Optional[Callable[[Exception], None]] = None,
     ) -> None:
@@ -867,34 +888,40 @@ class AsyncWikiCompiler:
         self.db_path = Path(db_path) if db_path else None
         self.output_dir = Path(output_dir) if output_dir else (self.patrol_log_dir / "wiki")
         self.use_llm = bool(use_llm)
+        self.run_id = run_id
+        self.archive_fts_db = Path(archive_fts_db) if archive_fts_db else None
         self._on_done = on_done
         self._on_error = on_error
         self._lock = threading.Lock()
         self._running = False
         self._pending = False
+        self._pending_lap: Optional[int] = None
         self._idle = threading.Event()
         self._idle.set()
 
-    def trigger(self, reason: str = "") -> bool:
+    def trigger(self, reason: str = "", *, lap: Optional[int] = None) -> bool:
         """비동기 위키 컴파일을 예약합니다. 새 스레드를 시작했으면 True, 병합 예약됐으면 False."""
         with self._lock:
             if self._running:
                 self._pending = True
+                self._pending_lap = lap
                 return False
             self._running = True
             self._pending = False
+            self._pending_lap = None
             self._idle.clear()
         thread = threading.Thread(
             target=self._run_loop,
-            args=(reason,),
+            args=(reason, lap),
             name="patrol-wiki-compiler",
             daemon=True,
         )
         thread.start()
         return True
 
-    def _run_loop(self, initial_reason: str) -> None:
+    def _run_loop(self, initial_reason: str, initial_lap: Optional[int]) -> None:
         reason = initial_reason
+        lap = initial_lap
         try:
             while True:
                 try:
@@ -904,6 +931,9 @@ class AsyncWikiCompiler:
                         patrol_log_dir=self.patrol_log_dir,
                         output_dir=self.output_dir,
                         use_llm=self.use_llm,
+                        run_id=self.run_id,
+                        lap=lap,
+                        archive_fts_db=self.archive_fts_db,
                     )
                     res["trigger_reason"] = reason
                     if self._on_done is not None:
@@ -916,6 +946,8 @@ class AsyncWikiCompiler:
                     if self._pending:
                         self._pending = False
                         reason = "coalesced"
+                        lap = self._pending_lap
+                        self._pending_lap = None
                         continue
                     self._running = False
                     self._idle.set()

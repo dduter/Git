@@ -262,3 +262,49 @@ def test_wiki_fts_index_and_multi_run_search(tmp_path):
     # 부분 문자열 LIKE 폴백
     hits_sub = search_wiki_fts(fts_db, "0011")
     assert any(h["key"] == "2026100011" for h in hits_sub)
+
+
+def test_async_wiki_compiler_writes_archive_metadata(tmp_path):
+    """AsyncWikiCompiler 가 run_id·lap·timestamp_utc 및 공용 archive_fts_db 에 누적 색인해야 함."""
+    from nuclear_patrol_kg.wiki_compiler import AsyncWikiCompiler, search_wiki_fts
+
+    log_dir = tmp_path / "run_alpha"
+    snap = log_dir / "snapshots" / "pallet_inspection"
+    snap.mkdir(parents=True)
+    (snap / "inspections.jsonl").write_text(
+        json.dumps(
+            {
+                "viewpoint": "A1_FRONT",
+                "zone": "A",
+                "status": "OK",
+                "expected": 1,
+                "confirmed": 1,
+                "missing": [],
+                "problems": [],
+                "docking": {"ok": True},
+                "photos": ["/tmp/p.png"],
+                "results": [{"status": "PASS", "serial": "2026100000", "kind": "low"}],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    archive_db = tmp_path / "wiki_archive_fts.sqlite"
+    done_results = []
+    compiler = AsyncWikiCompiler(
+        patrol_log_dir=log_dir,
+        run_id="20261218T205000",
+        archive_fts_db=archive_db,
+        on_done=done_results.append,
+    )
+    compiler.trigger("PATROL_0001", lap=2)
+    assert compiler.wait(timeout=5.0)
+    assert len(done_results) == 1
+    res = done_results[0]
+    assert res["run_id"] == "20261218T205000"
+    assert res["lap"] == 2
+    assert res["timestamp_utc"]
+    manifest = json.loads((log_dir / "wiki" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["run_id"] == "20261218T205000"
+    assert manifest["lap"] == 2
+    assert search_wiki_fts(archive_db, "2026100000", run_id="20261218T205000")
