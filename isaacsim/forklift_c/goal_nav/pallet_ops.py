@@ -250,6 +250,15 @@ class MissionRunner:
         step = self.current
         if step is None:
             return RunnerOut(0.0, self.hold_steer, self.lift_cmd, "idle")
+        # 다음 임무가 이미 대기 중이면 자동문 복귀 통과까지 마친 뒤 home 복귀 단계만 생략하고 바로 다음 임무로 전환합니다.
+        if step.kind == GOTO and step.dest is not None and step.dest.name == "home" and self.missions:
+            if self._submitted:
+                nav = self.navs[step.loaded]
+                nav.submit({"cmd": "stop"}, None, t)
+                nav.drain_events()
+            self.log(f"[forklift_c] {self.name}: 다음 임무 대기 중 -> home 복귀 생략")
+            self._next(t)
+            return RunnerOut(0.0, self.hold_steer, self.lift_cmd, "skip_home")
         if self._since is None:
             self._since = float(t)
         if step.kind == EMIT:
