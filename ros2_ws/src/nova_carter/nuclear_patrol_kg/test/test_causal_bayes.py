@@ -287,3 +287,21 @@ def test_equipment_context_does_not_change_alarm_fields_when_no_evidence_for_cau
     c = build_causal_chain(serial="s", intake_dose=0.2, grade_limit=0.5, telemetry_list=rows,
                            dose_trend={"latest_msvh": None}, contradictions=[], equipment_context=ctx)
     assert c["root_cause"] == "NORMAL" and c["action_tier"] == "MONITOR" and c["unalarmed_suspect"] is False
+
+
+def test_collector_line_mode_orders_drums_in_time_and_defaults_to_independent(tmp_path):
+    serials = [f"2026{z}{i:05d}" for z in (1, 2) for i in range(30)]
+    col = TelemetryArchiveCollector(tmp_path / "a.sqlite", injection_mode="random", anomaly_rate=0.1, seed=3,
+                                    episode_prob=0.05, miss_prob=0.2, alarm_prob=0.5)
+    assert col.seed_facility_baseline(serials) > 0
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "a.sqlite")
+    first = dict(con.execute("select serial, min(occurred_at) from process_telemetry group by serial").fetchall())
+    ordered = [first[s] for s in sorted(first)]
+    assert ordered == sorted(ordered) and len(set(ordered)) > len(ordered) // 2     # 드럼마다 시각이 다르다 (순서가 있다)
+    # 기본(episode_prob=0)은 이전처럼 모든 드럼이 같은 시각에서 시작
+    col0 = TelemetryArchiveCollector(tmp_path / "b.sqlite", injection_mode="random", anomaly_rate=0.1, seed=3)
+    col0.seed_facility_baseline(serials)
+    con0 = sqlite3.connect(tmp_path / "b.sqlite")
+    firsts0 = {r[0] for r in con0.execute("select min(occurred_at) from process_telemetry group by serial")}
+    assert len(firsts0) == 1

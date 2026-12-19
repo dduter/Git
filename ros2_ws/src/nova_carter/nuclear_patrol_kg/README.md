@@ -133,6 +133,8 @@ ros2 launch nuclear_patrol_kg kg_dashboard.launch.py telemetry_mode:=random anom
 python3 -m nuclear_patrol_kg.causal_eval --line --drums 1500 --episode-prob 0.01   # 설치 후 patrol_causal_eval --line
 ```
 
+판단기와 수집기를 이 세계로 돌리려면 `ros2 launch nuclear_patrol_kg kg_dashboard.launch.py telemetry_mode:=random anomaly_rate:=0.08 alarm_prob:=0.85 episode_prob:=0.04 miss_prob:=0.3` (`episode_prob` 기본 0 이면 드럼마다 독립, 0 보다 크면 시리얼 순서대로 시각을 벌려 장비 열화 구간을 넣음).
+
 열화 구간이 있는 라인 생성기(`generate_line`)로 3 시드 평균을 냈습니다 (드럼 1500, 알람 85%, 기록 누락 30%):
 
 | 열화 구간 시작률/장비 | 알람 놓친 고장 재현율 (전파 없음→있음) | 알람 난 고장 top-1 | 정상 드럼 오표시 |

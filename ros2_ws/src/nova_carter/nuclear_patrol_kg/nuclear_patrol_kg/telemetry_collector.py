@@ -19,7 +19,7 @@ import re
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from .fault_injection import STAGE_SEQUENCE, STEP_SEC, baseline_rows, generate_drum
+from .fault_injection import STAGE_SEQUENCE, STEP_SEC, baseline_rows, generate_drum, generate_line
 from .lifecycle import METRIC_THRESHOLDS, infer_ground_truth_cause
 
 # 순수 Python 코어는 rclpy 없이도 테스트/오프라인 시딩 가능
@@ -162,6 +162,8 @@ class TelemetryArchiveCollector:
         decoy_prob: float = 0.04,
         seq_fault_prob: float = 0.30,
         alarm_prob: float = 0.0,
+        episode_prob: float = 0.0,
+        miss_prob: float = 0.0,
     ) -> None:
         self.archive_db_path = Path(archive_db_path)
         self.archive_db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,6 +175,10 @@ class TelemetryArchiveCollector:
         self.seq_fault_prob = max(0.0, min(float(seq_fault_prob), 1.0))
         # 고장 드럼을 고정 센서가 감지해 역추적을 시작시킬 확률. 0 이면 알람을 넣지 않음 (순찰·실제 센서가 트리거)
         self.alarm_prob = max(0.0, min(float(alarm_prob), 1.0))
+        # 0 보다 크면 random 모드가 드럼을 시리얼 순서대로(반입 순서) 시각을 벌려 만들고, 장비마다 이 확률로 열화 구간이 시작돼
+        # 그 장비를 거친 연속 드럼에 같은 원인이 몰립니다 (장비 상태 전파 시험용). 0 이면 이전처럼 드럼마다 독립.
+        self.episode_prob = max(0.0, min(float(episode_prob), 1.0))
+        self.miss_prob = max(0.0, min(float(miss_prob), 1.0))  # 측정 기록이 빠질 확률 (episode_prob > 0 일 때만 적용)
         self.rng = random.Random(seed)
         self._init_db()
 
@@ -266,11 +272,25 @@ class TelemetryArchiveCollector:
         rows: List[tuple] = []
         mode_tag = {"hybrid": "hybrid_preset", "random": "random_injected"}.get(self.injection_mode, self.injection_mode)
 
+        line_by_serial: Dict[str, Dict[str, Any]] = {}
+        if self.injection_mode == "random" and self.episode_prob > 0.0:
+            def _dose_kwargs(s: str) -> Dict[str, Any]:
+                low = s.startswith("20261")
+                return {"intake_range": (0.18, 0.34) if low else (0.85, 1.35), "intake_max": 0.50 if low else 2.00}
+
+            line_by_serial = {sc["serial"]: sc for sc in generate_line(
+                self.rng, len(serial_list), t0, serials=serial_list, drum_kwargs=_dose_kwargs,
+                base_fault_prob=self.anomaly_rate, episode_prob=self.episode_prob, miss_prob=self.miss_prob,
+                decoy_prob=self.decoy_prob, seq_fault_prob=self.seq_fault_prob, alarm_prob=self.alarm_prob,
+            )}
+
         for ser in serial_list:
             is_low = ser.startswith("20261")
             intake_range = (0.18, 0.34) if is_low else (0.85, 1.35)
             intake_max = 0.50 if is_low else 2.00
-            if self.injection_mode == "random":
+            if ser in line_by_serial:
+                drum_rows = line_by_serial[ser]["rows"]
+            elif self.injection_mode == "random":
                 scen = generate_drum(
                     self.rng, ser, t0, intake_range=intake_range, intake_max=intake_max,
                     fault_prob=self.anomaly_rate, multi_prob=self.multi_fault_prob,
@@ -531,6 +551,8 @@ def main(args=None) -> int:
             self.declare_parameter("injection_mode", "hybrid")
             self.declare_parameter("anomaly_rate", 0.10)
             self.declare_parameter("alarm_prob", 0.0)
+            self.declare_parameter("episode_prob", 0.0)
+            self.declare_parameter("miss_prob", 0.0)
             self.declare_parameter("zones_file", "")
 
             log_dir = Path(str(self.get_parameter("log_dir").value)).expanduser()
@@ -544,6 +566,8 @@ def main(args=None) -> int:
                 injection_mode=mode,
                 anomaly_rate=rate,
                 alarm_prob=float(self.get_parameter("alarm_prob").value),
+                episode_prob=float(self.get_parameter("episode_prob").value),
+                miss_prob=float(self.get_parameter("miss_prob").value),
             )
             self._active_forklift_serial = "2026100002"
             self._last_fork_speed = 0.0

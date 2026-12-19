@@ -42,6 +42,8 @@ def generate_launch_description() -> LaunchDescription:
     telemetry_mode = LaunchConfiguration("telemetry_mode")
     anomaly_rate = LaunchConfiguration("anomaly_rate")
     alarm_prob = LaunchConfiguration("alarm_prob")
+    episode_prob = LaunchConfiguration("episode_prob")
+    miss_prob = LaunchConfiguration("miss_prob")
 
     actions = [
         DeclareLaunchArgument("log_dir", default_value=default_logs, description="순찰 로그 폴더"),
@@ -56,6 +58,8 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("auto_start", default_value="true", description="patrol:=true 일 때 자동 순찰 시작"),
         DeclareLaunchArgument("telemetry_mode", default_value="hybrid", description="전 공정 텔레메트리 주입 모드 (hybrid|random|off)"),
         DeclareLaunchArgument("anomaly_rate", default_value="0.10", description="random 모드 고장 드럼 비율 (0~1)"),
+        DeclareLaunchArgument("episode_prob", default_value="0.0", description="random 모드: 장비 열화 구간 시작 확률(드럼당·장비당, 0 = 드럼마다 독립). 장비 상태 전파 시험용"),
+        DeclareLaunchArgument("miss_prob", default_value="0.0", description="random 모드(episode_prob > 0): 측정 기록이 빠질 확률"),
         DeclareLaunchArgument("alarm_prob", default_value="0.0", description="random 모드 고장 드럼을 고정 센서가 감지해 역추적을 시작시킬 확률 (0 = 알람 없음)"),
         Node(
             package="nuclear_patrol_kg",
@@ -69,6 +73,8 @@ def generate_launch_description() -> LaunchDescription:
                     "injection_mode": telemetry_mode,
                     "anomaly_rate": anomaly_rate,
                     "alarm_prob": alarm_prob,
+                    "episode_prob": episode_prob,
+                    "miss_prob": miss_prob,
                 }
             ],
         ),

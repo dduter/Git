@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import random
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 # 지표 → (단계, 장비, 단위, 하한, 상한, 정상 범위). 임계값은 METRIC_THRESHOLDS 와 같은 값입니다.
 METRIC_SPECS: Dict[str, Tuple[str, str, str, Optional[float], Optional[float], Tuple[float, float]]] = {
@@ -239,6 +239,8 @@ def generate_line(
     decoy_prob: float = 0.04,
     seq_fault_prob: float = 0.30,
     alarm_prob: float = 0.85,
+    serials: Optional[Sequence[str]] = None,
+    drum_kwargs: Optional[Callable[[str], Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """반입 순서대로 드럼 n 개. 장비가 열화하는 구간(에피소드)에서는 그 장비를 거친 드럼이 연달아 영향을 받습니다.
 
@@ -247,7 +249,10 @@ def generate_line(
       그 장비의 원인이 켜집니다 (지표는 `CAUSE_WORLD` 확률로 보이므로 증상이 비어 보일 수 있습니다).
     - `miss_prob` 로 측정 기록이 누락됩니다 (센서·통신 문제).
     - 드럼별 `episode_equipment` 에 구간 중이던 장비를 남겨 둡니다 (정답 분석용, 추론 쪽에는 주지 않습니다).
+    - `serials` 를 주면 그 순서대로 시리얼을 쓰고(`n_drums` 무시), `drum_kwargs(serial)` 로 드럼별 `generate_drum` 인자(예: 선량 범위)를 더합니다.
     """
+    names = list(serials) if serials is not None else [f"L{i:05d}" for i in range(n_drums)]
+    n_drums = len(names)
     until: Dict[str, int] = {eq: -1 for eq in WORLD_EQUIPMENT_CAUSE}
     out: List[Dict[str, Any]] = []
     for i in range(n_drums):
@@ -264,8 +269,9 @@ def generate_line(
         if not forced and rng.random() < base_fault_prob:
             forced.append(rng.choice(list(CAUSE_WORLD)))
         sc = generate_drum(
-            rng, f"L{i:05d}", t0 + timedelta(seconds=gap_sec * i), force_causes=forced, miss_prob=miss_prob,
+            rng, names[i], t0 + timedelta(seconds=gap_sec * i), force_causes=forced, miss_prob=miss_prob,
             decoy_prob=decoy_prob, seq_fault_prob=seq_fault_prob, alarm_prob=alarm_prob,
+            **(drum_kwargs(names[i]) if drum_kwargs else {}),
         )
         sc["episode_equipment"] = in_ep
         out.append(sc)
