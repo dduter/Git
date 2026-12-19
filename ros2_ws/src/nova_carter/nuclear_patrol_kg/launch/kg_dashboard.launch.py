@@ -15,6 +15,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _repo_root() -> Path:
@@ -70,7 +71,7 @@ def generate_launch_description() -> LaunchDescription:
             parameters=[
                 {
                     "log_dir": log_dir,
-                    "injection_mode": telemetry_mode,
+                    "injection_mode": ParameterValue(telemetry_mode, value_type=str),  # off 가 YAML 불리언(False)으로 읽히지 않게
                     "anomaly_rate": anomaly_rate,
                     "alarm_prob": alarm_prob,
                     "episode_prob": episode_prob,
