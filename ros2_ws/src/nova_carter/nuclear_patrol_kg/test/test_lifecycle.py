@@ -548,3 +548,74 @@ def test_causal_chain_generalizes_to_arm_and_unknown_future_sensors(tmp_path):
     assert cc_new["root_cause"] == "PROCESS_ANOMALY:CRANE_HOIST"
     assert cc_new["action_tier"] == "RECHECK"
     assert cc_new["precursors"][0]["metric_name"] == "cable_swing_deg"
+
+
+def test_equipment_health_generalizes_camera_and_robot_degradation(tmp_path):
+    """도킹 성공 후 연속 사진 0장(카메라 고장) 및 동일 장비의 다중 드럼 반복 이상을 equipment_findings 로 추적해야 함."""
+    import sqlite3
+    from nuclear_dashboard.history_store import ensure_archive_schema, record_telemetry
+
+    log_dir = tmp_path / "patrol_eq"
+    snap = log_dir / "snapshots" / "pallet_inspection"
+    snap.mkdir(parents=True)
+    arch = ensure_archive_schema(log_dir / "lifecycle_archive.sqlite")
+    con = sqlite3.connect(arch)
+    try:
+        for ser in ("2026100001", "2026100002"):
+            record_telemetry(
+                con,
+                serial=ser,
+                stage="SEALED",
+                robot_id="arm3_doosan",
+                metric_name="bolt_torque_nm",
+                metric_value=22.0,
+                unit="Nm",
+                threshold_min=35.0,
+                threshold_max=55.0,
+            )
+        con.commit()
+    finally:
+        con.close()
+
+    (snap / "inspections.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "viewpoint": "A1_FRONT",
+                        "zone": "A",
+                        "status": "ALARM",
+                        "expected": 2,
+                        "confirmed": 0,
+                        "missing": ["2026100000", "2026100001"],
+                        "problems": [],
+                        "docking": {"ok": True},
+                        "photos": [],
+                        "results": [],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "viewpoint": "B1_FRONT",
+                        "zone": "B",
+                        "status": "ALARM",
+                        "expected": 2,
+                        "confirmed": 0,
+                        "missing": ["2026200000", "2026200001"],
+                        "problems": [],
+                        "docking": {"ok": True},
+                        "photos": [],
+                        "results": [],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    res = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
+    codes = {f["code"]: f for f in res["equipment_findings"]}
+    assert "CAMERA_MALFUNCTION" in codes
+    assert "EQUIPMENT_DEGRADATION" in codes
+    assert codes["EQUIPMENT_DEGRADATION"]["target_id"] == "arm3_doosan"

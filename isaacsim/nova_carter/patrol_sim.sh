@@ -37,6 +37,10 @@ while [[ $# -gt 0 ]]; do
             DECOR_FLAG=(--no-decor); shift ;;
         --demo)
             FORWARD_ARGS+=(--zones-file facility_zones_patrol_demo.yaml); shift ;;
+        --checkpoint)
+            FORWARD_ARGS+=(--checkpoint "$2"); shift 2 ;;
+        --reset-checkpoint)
+            FORWARD_ARGS+=(--reset-checkpoint); shift ;;
         --no-ros|--no-ros2)
             CONTROL="local"; FORWARD_ARGS+=(--no-ros2); shift ;;
         -h|--help)

@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+import math
 from pathlib import Path
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -113,6 +115,8 @@ class PatrolRuntime:
         door_ops: Optional[Dict[str, Any]] = None,
         owns_doors: bool = False,
         snap_dir: Optional[Path] = None,
+        spawn_override_xyz: Optional[Sequence[float]] = None,
+        spawn_override_yaw_deg: float = 0.0,
     ) -> "PatrolRuntime":
         """스테이지에 `Nova_Carter_ROS.usd`와 마스트 2축 Pan-Tilt 카메라·라벨을 올리고 런타임을 반환합니다."""
         from isaacsim.core.utils.stage import add_reference_to_stage
@@ -126,20 +130,31 @@ class PatrolRuntime:
             carter_usd = f"{assets_root}/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd"
             add_reference_to_stage(carter_usd, carter_prim_path)
             carter_cfg = cfg["robots"]["patrol_carter"]
-            p_spawn = (*carter_cfg["home_safe_xy"], carter_cfg["spawn_xyz"][2])
+            if spawn_override_xyz is not None and len(spawn_override_xyz) >= 2:
+                p_spawn = (
+                    float(spawn_override_xyz[0]),
+                    float(spawn_override_xyz[1]),
+                    float(spawn_override_xyz[2]) if len(spawn_override_xyz) >= 3 else float(carter_cfg["spawn_xyz"][2]),
+                )
+                yaw_deg = float(spawn_override_yaw_deg)
+                spawn_label = "CHECKPOINT"
+            else:
+                p_spawn = (*carter_cfg["home_safe_xy"], carter_cfg["spawn_xyz"][2])
+                yaw_deg = 0.0
+                spawn_label = "HOME_SAFE"
             c_prim = stage.GetPrimAtPath(carter_prim_path)
             if c_prim and c_prim.IsValid():
                 xf = UsdGeom.Xformable(c_prim)
                 xf.ClearXformOpOrder()
                 xf.AddTranslateOp().Set(Gf.Vec3d(float(p_spawn[0]), float(p_spawn[1]), float(p_spawn[2])))
-                xf.AddRotateZOp().Set(0.0)
+                xf.AddRotateZOp().Set(yaw_deg)
             prune_unused_carter_sensors(stage, carter_prim_path, keep_front_left_camera=False)
             if use_ros2:
                 configure_carter_ros2_namespace(stage, carter_prim_path, ros_namespace)
                 create_ros2_clock_graph(stage)
             cam_path = configure_on_demand_snapshot_camera(stage, carter_prim_path)
             print(
-                f"[PatrolRuntime] Spawned Nova Carter at HOME_SAFE {p_spawn} | "
+                f"[PatrolRuntime] Spawned Nova Carter at {spawn_label} {p_spawn} (yaw={yaw_deg:.1f}deg) | "
                 f"ns={ros_namespace if use_ros2 else 'none'} | mast_cam={cam_path}",
                 flush=True,
             )
@@ -453,9 +468,91 @@ class PatrolRuntime:
 
         return {
             "xy": list(xy) if xy is not None else None,
+            "yaw_deg": self.carter_yaw_deg(),
             "estop": self.estop_active,
             "watchdog_hold": self.watchdog_hold,
             "drive_gate": self.drive_gate_state,
             "pan_deg": self.last_pan_deg,
             "pitch_deg": self.last_pitch_deg,
         }
+
+    def carter_yaw_deg(self) -> float:
+        """현재 섀시 프림의 world yaw(deg)를 반환합니다."""
+        if self.stage is None:
+            return 0.0
+        try:
+            from pxr import UsdGeom
+
+            prim = self.stage.GetPrimAtPath(f"{self.carter_prim_path}/chassis_link")
+            if not (prim and prim.IsValid()):
+                prim = self.stage.GetPrimAtPath(self.carter_prim_path)
+            if not (prim and prim.IsValid()):
+                return 0.0
+            mat = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0)
+            r0 = mat.GetRow(0)
+            return round(math.degrees(math.atan2(float(r0[1]), float(r0[0]))), 2)
+        except Exception:
+            return 0.0
+
+
+def load_patrol_checkpoint(
+    path: Path | str,
+    bounds_m: Optional[Dict[str, Any]] = None,
+    *,
+    airlock_center_xy: Optional[Sequence[float]] = None,
+    safe_fallback_xy: Optional[Sequence[float]] = None,
+) -> Optional[Dict[str, Any]]:
+    """저장된 체크포인트 JSON에서 유효한 스폰 좌표(`xy`, `yaw_deg`, `sim_time`)를 읽습니다.
+
+    에어록 내부(`airlock_center_xy` ±2.0m x ±3.2m)에 갇힌 좌표는 `safe_fallback_xy` 로 안전 스냅합니다.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        xy = data.get("xy")
+        if not isinstance(xy, (list, tuple)) or len(xy) < 2:
+            return None
+        x, y = float(xy[0]), float(xy[1])
+        if bounds_m:
+            if not (
+                float(bounds_m.get("x_min", 0.0)) + 0.5 <= x <= float(bounds_m.get("x_max", 100.0)) - 0.5
+                and float(bounds_m.get("y_min", 0.0)) + 0.5 <= y <= float(bounds_m.get("y_max", 100.0)) - 0.5
+            ):
+                return None
+        snapped = False
+        if airlock_center_xy is not None and safe_fallback_xy is not None and len(safe_fallback_xy) >= 2:
+            ax, ay = float(airlock_center_xy[0]), float(airlock_center_xy[1])
+            if abs(x - ax) <= 2.0 and abs(y - ay) <= 3.2:
+                x, y = float(safe_fallback_xy[0]), float(safe_fallback_xy[1])
+                snapped = True
+        return {
+            "xy": [round(x, 3), round(y, 3)],
+            "yaw_deg": round(float(data.get("yaw_deg", 0.0)), 2),
+            "sim_time": float(data.get("sim_time", 0.0)),
+            "snapped_safe": snapped,
+        }
+    except Exception:
+        return None
+
+
+def save_patrol_checkpoint(
+    path: Path | str,
+    *,
+    xy: Sequence[float],
+    yaw_deg: float = 0.0,
+    sim_time: float = 0.0,
+) -> Path:
+    """로봇의 현재 `(x, y, yaw_deg)` 와 누적 시뮬레이션 시간을 체크포인트 JSON에 원자적으로 저장합니다."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "xy": [round(float(xy[0]), 3), round(float(xy[1]), 3)],
+        "yaw_deg": round(float(yaw_deg), 2),
+        "sim_time": round(float(sim_time), 2),
+    }
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+    return p

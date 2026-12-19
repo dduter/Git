@@ -820,6 +820,101 @@ def build_causal_chain(
     }
 
 
+def analyze_equipment_health(
+    patrol: Dict[str, Any],
+    archive_snap: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """순찰·전 공정 텔레메트리에서 로봇·카메라·도킹·인프라 자체의 반복 고장을 일반화해 추적합니다."""
+    findings: List[Dict[str, Any]] = []
+    view_events = patrol.get("viewpoint_events") or {}
+
+    # 1) 카메라 미촬영 (도킹은 정상인데 서로 다른 2개 이상 뷰포인트에서 사진 0장)
+    cam_zero_views: List[str] = []
+    dock_fail_views: List[str] = []
+    blocked_views: List[str] = []
+    for vid, events in sorted(view_events.items()):
+        for ev in events:
+            probs = [str(p) for p in (ev.get("problems") or ())]
+            is_blocked = any("LANE_BLOCKED" in p for p in probs)
+            if is_blocked:
+                blocked_views.append(vid)
+                continue
+            if not ev.get("docking_ok", True):
+                dock_fail_views.append(vid)
+            elif int(ev.get("photo_count", 0)) == 0:
+                cam_zero_views.append(vid)
+
+    uniq_cam = sorted(set(cam_zero_views))
+    if len(uniq_cam) >= 2:
+        findings.append(
+            {
+                "id": "CAMERA_MALFUNCTION:mast_camera",
+                "code": "CAMERA_MALFUNCTION",
+                "target_type": "SENSOR",
+                "target_id": "nova_carter/mast_camera",
+                "severity": "HIGH",
+                "summary": f"도킹 정상 상태에서 {len(uniq_cam)}개 구역({', '.join(uniq_cam[:4])}) 연속 사진 0장 -> 마스트 카메라 고장·트리거 점검 필요",
+                "recommended_action": "INSPECT_CAMERA_HARDWARE (카메라 드라이버·노출·트리거 서비스 점검)",
+            }
+        )
+
+    if len(dock_fail_views) >= 2:
+        uniq_dock = sorted(set(dock_fail_views))
+        findings.append(
+            {
+                "id": "DOCKING_ALIGNMENT_DRIFT:nova_carter",
+                "code": "DOCKING_ALIGNMENT_DRIFT",
+                "target_type": "ROBOT",
+                "target_id": "nova_carter/docking",
+                "severity": "MEDIUM",
+                "summary": f"도킹 정렬 실패 {len(dock_fail_views)}회 누적({', '.join(uniq_dock[:4])}) -> LiDAR·정차 오프셋 보정 필요",
+                "recommended_action": "CALIBRATE_DOCKING_OFFSET (도킹 목표 거리·오프셋 파라미터 점검)",
+            }
+        )
+
+    uniq_blocked = sorted(set(blocked_views))
+    if len(uniq_blocked) >= 2:
+        findings.append(
+            {
+                "id": "NAVIGATION_CORRIDOR_BLOCKED:facility_nav",
+                "code": "NAVIGATION_CORRIDOR_BLOCKED",
+                "target_type": "INFRA",
+                "target_id": "facility/corridor",
+                "severity": "HIGH",
+                "summary": f"{len(uniq_blocked)}개 구역({', '.join(uniq_blocked[:4])}) 연속 접근 실패(LANE_BLOCKED) -> 통로 장애물·에어록·Nav2 점검 필요",
+                "recommended_action": "CLEAR_CORRIDOR_OBSTACLE (통로 장애물·에어록 셔터 및 Nav2 비용지도 점검)",
+            }
+        )
+
+    # 2) 전 공정 텔레메트리에서 특정 로봇/장비가 서로 다른 2개 이상 드럼에 걸쳐 반복 이상을 일으킨 경우
+    anoms_by_robot: Dict[str, List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
+    for ser, tlist in (archive_snap.get("telemetry") or {}).items():
+        for t in tlist:
+            if t.get("anomaly"):
+                anoms_by_robot[str(t.get("robot_id") or "unknown")].append((ser, t))
+
+    for robot_id, pairs in sorted(anoms_by_robot.items()):
+        distinct_drums = sorted({s for s, _ in pairs})
+        if len(distinct_drums) >= 2:
+            metrics_u = sorted({str(t.get("metric_name") or "") for _, t in pairs})
+            findings.append(
+                {
+                    "id": f"EQUIPMENT_DEGRADATION:{robot_id}",
+                    "code": "EQUIPMENT_DEGRADATION",
+                    "target_type": "ROBOT",
+                    "target_id": robot_id,
+                    "severity": "HIGH",
+                    "summary": (
+                        f"장비 `{robot_id}` 에서 {len(distinct_drums)}개 드럼({', '.join(distinct_drums[:3])})에 걸쳐 "
+                        f"반복 이상({', '.join(metrics_u[:3])}) 발생 -> 드럼 개별 문제가 아닌 장비 캘리브레이션·하드웨어 점검 필요"
+                    ),
+                    "recommended_action": f"INSPECT_EQUIPMENT ({robot_id} 제어기·센서 캘리브레이션 및 구동부 점검)",
+                }
+            )
+
+    return findings
+
+
 def analyze_lifecycle(
     *,
     db_path: Optional[Path | str] = None,
@@ -1325,6 +1420,8 @@ def analyze_lifecycle(
         ),
     }
 
+    equipment_findings = analyze_equipment_health(patrol, archive_snap)
+
     return {
         "ok": True,
         "db_available": db_snap["available"],
@@ -1332,6 +1429,7 @@ def analyze_lifecycle(
         "drums": drum_ledgers,
         "zones": zone_ledgers,
         "contradictions": contradictions,
+        "equipment_findings": equipment_findings,
         "metrics": metrics,
         "graph_elements": graph_elements,
     }

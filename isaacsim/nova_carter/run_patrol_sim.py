@@ -49,6 +49,8 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--carter-view", action="store_true", help="노바카터 마스트 카메라 시점으로 뷰포트 시작")
     ap.add_argument("--patrol-follow-cam", action="store_true", help="청정·에어록·격리 구역 상공 CCTV 자동 전환")
     ap.add_argument("--duration-sec", type=float, default=0.0, help="지정 초(실시간) 후 자동 종료 (0=무제한)")
+    ap.add_argument("--checkpoint", default="", help="로봇 위치/누적시간 이어달리기 체크포인트 JSON 경로")
+    ap.add_argument("--reset-checkpoint", action="store_true", help="기존 체크포인트 파일을 지우고 HOME_SAFE 에서 새로 시작")
     return ap.parse_args()
 
 
@@ -117,7 +119,11 @@ def main() -> None:
     from facility.facility_builder import build_facility_scene
     from facility.layout_spec import load_facility_config
     from nova_carter.carter_usd_setup import create_ros2_clock_graph
-    from nova_carter.patrol_runtime import PatrolRuntime
+    from nova_carter.patrol_runtime import (
+        PatrolRuntime,
+        load_patrol_checkpoint,
+        save_patrol_checkpoint,
+    )
     from nova_carter.ros_control import PatrolSimControlLink
     from nova_carter.standalone_patrol_driver import StandalonePatrolRig
 
@@ -148,6 +154,22 @@ def main() -> None:
     if use_ros2:
         create_ros2_clock_graph(stage)
 
+    ckpt_raw = str(args.checkpoint or os.environ.get("PATROL_CHECKPOINT", "")).strip()
+    ckpt_path = Path(ckpt_raw).expanduser() if ckpt_raw else None
+    if args.reset_checkpoint and ckpt_path is not None and ckpt_path.is_file():
+        ckpt_path.unlink()
+    al_center = cfg.get("enclosures", {}).get("patrol_airlock", {}).get("center_xy")
+    safe_wait = cfg.get("robots", {}).get("patrol_carter", {}).get("airlock_north_wait_xy")
+    ckpt_data = (
+        load_patrol_checkpoint(
+            ckpt_path,
+            cfg.get("facility", {}).get("bounds_m"),
+            airlock_center_xy=al_center,
+            safe_fallback_xy=safe_wait,
+        )
+        if ckpt_path
+        else None
+    )
     runtime = PatrolRuntime.spawn_in_stage(
         world,
         stage,
@@ -157,6 +179,8 @@ def main() -> None:
         door_ctrl=door_ctrl,
         door_ops=door_ops,
         owns_doors=True,
+        spawn_override_xyz=ckpt_data["xy"] if ckpt_data else None,
+        spawn_override_yaw_deg=ckpt_data["yaw_deg"] if ckpt_data else 0.0,
     )
 
     control_spec = "local" if not use_ros2 else (args.control or os.environ.get("PATROL_CONTROL", "ros"))
@@ -217,11 +241,18 @@ def main() -> None:
         flush=True,
     )
 
-    sim_time = 0.0
+    sim_time = float(ckpt_data["sim_time"]) if ckpt_data else 0.0
     wall_start = time.monotonic()
+    last_ckpt_wall = wall_start
+    last_xy = ckpt_data["xy"] if ckpt_data else None
+    last_yaw = float(ckpt_data["yaw_deg"]) if ckpt_data else 0.0
     try:
         while sim_app.is_running():
             step_out = link.step(runtime, physics_dt, sim_time)
+            if step_out.get("xy") is not None:
+                last_xy = step_out["xy"]
+                if step_out.get("yaw_deg") is not None:
+                    last_yaw = float(step_out["yaw_deg"])
             if standalone_rig is not None and world.is_playing():
                 dose_val = (step_out.get("dose") or {}).get("dose_msvh", 0.02)
                 standalone_rig.step(
@@ -255,9 +286,15 @@ def main() -> None:
 
             world.step(render=True)
             sim_time += physics_dt
-            if args.duration_sec > 0.0 and (time.monotonic() - wall_start) >= float(args.duration_sec):
+            now_wall = time.monotonic()
+            if ckpt_path is not None and last_xy is not None and (now_wall - last_ckpt_wall) >= 5.0:
+                save_patrol_checkpoint(ckpt_path, xy=last_xy, yaw_deg=last_yaw, sim_time=sim_time)
+                last_ckpt_wall = now_wall
+            if args.duration_sec > 0.0 and (now_wall - wall_start) >= float(args.duration_sec):
                 break
     finally:
+        if ckpt_path is not None and last_xy is not None:
+            save_patrol_checkpoint(ckpt_path, xy=last_xy, yaw_deg=last_yaw, sim_time=sim_time)
         link.close()
         sim_app.close()
 

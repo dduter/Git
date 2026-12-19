@@ -400,6 +400,23 @@ def render_drum_wiki_markdown(
     else:
         lines.append("- 검출된 공정 간 모순 없음.")
 
+    cc = ledger.get("causal_chain") or {}
+    if cc.get("root_cause") and cc.get("root_cause") != "NORMAL":
+        lines.extend([
+            "",
+            "### 생애주기 인과 역추적 결과",
+            "",
+            f"- **근본 원인**: `{cc.get('root_cause')}` · **조치 등급**: `{cc.get('action_tier')}`",
+            f"- **가설**: {cc.get('hypothesis')}",
+        ])
+        for p in cc.get("precursors") or ():
+            lines.append(
+                f"  - 선행 로그: `{p.get('stage')}` / `{p.get('robot_id')}` "
+                f"`{p.get('metric_name')}={p.get('metric_value')}{p.get('unit')}`"
+            )
+        for act in cc.get("recommended_actions") or ():
+            lines.append(f"  - 조치: {act}")
+
     timeline = ledger.get("timeline") or []
     lines.extend(["", "## 4. 생애주기 타임라인", ""])
     if timeline:
@@ -519,6 +536,16 @@ def render_index_wiki_markdown(
         lines.append("- **경보/주의 드럼**: " + " · ".join(f"[[{s}]]" for s in alarm_drums))
     if normal_drums:
         lines.append("- **정상/보관 드럼**: " + " · ".join(f"[[{s}]]" for s in normal_drums))
+
+    eq_findings = analysis.get("equipment_findings") or []
+    lines.extend(["", "## 5. 로봇 · 센서 · 인프라 이상 추적", ""])
+    if eq_findings:
+        for ef in eq_findings:
+            lines.append(
+                f"- **[{ef['severity']}] `{ef['code']}` ({ef['target_id']})**: {ef['summary']} -> {ef.get('recommended_action') or '-'}"
+            )
+    else:
+        lines.append("- 특이 장비·인프라 고장 징후 없음.")
 
     return "\n".join(lines) + "\n"
 
@@ -691,6 +718,17 @@ def compile_wiki(
         fts_path = None
         resolved_run_id = run_id or "default"
 
+    causal_findings = [
+        {
+            "serial": ser,
+            "root_cause": (ledger.get("causal_chain") or {}).get("root_cause"),
+            "action_tier": (ledger.get("causal_chain") or {}).get("action_tier"),
+            "detection_triggers": (ledger.get("causal_chain") or {}).get("detection_triggers") or [],
+        }
+        for ser, ledger in sorted(result["drums"].items())
+        if (ledger.get("causal_chain") or {}).get("root_cause") not in (None, "", "NORMAL")
+    ]
+
     return {
         "ok": True,
         "compiled_at": compiled_at,
@@ -703,6 +741,8 @@ def compile_wiki(
         "output_dir": written_dir,
         "fts_db_path": str(fts_path) if fts_path is not None else None,
         "archive_fts_db": str(archive_fts_db) if archive_fts_db is not None else None,
+        "causal_findings": causal_findings,
+        "equipment_findings": result.get("equipment_findings") or [],
         "index_markdown": index_md,
         "drums": drum_pages,
         "zones": zone_pages,

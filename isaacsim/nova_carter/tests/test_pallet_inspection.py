@@ -17,10 +17,10 @@ from nova_carter.standalone_patrol_driver import StandalonePatrolPlanner  # noqa
 
 def test_viewpoints_cover_clean_pallets_only():
     views = build_viewpoints(load_facility_config())
-    assert sorted(v.zone for v in views) == ["A"] * 4 + ["B"] * 2
-    assert sum(v.side == "FRONT" for v in views) == 3
-    assert sum(v.side == "REAR" for v in views) == 3
-    assert len(database(views)) == 20  # Option B: A1(2단 8) + A2(1단 4) + B1(2단 8) = 20 드럼 전수 점검
+    assert sorted(v.zone for v in views) == ["A"] * 8 + ["B"] * 8
+    assert sum(v.side == "FRONT" for v in views) == 8
+    assert sum(v.side == "REAR" for v in views) == 8
+    assert len(database(views)) == 64  # 확장 56m: A(4x2단 32) + B(4x2단 32) = 64 드럼 전수 점검
 
 
 def test_evaluate_reports_missing_and_wrong_labels():

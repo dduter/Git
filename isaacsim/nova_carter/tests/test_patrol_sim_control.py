@@ -343,3 +343,27 @@ def test_patrol_runtime_query_xy_prefers_physx_under_fabric(monkeypatch):
 
     rt = PatrolRuntime(DEMO, stage=_DummyStage())
     assert rt.query_xy() == pytest.approx((33.25, 22.15))
+
+
+def test_patrol_checkpoint_save_and_load_with_bounds(tmp_path):
+    """체크포인트 JSON 을 원자적으로 저장/로드하고 시설 경계 밖 좌표는 무시해야 합니다."""
+    from nova_carter.patrol_runtime import load_patrol_checkpoint, save_patrol_checkpoint
+
+    ckpt = tmp_path / "patrol_checkpoint.json"
+    save_patrol_checkpoint(ckpt, xy=[35.12, 14.82], yaw_deg=-90.0, sim_time=142.5)
+    bounds = {"x_min": 0.0, "x_max": 56.0, "y_min": 0.0, "y_max": 28.0}
+    loaded = load_patrol_checkpoint(ckpt, bounds_m=bounds)
+    assert loaded == {"xy": [35.12, 14.82], "yaw_deg": -90.0, "sim_time": 142.5, "snapped_safe": False}
+
+    # 에어록 내부 좌표는 안전 대기 위치로 스냅
+    save_patrol_checkpoint(ckpt, xy=[29.2, 11.52], yaw_deg=180.0, sim_time=200.0)
+    snapped = load_patrol_checkpoint(
+        ckpt,
+        bounds_m=bounds,
+        airlock_center_xy=[29.2, 11.52],
+        safe_fallback_xy=[29.2, 14.82],
+    )
+    assert snapped == {"xy": [29.2, 14.82], "yaw_deg": 180.0, "sim_time": 200.0, "snapped_safe": True}
+
+    save_patrol_checkpoint(ckpt, xy=[-5.0, 14.82], yaw_deg=0.0, sim_time=10.0)
+    assert load_patrol_checkpoint(ckpt, bounds_m=bounds) is None

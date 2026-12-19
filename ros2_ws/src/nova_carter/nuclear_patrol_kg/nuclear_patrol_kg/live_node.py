@@ -109,6 +109,8 @@ class ReasonerNode(Node):
             """
         )
         self.judge.db.commit()
+        row = self.judge.db.execute("SELECT COALESCE(MAX(lap), 0) FROM archive_runs").fetchone()
+        self._lap_offset = int(row[0]) if row and row[0] is not None else 0
         self.cmd_pub = self.create_publisher(String, "/patrol/manager/command", 10)
         self.alarms_pub = self.create_publisher(
             String, "~/alarms", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -158,8 +160,20 @@ class ReasonerNode(Node):
                 con.commit()
         except Exception as exc:
             self.get_logger().warn(f"[KG] archive_runs 기록 실패: {exc}")
+        causal_findings = res.get("causal_findings") or []
+        for cf in causal_findings:
+            self._log(event="CAUSAL_FINDING", **cf)
+            self.get_logger().warn(
+                f"[KG] 역추적 원인 도출: {cf.get('serial')} -> {cf.get('root_cause')} ({cf.get('action_tier')})"
+            )
+        eq_findings = res.get("equipment_findings") or []
+        for ef in eq_findings:
+            self._log(event="EQUIPMENT_FINDING", **ef)
+            self.get_logger().warn(
+                f"[KG] 장비/인프라 이상 추적: {ef.get('target_id')} -> {ef.get('code')}"
+            )
         self.get_logger().info(
-            f"[KG] 위키 자동 갱신 완료 ({res.get('mode')}): 모순 {m.get('total_contradictions', 0)}건 -> {res.get('output_dir')}"
+            f"[KG] 위키 자동 갱신 완료 ({res.get('mode')}): 모순 {m.get('total_contradictions', 0)}건, 역추적 {len(causal_findings)}건, 장비 {len(eq_findings)}건 -> {res.get('output_dir')}"
         )
 
     def _on_wiki_error(self, exc):
@@ -214,7 +228,7 @@ class ReasonerNode(Node):
             if self.auto_wiki:
                 self.wiki_compiler.trigger(
                     reason=str(data.get("mission_id") or "mission_end"),
-                    lap=len(self.judge.done),
+                    lap=self._lap_offset + len(self.judge.done),
                 )
 
     def _check_graph(self):
