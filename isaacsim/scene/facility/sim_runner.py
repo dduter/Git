@@ -258,6 +258,7 @@ def main() -> int:
         collect_facility_radiation_sources,
         evaluate_dose_msvh_at_xy,
     )
+    from facility.storage_disposal import StorageRetentionManager
     from fanuc_m900ib700e.facility_arm_controller import (
         FacilityDualArmRig,
         spawn_overpack_on_1x1_pallet_unit,
@@ -315,7 +316,8 @@ def main() -> int:
 
     assets_root = get_assets_root_path()
     want_live_forklift = enable_forklift and bool(assets_root)
-    include_storage = (not args.no_storage_mockups) and (not args.fast_dev)
+    allow_storage_prefill = os.environ.get("INTAKE_STORAGE_PREFILL", "1") == "1"
+    include_storage = allow_storage_prefill and (not args.no_storage_mockups) and (not args.fast_dev)
     include_decor = (not args.no_decor) and (not args.fast_dev)
 
     built = build_facility_scene(
@@ -414,11 +416,10 @@ def main() -> int:
                 stage,
                 cfg,
                 spawn_dynamic_facility_pallets=not args.no_forklift_pallets,
-                # Live pipeline: Load A/B start EMPTY (ARM #1 fills them far->near) and the exit dock waits for the
-                # real sealed overpack coming out of the hot cell -> no pre-placed "background" drums anywhere.
-                load_a_initial_drums=0 if use_conveyor_arm_handoff else 3,
-                load_b_initial_drums=0 if use_conveyor_arm_handoff else 4,
-                spawn_exit_dock_overpack=not use_conveyor_arm_handoff,
+                # 기본은 빈 적재공간(고정 드럼 프리필 비활성화)으로 시작하며 INTAKE_STORAGE_PREFILL=1 일 때만 프리필
+                load_a_initial_drums=3 if (allow_storage_prefill and not use_conveyor_arm_handoff) else 0,
+                load_b_initial_drums=4 if (allow_storage_prefill and not use_conveyor_arm_handoff) else 0,
+                spawn_exit_dock_overpack=(allow_storage_prefill and not use_conveyor_arm_handoff),
                 log_dir=ISAACSIM_ROOT.parent / "logs",
             )
         except Exception as exc:
@@ -944,6 +945,11 @@ def main() -> int:
     t_start = time.monotonic()
     last_pub = t_start
     last_odom_pub = t_start
+    last_retention_check = t_start
+    retention_mgr = StorageRetentionManager(
+        retention_sec=float(os.environ.get("STORAGE_RETENTION_SEC", "180.0"))
+    )
+    retention_archive_db = Path(os.environ.get("LIFECYCLE_ARCHIVE_DB", str(ISAACSIM_ROOT.parent / "logs" / "lifecycle_archive.sqlite")))
     prev_step_t = t_start
     last_door_fracs: Dict[str, float] = {}
     last_decon_substages: Dict[str, str] = {}
@@ -1155,7 +1161,7 @@ def main() -> int:
     exit_dock_bundle: Optional[Dict] = None
 
     if forklift_rig is not None and (not args.no_forklift_pallets):
-        if use_conveyor_arm_handoff:
+        if use_conveyor_arm_handoff or (not allow_storage_prefill):
             # Live pipeline: BOTH Load A and Load B start completely EMPTY (0/4) -> ARM #1 visibly loads far-to-near,
             # and ExitDock waits for the real sealed 320L overpack exiting the hot cell (zero pre-placed background drums).
             arm1_open_slots: Dict[str, list[int]] = {"A": _far_to_near_slots("A"), "B": _far_to_near_slots("B")}
@@ -2207,6 +2213,19 @@ def main() -> int:
                     flush=True,
                 )
                 break
+
+            if (now - last_retention_check) >= 1.0:
+                last_retention_check = now
+                ret_res = retention_mgr.step_retention(
+                    now - t_start,
+                    stage=stage,
+                    archive_db_path=retention_archive_db,
+                )
+                if ret_res["disposed_drums"] or ret_res["disposed_pallets"]:
+                    print(
+                        f"[sim_runner][retention] Disposed drums={ret_res['disposed_drums']} pallets={ret_res['disposed_pallets']}",
+                        flush=True,
+                    )
 
             if args.duration_sec > 0.0 and (now - t_start) >= args.duration_sec:
                 break

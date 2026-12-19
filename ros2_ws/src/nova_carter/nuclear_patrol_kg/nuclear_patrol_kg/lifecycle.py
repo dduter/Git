@@ -552,6 +552,34 @@ def load_archive_snapshot(
     return out
 
 
+# 역추적을 시작시키는 감지 알람 단계 (일반 작업 로그는 트리거가 아님)
+DETECTION_TRIGGER_STAGES = (
+    "FIXED_SENSOR_ALARM",
+    "FIXED_CAMERA_ALARM",
+    "ROBOT_COLLISION",
+    "ROBOT_STALL",
+    "ROBOT_ALARM",
+    "DETECTION_ALARM",
+)
+
+# 공정/센서별 표준 임계값 테이블 (telemetry_collector 와 lifecycle 역추적이 동일 기준을 공유)
+METRIC_THRESHOLDS: Dict[str, Dict[str, Any]] = {
+    "intake_dose_msvh_low": {"unit": "mSv/h", "min": None, "max": 0.50},
+    "intake_dose_msvh_mid": {"unit": "mSv/h", "min": None, "max": 2.00},
+    "travel_speed_mps": {"unit": "m/s", "min": None, "max": 1.20},
+    "max_tilt_deg": {"unit": "deg", "min": None, "max": 8.0},
+    "impact_g": {"unit": "g", "min": None, "max": 2.0},
+    "fork_shock_g": {"unit": "g", "min": None, "max": 2.0},
+    "grip_force_n": {"unit": "N", "min": None, "max": 600.0},
+    "bolt_torque_nm": {"unit": "Nm", "min": 35.0, "max": 55.0},
+    "lid_gap_mm": {"unit": "mm", "min": None, "max": 0.8},
+    "residual_bq_cm2": {"unit": "Bq/cm2", "min": None, "max": 4.0},
+    "temp_c": {"unit": "C", "min": None, "max": 45.0},
+    "voc_ppm": {"unit": "ppm", "min": None, "max": 10.0},
+    "dent_score": {"unit": "", "min": None, "max": 0.5},
+    "corrosion_score": {"unit": "", "min": None, "max": 0.5},
+}
+
 # 공정/센서별 선언적 인과 매핑 규칙 (새 공정·센서는 이 테이블에 추가하거나, 미등록이어도 범용 폴백으로 자동 처리)
 PROCESS_CAUSAL_RULES: List[Dict[str, Any]] = [
     {
@@ -673,8 +701,17 @@ def build_causal_chain(
     telemetry_list: List[Dict[str, Any]],
     dose_trend: Dict[str, Any],
     contradictions: List[Dict[str, Any]],
+    history_events: Optional[List[Dict[str, Any]]] = None,
+    instrumented_stage_set: Optional[set] = None,
+    use_bayes: bool = True,
+    causal_model: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """전 공정 텔레메트리 이상치와 생애주기 모순을 일반화된 규칙 + 범용 폴백으로 연결합니다."""
+    """전 공정 텔레메트리 이상치와 생애주기 모순을 일반화된 규칙 + 범용 폴백으로 연결합니다.
+
+    원인 선택은 확률 모델(`causal_bayes`, `use_bayes=True`)이 하고, 규칙표는 원인별 설명·조치 문구와 폴백으로 씁니다.
+    규칙표만 쓴 결과는 `rule_root_cause` 로 항상 같이 남깁니다 (비교·검증용). 공정 순서 검사(`process_sequence`)는
+    `history_events` 가 있을 때만 하고, 결과는 `sequence_findings` 로 나옵니다.
+    """
     anomalies = [t for t in telemetry_list if t.get("anomaly")]
     codes = {str(c.get("code") or "") for c in contradictions}
     has_high_contra = any(str(c.get("severity") or "") == "HIGH" for c in contradictions)
@@ -703,14 +740,7 @@ def build_causal_chain(
     # 역추적 트리거: 일반 작업 로그(속도·토크 등)만으로는 사전 알람을 띄우지 않습니다.
     # 반드시 1) 순찰 로봇 감지(contradictions), 2) 벽면 고정 센서/카메라 알람(FIXED_SENSOR_ALARM / FIXED_CAMERA_ALARM),
     # 3) 로봇 충돌·갑작스러운 정지(ROBOT_COLLISION / ROBOT_STALL) 중 하나가 발생했을 때만 과거 전 공정 로그를 역추적합니다.
-    _TRIGGER_STAGES = (
-        "FIXED_SENSOR_ALARM",
-        "FIXED_CAMERA_ALARM",
-        "ROBOT_COLLISION",
-        "ROBOT_STALL",
-        "ROBOT_ALARM",
-        "DETECTION_ALARM",
-    )
+    _TRIGGER_STAGES = DETECTION_TRIGGER_STAGES
     detection_triggers: List[str] = [str(c.get("code") or "PATROL_ALARM") for c in contradictions]
     for t in anomalies:
         st = str(t.get("stage") or "").upper()
@@ -722,6 +752,36 @@ def build_causal_chain(
         t for t in anomalies
         if str(t.get("stage") or "").upper() not in _TRIGGER_STAGES
     ]
+    from .causal_bayes import evidence_from_telemetry, rank_causes
+    from .process_sequence import check_sequence
+    from .waste_acceptance import evaluate_wac
+
+    seq_events = [
+        {"stage": t.get("stage"), "occurred_at": t.get("occurred_at")}
+        for t in telemetry_list
+        if str(t.get("stage") or "").upper() not in _TRIGGER_STAGES
+    ] + list(history_events or [])
+    seq = check_sequence(seq_events, instrumented=instrumented_stage_set)
+    dose_flag: Optional[bool] = has_dose_issue if dose_trend.get("latest_msvh") is not None else None
+    bayes_evidence = evidence_from_telemetry(
+        [t for t in telemetry_list if str(t.get("stage") or "").upper() not in _TRIGGER_STAGES],
+        dose_rise=dose_flag,
+        sequence_codes=seq["codes"],
+        seq_observed=seq["observed"],
+    )
+    bayes = rank_causes(bayes_evidence, causal_model) if use_bayes else None
+    wac = evaluate_wac(
+        dose_msvh=dose_trend.get("latest_msvh") if dose_trend.get("latest_msvh") is not None else intake_dose,
+        telemetry=telemetry_list,
+        contradiction_codes=codes,
+    )
+    extras: Dict[str, Any] = {
+        "candidates": (bayes or {}).get("candidates", []),
+        "p_no_fault": (bayes or {}).get("p_no_fault"),
+        "confidence": ((bayes or {}).get("candidates") or [{}])[0].get("probability"),
+        "sequence_findings": seq["findings"],
+        "wac": wac,
+    }
     actual_causes = list(
         dict.fromkeys(
             str(t.get("ground_truth_cause") or "").strip()
@@ -751,6 +811,8 @@ def build_causal_chain(
             "hypothesis": hypothesis,
             "precursors": precursor_anoms[:8],
             "recommended_actions": recommended_actions,
+            "rule_root_cause": "NORMAL",
+            **extras,
         }
 
     # 선행 공정 증거만 규칙 매핑 대상으로 재집계
@@ -768,11 +830,21 @@ def build_causal_chain(
     matched_rules = list(by_rule_name.values())
     trigger_label = ", ".join(dict.fromkeys(detection_triggers[:3]))
 
+    rule_root_cause = max(matched_rules, key=lambda kv: len(kv[1]))[0]["root_cause"] if matched_rules else None
+    rules_by_cause = {r["root_cause"]: r for r in PROCESS_CAUSAL_RULES}
+    bayes_top = (bayes or {}).get("candidates", [{}])[0] if bayes else {}
+    bayes_rule = rules_by_cause.get(bayes_top.get("cause")) if bayes_top.get("probability", 0.0) >= 0.30 else None
+    # 지표 이상이 하나도 규칙에 안 걸려도 공정 순서 결함이 뚜렷하면 확률 모델의 원인을 씁니다.
+    if bayes_rule is not None and not matched_rules and seq["codes"] and bayes_top["probability"] >= 0.50:
+        matched_rules = [(bayes_rule, list(precursor_anoms))]
+
     if matched_rules:
         primary_rule, primary_anoms = max(matched_rules, key=lambda kv: len(kv[1]))
+        if bayes_rule is not None:
+            primary_rule = bayes_rule
         root_cause = primary_rule["root_cause"]
         action_tier = primary_rule["action_tier"]
-        max_ratio = max(_anomaly_exceed_ratio(a) for a in precursor_anoms)
+        max_ratio = max((_anomaly_exceed_ratio(a) for a in precursor_anoms), default=1.0)
         if (dose_trend.get("latest_msvh") or 0.0) >= 2.0 or (
             has_dose_issue and (len(matched_rules) >= 2 or max_ratio >= 2.0)
         ):
@@ -862,6 +934,8 @@ def build_causal_chain(
         "hypothesis": hypothesis,
         "precursors": precursor_anoms[:8],
         "recommended_actions": recommended_actions,
+        "rule_root_cause": rule_root_cause or root_cause,
+        **extras,
     }
 
 
@@ -935,7 +1009,8 @@ def analyze_equipment_health(
     anoms_by_robot: Dict[str, List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
     for ser, tlist in (archive_snap.get("telemetry") or {}).items():
         for t in tlist:
-            if t.get("anomaly"):
+            # 감지 알람 행은 장비 이상이 아니라 역추적 트리거이므로 장비 열화 집계에서 제외
+            if t.get("anomaly") and str(t.get("stage") or "").upper() not in DETECTION_TRIGGER_STAGES:
                 anoms_by_robot[str(t.get("robot_id") or "unknown")].append((ser, t))
 
     for robot_id, pairs in sorted(anoms_by_robot.items()):
@@ -990,6 +1065,16 @@ def analyze_lifecycle(
     recheck_resolved = 0
     unverified_to_resolved = 0
     in_progress_holds = 0
+
+    # 계측되는 공정 단계(이력·텔레메트리에 한 번이라도 남은 단계)만 순서 검사의 "누락" 판정 대상으로 삼습니다.
+    from .process_sequence import instrumented_stages
+
+    instrumented_set = instrumented_stages(
+        {
+            **{k: list(v) for k, v in (archive_snap.get("history") or {}).items()},
+            **{f"T:{k}": list(v) for k, v in archive_snap["telemetry"].items()},
+        }
+    )
 
     for ser in all_serials:
         db_info = db_snap["drums"].get(ser)
@@ -1350,6 +1435,8 @@ def analyze_lifecycle(
             telemetry_list=telemetry_list,
             dose_trend=dose_trend,
             contradictions=drum_contradictions,
+            history_events=list((archive_snap.get("history") or {}).get(ser, ())),
+            instrumented_stage_set=instrumented_set,
         )
 
         drum_ledgers[ser] = {
@@ -1491,6 +1578,86 @@ def analyze_lifecycle(
         "equipment_findings": equipment_findings,
         "metrics": metrics,
         "graph_elements": graph_elements,
+    }
+
+
+def evaluate_disposal_candidates(
+    drum_ledgers: Dict[str, Dict[str, Any]],
+    *,
+    elapsed_by_serial: Dict[str, float],
+    retention_sec: float = 300.0,
+    remediate_sec: Optional[float] = None,
+    allow_clean_clearance: bool = True,
+    pallet_drums_map: Optional[Dict[str, Sequence[str]]] = None,
+    already_disposed: Optional[set[str]] = None,
+) -> Dict[str, Any]:
+    """사전 처리 전환(`REMEDIATED`) 대상 및 보관 경과·폐기 조건 충족 드럼·빈 팔레트 목록을 계산합니다."""
+    disposed_set = set(already_disposed or ())
+    rem_sec = float(remediate_sec) if remediate_sec is not None else float(retention_sec) * 0.5
+    remediable_drums: List[Dict[str, Any]] = []
+    disposable_drums: List[Dict[str, Any]] = []
+
+    for ser, ledger in sorted(drum_ledgers.items()):
+        if ser in disposed_set or ledger.get("status") == "DISPOSED":
+            continue
+        elapsed = float(elapsed_by_serial.get(ser, 0.0))
+
+        cc = ledger.get("causal_chain") or {}
+        action_tier = str(cc.get("action_tier") or "")
+        contras = ledger.get("contradictions") or []
+        latest_dose = ledger.get("patrol_dose_msvh")
+        if latest_dose is None:
+            latest_dose = ledger.get("intake_dose_msvh")
+        level = str(ledger.get("level") or "").upper()
+
+        if action_tier in ("OVERPACK_ISOLATE", "RECHECK", "RELOCATE") and elapsed >= rem_sec:
+            remediable_drums.append(
+                {
+                    "serial": ser,
+                    "completed_action": action_tier,
+                    "elapsed_sec": round(elapsed, 2),
+                    "location": ledger.get("db_location"),
+                    "container": ledger.get("db_container"),
+                }
+            )
+            continue
+
+        if elapsed < float(retention_sec):
+            continue
+
+        reason: Optional[str] = None
+        if action_tier == "DISPOSE_REVIEW":
+            reason = "DISPOSE_REVIEW_CONFIRMED"
+        elif (
+            allow_clean_clearance
+            and not contras
+            and level in ("LOW", "")
+            and (latest_dose is None or float(latest_dose) <= 0.50)
+        ):
+            reason = "RETENTION_CLEARANCE"
+
+        if reason:
+            disposable_drums.append(
+                {
+                    "serial": ser,
+                    "reason": reason,
+                    "elapsed_sec": round(elapsed, 2),
+                    "location": ledger.get("db_location"),
+                    "container": ledger.get("db_container"),
+                }
+            )
+            disposed_set.add(ser)
+
+    disposable_pallets: List[str] = []
+    for pid, members in sorted((pallet_drums_map or {}).items()):
+        member_list = [str(m).strip() for m in members if str(m).strip()]
+        if member_list and all(m in disposed_set for m in member_list):
+            disposable_pallets.append(pid)
+
+    return {
+        "remediable_drums": remediable_drums,
+        "disposable_drums": disposable_drums,
+        "disposable_pallets": disposable_pallets,
     }
 
 

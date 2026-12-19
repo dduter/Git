@@ -162,3 +162,54 @@ def test_ground_truth_cause_column_and_match(tmp_path):
     assert chain_unlabeled["ground_truth_cause"] == "NO_RECORDED_PRECURSOR"
     assert chain_unlabeled["ground_truth_match"] is None
     assert chain_unlabeled["ground_truth_status"] == "NO_GROUND_TRUTH"
+
+
+def test_ros2_live_ingest_helpers_and_thresholds(tmp_path):
+    """실측 ROS 2 토픽 페이로드 파서(forklift/arm/arm3/cam)와 METRIC_THRESHOLDS 연동 검증."""
+    from nuclear_patrol_kg.lifecycle import METRIC_THRESHOLDS, build_causal_chain, load_archive_snapshot
+
+    db_path = tmp_path / "lifecycle_archive.sqlite"
+    col = TelemetryArchiveCollector(db_path, run_id="ros_live_1", injection_mode="off")
+
+    # 1) /forklift_b/state 에서 대상 시리얼 자동 추출 + 배속 정규화 과속·충격 기록
+    active = col.ingest_forklift_state(
+        {"target": "drum_2026100044", "speed_mps": 4.25, "impact_g": 2.6, "zone_id": "A"},
+        active_serial="2026100002",
+        speed_scale=2.5,
+    )
+    assert active == "2026100044"
+
+    # 2) /arm_1/state 중단 사유 기록
+    reason = col.ingest_arm_state(
+        "arm_1",
+        {"target": "2026200005", "aborted_reason": "GRIP_SLIP", "phase": "PLACE"},
+        active_serial=active,
+    )
+    assert reason == "GRIP_SLIP"
+
+    # 3) /intake/arm3/status 및 /intake/cam1/verdict 실측 기록
+    assert col.ingest_arm3_status({"serial": "2026101009", "bolt_torque_nm": 28.0, "lid_gap_mm": 1.6}) is True
+    assert col.ingest_cam_verdict("cam1", {"serial": "2026100088", "dose_msvh": 1.15, "dent_score": 0.8}) is True
+
+    snap = load_archive_snapshot(db_path)
+    c_fork = build_causal_chain(
+        serial="2026100044",
+        intake_dose=0.25,
+        grade_limit=METRIC_THRESHOLDS["intake_dose_msvh_low"]["max"],
+        telemetry_list=snap["telemetry"]["2026100044"],
+        dose_trend={"latest_msvh": 0.85, "rising": True},
+        contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}],
+    )
+    assert c_fork["root_cause"] == "TRANSIT_IMPACT_DAMAGE"
+    assert c_fork["ground_truth_match"] is True
+
+    c_arm = build_causal_chain(
+        serial="2026200005",
+        intake_dose=1.10,
+        grade_limit=METRIC_THRESHOLDS["intake_dose_msvh_mid"]["max"],
+        telemetry_list=snap["telemetry"]["2026200005"],
+        dose_trend={"latest_msvh": 1.70, "rising": True},
+        contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}],
+    )
+    assert c_arm["root_cause"] == "ARM_HANDLING_DAMAGE"
+    assert c_arm["ground_truth_match"] is True

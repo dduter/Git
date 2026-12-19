@@ -51,6 +51,7 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--duration-sec", type=float, default=0.0, help="지정 초(실시간) 후 자동 종료 (0=무제한)")
     ap.add_argument("--checkpoint", default="", help="로봇 위치/누적시간 이어달리기 체크포인트 JSON 경로")
     ap.add_argument("--reset-checkpoint", action="store_true", help="기존 체크포인트 파일을 지우고 HOME_SAFE 에서 새로 시작")
+    ap.add_argument("--empty-storage", action="store_true", help="초기 고정 적재 드럼·팔레트 목업 없이 빈 창고로 시작")
     return ap.parse_args()
 
 
@@ -141,7 +142,11 @@ def main() -> None:
         stage,
         cfg=cfg,
         include_teammate_robots=False,
-        include_storage_mockups=not bool(args.fast_dev),
+        include_storage_mockups=(
+            (not bool(args.fast_dev))
+            and (not bool(args.empty_storage))
+            and (os.environ.get("STORAGE_PREFILL_ENABLED", "1") != "0")
+        ),
         add_lighting=True,
         show_roof=not bool(args.cutaway_roof),
         spawn_forklift_placeholder=False,

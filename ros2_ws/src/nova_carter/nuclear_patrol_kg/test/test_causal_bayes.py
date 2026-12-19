@@ -1,0 +1,166 @@
+"""확률 기반 다중 원인 추론 · 공정 순서 검증 · 인수 기준(WAC) · 정확도 검증 하네스."""
+
+from datetime import datetime
+import random
+
+from nuclear_patrol_kg.causal_bayes import CAUSES, DEFAULT_MODEL, evidence_from_telemetry, fit_model, rank_causes
+from nuclear_patrol_kg.causal_eval import run_eval
+from nuclear_patrol_kg.fault_injection import generate_drum
+from nuclear_patrol_kg.lifecycle import build_causal_chain
+from nuclear_patrol_kg.process_sequence import check_sequence
+from nuclear_patrol_kg.telemetry_collector import TelemetryArchiveCollector
+from nuclear_patrol_kg.waste_acceptance import evaluate_wac
+
+
+def _row(stage, metric, value, anomaly, robot="x"):
+    return {"stage": stage, "robot_id": robot, "metric_name": metric, "metric_value": value, "unit": "",
+            "anomaly": anomaly, "occurred_at": "2026-12-19 09:00:00", "ground_truth_cause": None}
+
+
+def test_posterior_is_a_distribution_and_single_symptom_picks_its_cause():
+    r = rank_causes({"bolt_torque_nm": 1, "travel_speed_mps": 0, "impact_g": 0, "dose_rise": 1})
+    assert r["candidates"][0]["cause"] == "SEAL_FASTENING_DEFECT"
+    assert all(0.0 <= p <= 1.0 for p in r["all_probabilities"].values())
+    assert 0.0 <= r["p_no_fault"] <= 1.0
+
+
+def test_normal_measurements_lower_a_cause_that_the_rule_table_would_pick():
+    # dent_score 하나만 이상: 규칙표는 INTAKE 로 가지만, 이송 지표가 전부 정상 측정이면 이송 손상 확률이 내려간다.
+    only_dent = rank_causes({"dent_score": 1})["all_probabilities"]
+    with_normal_transit = rank_causes(
+        {"dent_score": 1, "travel_speed_mps": 0, "max_tilt_deg": 0, "impact_g": 0}
+    )["all_probabilities"]
+    assert with_normal_transit["TRANSIT_IMPACT_DAMAGE"] < only_dent["TRANSIT_IMPACT_DAMAGE"]
+
+
+def test_two_simultaneous_causes_both_rank_in_top2():
+    r = rank_causes({"grip_force_n": 1, "bolt_torque_nm": 1, "lid_gap_mm": 1, "impact_g": 0})
+    assert {c["cause"] for c in r["candidates"][:2]} == {"ARM_HANDLING_DAMAGE", "SEAL_FASTENING_DEFECT"}
+    assert set(r["map_set"]) == {"ARM_HANDLING_DAMAGE", "SEAL_FASTENING_DEFECT"}
+
+
+def test_unknown_metric_is_reported_not_used():
+    r = rank_causes({"bolt_torque_nm": 1, "not_a_metric": 1})
+    assert r["unmapped"] == ["not_a_metric"]
+
+
+def test_fit_model_moves_toward_data_and_keeps_probabilities_valid():
+    rng = random.Random(3)
+    labeled = []
+    for _ in range(300):  # 이 세계에서는 ARM 고장이 dent_score 를 거의 항상 이상으로 만든다
+        labeled.append(({"grip_force_n": 1, "dent_score": int(rng.random() < 0.95)}, ["ARM_HANDLING_DAMAGE"]))
+    m = fit_model(labeled)
+    assert m.p_of("ARM_HANDLING_DAMAGE", "dent_score") > DEFAULT_MODEL.p_of("ARM_HANDLING_DAMAGE", "dent_score")
+    assert all(0.0 <= m.p_of(c, k) <= 1.0 for c in CAUSES for k in m.metrics)
+    assert fit_model([]) is DEFAULT_MODEL
+
+
+def test_chain_keeps_rule_result_and_adds_candidates():
+    t = [_row("SEALED", "bolt_torque_nm", 22.0, True, "arm3_doosan"), _row("SEALED", "lid_gap_mm", 2.0, True, "arm3_doosan")]
+    c = build_causal_chain(serial="s", intake_dose=0.3, grade_limit=0.5, telemetry_list=t,
+                           dose_trend={"latest_msvh": 0.9}, contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}])
+    assert c["root_cause"] == c["rule_root_cause"] == "SEAL_FASTENING_DEFECT"
+    assert c["candidates"][0]["cause"] == "SEAL_FASTENING_DEFECT" and c["confidence"] > 0.8
+    legacy = build_causal_chain(serial="s", intake_dose=0.3, grade_limit=0.5, telemetry_list=t,
+                                dose_trend={"latest_msvh": 0.9}, contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}],
+                                use_bayes=False)
+    assert legacy["candidates"] == [] and legacy["root_cause"] == "SEAL_FASTENING_DEFECT"
+
+
+# ---- 공정 순서 ----
+
+def _ev(stage, ts):
+    return {"stage": stage, "occurred_at": f"2026-12-19 09:{ts // 60:02d}:{ts % 60:02d}"}
+
+
+def test_sequence_ok_skip_order_and_dwell():
+    ok = [_ev("INTAKE_GATED", 0), _ev("PALLETIZED", 60), _ev("SEALED", 120), _ev("STORAGE_TRANSIT", 180)]
+    assert check_sequence(ok)["codes"] == []
+    skipped = [_ev("INTAKE_GATED", 0), _ev("PALLETIZED", 60), _ev("STORAGE_TRANSIT", 180)]
+    assert check_sequence(skipped)["codes"] == ["seq_skip_SEALED"]
+    swapped = [_ev("INTAKE_GATED", 0), _ev("SEALED", 60), _ev("PALLETIZED", 120), _ev("STORAGE_TRANSIT", 180)]
+    assert "seq_order" in check_sequence(swapped)["codes"]
+    slow = [_ev("INTAKE_GATED", 0), _ev("PALLETIZED", 60), _ev("SEALED", 120), _ev("STORAGE_TRANSIT", 120 + 2000)]
+    assert "seq_dwell" in check_sequence(slow)["codes"]
+
+
+def test_sequence_never_flags_seed_drums_or_uninstrumented_stages():
+    seed_only = [_ev("STORAGE_SEED", 0), _ev("PATROL_CONFIRMED", 100)]
+    assert check_sequence(seed_only)["applicable"] is False
+    # 밀봉 단계가 전체 이력 어디에도 안 남는 설비면 누락이 아니라 "계측 없음"
+    no_seal_logged = [_ev("INTAKE_GATED", 0), _ev("PALLETIZED", 60), _ev("STORAGE_TRANSIT", 180)]
+    assert check_sequence(no_seal_logged, instrumented={"INTAKE_GATED", "PACKED", "STORAGE_TRANSIT"})["codes"] == []
+    # 같은 시각 일괄 기록은 순서 위반이 아니다
+    same = [_ev("INTAKE_GATED", 0), _ev("PALLETIZED", 0), _ev("SEALED", 0), _ev("STORAGE_TRANSIT", 0)]
+    assert check_sequence(same)["codes"] == []
+
+
+def test_skipped_seal_raises_seal_cause_even_with_all_metrics_normal():
+    rows = [_row("INTAKE_GATED", "dent_score", 0.1, False), _row("STORAGE_TRANSIT", "impact_g", 0.8, False)]
+    for r, ts in zip(rows, ("2026-12-19 09:00:00", "2026-12-19 09:03:00")):
+        r["occurred_at"] = ts
+    rows.insert(1, dict(_row("PALLETIZED", "grip_force_n", 400.0, False), occurred_at="2026-12-19 09:01:00"))
+    c = build_causal_chain(serial="s", intake_dose=0.3, grade_limit=0.5, telemetry_list=rows,
+                           dose_trend={"latest_msvh": 0.9}, contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}])
+    assert [f["code"] for f in c["sequence_findings"]] == ["seq_skip_SEALED"]
+    assert c["root_cause"] == "SEAL_FASTENING_DEFECT"
+
+
+# ---- WAC ----
+
+def test_wac_fail_unknown_and_accept():
+    full = [_row("SEALED", "bolt_torque_nm", 45.0, False), _row("SEALED", "lid_gap_mm", 0.3, False),
+            _row("DECON_DONE", "residual_bq_cm2", 1.0, False), _row("INTAKE_GATED", "dent_score", 0.1, False)]
+    ok = evaluate_wac(dose_msvh=0.3, telemetry=full)
+    assert ok["status"] == "ACCEPT" and ok["iaea_class_hint"] == "LLW(추정)"
+    bad = evaluate_wac(dose_msvh=2.4, telemetry=full + [_row("SEALED", "bolt_torque_nm", 20.0, True)])
+    assert bad["status"] == "REJECT" and {"WAC_DOSE", "WAC_SEAL"} <= set(bad["failed"])
+    unknown = evaluate_wac(dose_msvh=0.3)
+    assert unknown["status"] == "NEEDS_CHECK" and "WAC_SEAL" in unknown["unknown"]
+    assert "규제 판정 아님" in ok["basis"]
+
+
+# ---- 생성기 · 수집기 · 정확도 ----
+
+def test_generator_is_reproducible_and_labels_only_real_causes():
+    t0 = datetime(2026, 12, 19, 9, 0, 0)
+    a = generate_drum(random.Random(5), "A", t0, fault_prob=1.0)
+    b = generate_drum(random.Random(5), "A", t0, fault_prob=1.0)
+    assert a == b and a["causes"]
+    for r in a["rows"]:
+        if r["ground_truth_cause"]:
+            assert r["anomaly"] and r["ground_truth_cause"] in a["causes"]  # 오탐 이상치에는 정답 라벨이 없다
+    assert not generate_drum(random.Random(1), "N", t0, fault_prob=0.0)["causes"]
+
+
+def test_random_mode_high_fault_rate_and_complete_sequence(tmp_path):
+    col = TelemetryArchiveCollector(tmp_path / "a.sqlite", injection_mode="random", anomaly_rate=1.0, seed=11)
+    assert col.anomaly_rate == 1.0
+    serials = [f"2026100{i:03d}" for i in range(40)]
+    assert col.seed_facility_baseline(serials) > 40 * 10
+    from nuclear_patrol_kg.lifecycle import load_archive_snapshot
+    snap = load_archive_snapshot(tmp_path / "a.sqlite")
+    with_gt = [s for s, rows in snap["telemetry"].items() if any(r["ground_truth_cause"] for r in rows)]
+    assert len(with_gt) >= 25  # 고장 100% 로 주입하면 대부분 정답 라벨이 붙는다
+    stages = {r["stage"] for rows in snap["telemetry"].values() for r in rows}
+    assert {"INTAKE_GATED", "PALLETIZED", "SEALED", "STORAGE_TRANSIT", "PATROL_CONFIRMED"} <= stages
+
+
+def test_hybrid_baseline_has_no_false_sequence_findings(tmp_path):
+    col = TelemetryArchiveCollector(tmp_path / "h.sqlite", injection_mode="hybrid", seed=1)
+    serials = ["2026100002", "2026101001", "2026200003", "2026201000", "2026100011", "2026100050"]
+    col.seed_facility_baseline(serials)
+    from nuclear_patrol_kg.lifecycle import load_archive_snapshot
+    snap = load_archive_snapshot(tmp_path / "h.sqlite")
+    for ser in serials:
+        seq = check_sequence([{"stage": r["stage"], "occurred_at": r["occurred_at"]} for r in snap["telemetry"][ser]])
+        assert seq["codes"] == [], (ser, seq)
+
+
+def test_probabilistic_model_beats_rule_table_on_high_fault_random_set():
+    rep = run_eval(n_drums=500, fault_prob=1.0, seed=7)
+    rule, fitted = rep["rule_only"], rep["bayes_fitted_cpt"]
+    assert fitted["top1"] >= 0.85
+    assert fitted["top1"] > rule["top1"] + 0.10
+    assert fitted["top2"] >= 0.95
+    assert fitted["multi_fault_both_in_top2"] >= 0.75

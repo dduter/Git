@@ -219,6 +219,12 @@ def _load_lifecycle_causal_context(
             f"action_tier={cc.get('action_tier')} | "
             f"가설={cc.get('hypothesis')}"
         )
+        if cc.get("candidates"):
+            lines.append(
+                "  원인후보: " + ", ".join(f"{c['cause']} {float(c['probability']):.0%}" for c in cc["candidates"][:3])
+                + f" | WAC={(cc.get('wac') or {}).get('status')}"
+                + (f" | 순서결함={[f['code'] for f in cc['sequence_findings']]}" if cc.get("sequence_findings") else "")
+            )
         if cc.get("precursors"):
             for p in cc["precursors"]:
                 lines.append(

@@ -398,6 +398,62 @@ def query_history(
         con.close()
 
 
+def record_disposal(
+    con: sqlite3.Connection,
+    *,
+    serial: str,
+    reason: str = "RETENTION_CLEARANCE",
+    location: Optional[str] = None,
+    container: Optional[str] = None,
+    run_id: str = "default",
+    occurred_at: Optional[str] = None,
+    detail: Optional[dict[str, Any]] = None,
+) -> int:
+    """보관 기간 경과 및 폐기 조건 충족 드럼을 `drum_history` 에 `DISPOSED` 로 기록합니다."""
+    ts = occurred_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ser = str(serial).strip()
+    event_key = f"DISPOSED|{run_id}|{ser}|{ts}"
+    cur = con.execute(
+        """
+        INSERT OR IGNORE INTO drum_history(
+            occurred_at, serial, stage, source, location, container,
+            defect, detail_json, event_key, run_id, robot_id
+        ) VALUES (?, ?, 'DISPOSED', 'storage_retention', ?, ?, ?, ?, ?, ?, 'storage_retention')
+        """,
+        (
+            ts,
+            ser,
+            location,
+            container,
+            str(reason),
+            json.dumps(detail or {}, ensure_ascii=False),
+            event_key,
+            str(run_id or "default"),
+        ),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def query_disposed_serials(db_path: Path | str) -> set[str]:
+    """`drum_history` 에서 `DISPOSED` 처리된 드럼 시리얼 집합을 조회합니다."""
+    path = Path(db_path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return set()
+    con = sqlite3.connect(path, timeout=5)
+    try:
+        has_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='drum_history'"
+        ).fetchone()
+        if not has_table:
+            return set()
+        rows = con.execute(
+            "SELECT DISTINCT serial FROM drum_history WHERE UPPER(stage) = 'DISPOSED'"
+        ).fetchall()
+        return {str(r[0]).strip() for r in rows if r and r[0]}
+    finally:
+        con.close()
+
+
 def record_telemetry(
     con: sqlite3.Connection,
     *,
@@ -514,5 +570,61 @@ def query_telemetry(
                 item["detail"] = {}
             out.append(item)
         return out
+    finally:
+        con.close()
+
+
+def record_disposal(
+    con: sqlite3.Connection,
+    *,
+    serial: str,
+    reason: str = "RETENTION_CLEARANCE",
+    location: Optional[str] = None,
+    container: Optional[str] = None,
+    run_id: str = "default",
+    occurred_at: Optional[str] = None,
+    detail: Optional[dict[str, Any]] = None,
+) -> int:
+    """보관 기간 경과 및 폐기 조건 충족 드럼을 `drum_history` 에 `DISPOSED` 로 기록합니다."""
+    ts = occurred_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ser = str(serial).strip()
+    event_key = f"DISPOSED|{run_id}|{ser}|{ts}"
+    cur = con.execute(
+        """
+        INSERT OR IGNORE INTO drum_history(
+            occurred_at, serial, stage, source, location, container,
+            defect, detail_json, event_key, run_id, robot_id
+        ) VALUES (?, ?, 'DISPOSED', 'storage_retention', ?, ?, ?, ?, ?, ?, 'storage_retention')
+        """,
+        (
+            ts,
+            ser,
+            location,
+            container,
+            str(reason),
+            json.dumps(detail or {}, ensure_ascii=False),
+            event_key,
+            str(run_id or "default"),
+        ),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def query_disposed_serials(db_path: Path | str) -> set[str]:
+    """`drum_history` 에서 `DISPOSED` 처리된 드럼 시리얼 집합을 조회합니다."""
+    path = Path(db_path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return set()
+    con = sqlite3.connect(path, timeout=5)
+    try:
+        has_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='drum_history'"
+        ).fetchone()
+        if not has_table:
+            return set()
+        rows = con.execute(
+            "SELECT DISTINCT serial FROM drum_history WHERE UPPER(stage) = 'DISPOSED'"
+        ).fetchall()
+        return {str(r[0]).strip() for r in rows if r and r[0]}
     finally:
         con.close()

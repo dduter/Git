@@ -619,3 +619,50 @@ def test_equipment_health_generalizes_camera_and_robot_degradation(tmp_path):
     assert "CAMERA_MALFUNCTION" in codes
     assert "EQUIPMENT_DEGRADATION" in codes
     assert codes["EQUIPMENT_DEGRADATION"]["target_id"] == "arm3_doosan"
+
+
+def test_evaluate_disposal_candidates():
+    """보관 경과 시간과 폐기 조건 충족 드럼·빈 팔레트를 정확히 선별해야 함."""
+    from nuclear_patrol_kg.lifecycle import evaluate_disposal_candidates
+
+    ledgers = {
+        "2026100001": {
+            "level": "LOW",
+            "intake_dose_msvh": 0.22,
+            "patrol_dose_msvh": 0.24,
+            "contradictions": [],
+            "causal_chain": {"action_tier": "NORMAL"},
+            "db_location": "A-01-01",
+            "db_container": "Pallet_A1",
+        },
+        "2026100002": {
+            "level": "LOW",
+            "intake_dose_msvh": 0.25,
+            "patrol_dose_msvh": 2.30,
+            "contradictions": [{"code": "DOSE_RISING_TREND", "severity": "HIGH"}],
+            "causal_chain": {"action_tier": "DISPOSE_REVIEW"},
+            "db_location": "A-01-02",
+            "db_container": "Pallet_A1",
+        },
+        "2026200001": {
+            "level": "MID",
+            "intake_dose_msvh": 1.10,
+            "patrol_dose_msvh": 1.12,
+            "contradictions": [],
+            "causal_chain": {"action_tier": "NORMAL"},
+            "db_location": "B-01-01",
+            "db_container": "Pallet_B1",
+        },
+    }
+    res = evaluate_disposal_candidates(
+        ledgers,
+        elapsed_by_serial={"2026100001": 350.0, "2026100002": 320.0, "2026200001": 400.0},
+        retention_sec=300.0,
+        pallet_drums_map={"Pallet_A1": ["2026100001", "2026100002"], "Pallet_B1": ["2026200001"]},
+    )
+    by_ser = {d["serial"]: d["reason"] for d in res["disposable_drums"]}
+    assert by_ser == {
+        "2026100001": "RETENTION_CLEARANCE",
+        "2026100002": "DISPOSE_REVIEW_CONFIRMED",
+    }
+    assert res["disposable_pallets"] == ["Pallet_A1"]

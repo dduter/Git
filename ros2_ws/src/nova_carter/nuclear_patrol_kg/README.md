@@ -91,6 +91,27 @@ ros2 run nuclear_patrol_kg patrol_graph <log_dir> rebuild          # 그래프 �
 
 도킹 실패나 사진 누락은 관측 불가로, 촬영했지만 ID를 읽지 못한 경우는 미확인으로 표시합니다. 같은 배치표에서 드럼이 여러 팔레트에 등록되거나 한 회차에 여러 팔레트에서 관측되면 그 회차의 위치 변경 판단을 보류합니다. 이전 버전에서 만든 그래프에도 관측 자격 기준을 반영하려면 `rebuild`를 실행합니다.
 
+## 원인 추측: 확률 모델 · 공정 순서 · 인수 기준
+
+생애주기 역추적(`lifecycle.build_causal_chain`)은 규칙표가 고른 원인 1개에 더해 아래 세 가지를 같이 냅니다. 규칙표 단독 판정은 `rule_root_cause` 로 남습니다.
+
+| 모듈 | 하는 일 | 결과 필드 |
+| --- | --- | --- |
+| `causal_bayes.py` | 원인 6개를 켜짐/꺼짐 변수로 두고 leaky noisy-OR 로 사후 확률을 계산합니다 (64개 조합을 모두 세어 정확히 계산). 정상으로 측정된 지표도 증거로 씁니다. `fit_model` 로 정답 라벨에서 CPT 를 보정합니다 | `candidates`(상위 3개 + 확률), `confidence`, `p_no_fault` |
+| `process_sequence.py` | 반입→(제염)→적재→밀봉→이송→보관 순서·누락·대기 시간을 검사합니다. **기록이 실제로 남는 단계만** 누락으로 판정합니다 (반입 라인을 거치지 않은 시드 드럼은 검사 안 함) | `sequence_findings` (`seq_skip_*`, `seq_order`, `seq_dwell`) |
+| `waste_acceptance.py` | 표면선량·제염 잔류·볼트/뚜껑·용기 건전성·라벨 항목별 PASS/FAIL/UNKNOWN 과 IAEA GSG-1 분류명 대응 | `wac` — **시연용 매핑이며 규제 판정이 아닙니다.** 한도는 `WAC_LIMITS` 한 곳에서 실제 처분장 기준으로 바꿉니다 |
+
+### 랜덤 고장으로 정확도 재기
+
+```bash
+# 고장 드럼 비율을 높게 (정상 드럼이 많으면 의미 없음). 학습/시험 분할 뒤 규칙표 · 기본 CPT · 보정 CPT 를 비교
+python3 -m nuclear_patrol_kg.causal_eval --drums 800 --fault-prob 0.9     # 설치 후에는 patrol_causal_eval
+# 판단기 + 수집기를 랜덤 모드로 (alarm_prob: 고장 드럼을 고정 센서가 감지해 역추적을 시작시킬 확률, 기본 0)
+ros2 launch nuclear_patrol_kg kg_dashboard.launch.py telemetry_mode:=random anomaly_rate:=0.9 alarm_prob:=0.85
+```
+
+생성기(`fault_injection.py`)는 부분 관측 · 공유 증상(`dent_score` 등) · 원인과 무관한 오탐 · 복합 고장 · 공정 순서 결함을 섞습니다. 추론 모델은 생성기의 값을 보지 못하고 학습분의 정답 라벨로만 보정합니다. 시드 8개 평균(드럼 1000개, 고장 85%): 규칙표 top-1 74% → 확률 모델 top-1 94%, top-2 98.6%, 복합 고장 둘 다 top-2 약 90%. **이것은 시뮬레이션 세계 안의 수치이며 실제 설비 정확도가 아닙니다.** 같은 가정으로 만든 생성기와 모델이라 실측 로그가 쌓이면 `fit_model` 로 다시 보정하고 이 평가를 다시 돌려야 합니다.
+
 ## 관제 Q&A (`patrol_ask`)
 
 순찰 점검 기록을 근거로 로컬 Ollama 모델(기본 `qwen3.5:9b`)이 답합니다. 답변이 인용한 근거 번호와 사진 경로를 함께 출력하고, 기록에 없는 번호를 인용하면 경고합니다. 경보 상태는 LLM 이 아니라 판단기 규칙으로 계산합니다. 순찰이 끝나고 Isaac Sim 을 끈 뒤 실행합니다.

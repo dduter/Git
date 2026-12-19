@@ -33,10 +33,10 @@ def zones():
 
 def test_amr_map_orientation(cfg):
     amr = nt.load_map_yaml(nt.repo_path(cfg["map"]["yaml"]))
-    assert amr.occ.shape == (560, 864)                # 2026-12-16 북쪽 4 m 확장 맵 (43.2 x 28 m)
+    assert amr.occ.shape == (560, 1120)               # 동쪽 창고 확장 맵 (56.0 x 28 m)
     assert amr.resolution == pytest.approx(0.05)
     x0, y0, x1, y1 = amr.bounds
-    assert (x1, y1) == pytest.approx((43.2, 28.0))
+    assert (x1, y1) == pytest.approx((56.0, 28.0))
     ix, iy = amr.cell_of(np.array([0.2, 20.0, 27.6]), np.array([12.0, 10.0, 8.0]))
     assert amr.occ[iy[0], ix[0]]          # 서쪽 벽
     assert not amr.occ[iy[1], ix[1]]      # 청정 홀 가운데 (지게차 기본 자리 근처)
@@ -249,7 +249,7 @@ def test_map_viewer_draws_offscreen(cfg, zones, tmp_path):
     link.end(tmp_path / "t0_map.png", "[done] test")
     link.close()
     img = v.frame()
-    assert img.shape == (560 + map_viewer.PANEL_H, 864, 3)
+    assert img.shape == (560 + map_viewer.PANEL_H, 1120, 3)
     u, w = v.px(20.0, 8.0)
     assert tuple(int(c) for c in img[w + 6, u + 6]) != (255, 255, 255)   # 차체 칠 (흰 바탕이 아님)
     assert v.finished and (tmp_path / "t0_map.png").is_file()

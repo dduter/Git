@@ -10,15 +10,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
 import random
+import re
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from .lifecycle import infer_ground_truth_cause
+from .fault_injection import STAGE_SEQUENCE, STEP_SEC, baseline_rows, generate_drum
+from .lifecycle import METRIC_THRESHOLDS, infer_ground_truth_cause
 
 # 순수 Python 코어는 rclpy 없이도 테스트/오프라인 시딩 가능
 TELEMETRY_SCHEMA_SQL = """
@@ -156,12 +158,21 @@ class TelemetryArchiveCollector:
         injection_mode: str = "hybrid",
         anomaly_rate: float = 0.10,
         seed: Optional[int] = None,
+        multi_fault_prob: float = 0.25,
+        decoy_prob: float = 0.04,
+        seq_fault_prob: float = 0.30,
+        alarm_prob: float = 0.0,
     ) -> None:
         self.archive_db_path = Path(archive_db_path)
         self.archive_db_path.parent.mkdir(parents=True, exist_ok=True)
         self.run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         self.injection_mode = str(injection_mode or "hybrid").strip().lower()
-        self.anomaly_rate = max(0.0, min(float(anomaly_rate), 0.5))
+        self.anomaly_rate = max(0.0, min(float(anomaly_rate), 1.0))
+        self.multi_fault_prob = max(0.0, min(float(multi_fault_prob), 1.0))
+        self.decoy_prob = max(0.0, min(float(decoy_prob), 1.0))
+        self.seq_fault_prob = max(0.0, min(float(seq_fault_prob), 1.0))
+        # 고장 드럼을 고정 센서가 감지해 역추적을 시작시킬 확률. 0 이면 알람을 넣지 않음 (순찰·실제 센서가 트리거)
+        self.alarm_prob = max(0.0, min(float(alarm_prob), 1.0))
         self.rng = random.Random(seed)
         self._init_db()
 
@@ -239,7 +250,11 @@ class TelemetryArchiveCollector:
             con.close()
 
     def seed_facility_baseline(self, serials: Sequence[str]) -> int:
-        """확장 보관소 드럼 목록에 대해 선택된 모드(`hybrid`/`random`/`off`)로 전 공정 베이스라인을 적재합니다."""
+        """확장 보관소 드럼 목록에 대해 선택된 모드(`hybrid`/`random`/`off`)로 전 공정 베이스라인을 적재합니다.
+
+        모든 드럼은 반입→제염→적재→밀봉→이송→보관 순서의 완전한 공정 기록(단계별 시각 포함)을 갖습니다.
+        `random` 모드는 `fault_injection.generate_drum` 으로 부분 관측·공유 증상·오탐·복합 고장·순서 결함을 섞어 넣습니다.
+        """
         if self.injection_mode == "off":
             return 0
         serial_list = sorted({str(s).strip() for s in serials if str(s).strip()})
@@ -247,69 +262,48 @@ class TelemetryArchiveCollector:
             return 0
 
         preset_map = {p["serial"]: p for p in HYBRID_PRESETS}
-        injected_count = 0
-        ts_base = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        t0 = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        rows: List[tuple] = []
+        mode_tag = {"hybrid": "hybrid_preset", "random": "random_injected"}.get(self.injection_mode, self.injection_mode)
+
+        for ser in serial_list:
+            is_low = ser.startswith("20261")
+            intake_range = (0.18, 0.34) if is_low else (0.85, 1.35)
+            intake_max = 0.50 if is_low else 2.00
+            if self.injection_mode == "random":
+                scen = generate_drum(
+                    self.rng, ser, t0, intake_range=intake_range, intake_max=intake_max,
+                    fault_prob=self.anomaly_rate, multi_prob=self.multi_fault_prob,
+                    decoy_prob=self.decoy_prob, seq_fault_prob=self.seq_fault_prob, alarm_prob=self.alarm_prob,
+                )
+                drum_rows = scen["rows"]
+            else:
+                drum_rows = baseline_rows(self.rng, t0, intake_range=intake_range, intake_max=intake_max)
+                preset = preset_map.get(ser) if self.injection_mode == "hybrid" else None
+                if preset:
+                    preset_gt = str(preset.get("ground_truth_cause") or "").strip() or None
+                    by_key = {(r["stage"], r["metric_name"]): r for r in drum_rows}
+                    for stage, robot_id, mname, mval, unit, tmin, tmax in preset["events"]:
+                        is_anom = bool((tmin is not None and mval < tmin) or (tmax is not None and mval > tmax))
+                        row = by_key.get((stage, mname))
+                        if row is None:
+                            idx = list(STAGE_SEQUENCE).index(stage) if stage in STAGE_SEQUENCE else 0
+                            row = {"occurred_at": (t0 + timedelta(seconds=STEP_SEC * idx)).strftime("%Y-%m-%d %H:%M:%S"),
+                                   "stage": stage, "robot_id": robot_id, "metric_name": mname}
+                            drum_rows.append(row)
+                        row.update({"robot_id": robot_id, "metric_value": float(mval), "unit": unit,
+                                    "threshold_min": tmin, "threshold_max": tmax, "anomaly": is_anom,
+                                    "ground_truth_cause": preset_gt if is_anom else None})
+            for r in drum_rows:
+                rows.append((
+                    self.run_id, r["occurred_at"], ser, r["stage"], r["robot_id"], r["metric_name"],
+                    round(float(r["metric_value"]), 4), r["unit"], r["threshold_min"], r["threshold_max"],
+                    1 if r["anomaly"] else 0, r["ground_truth_cause"],
+                    json.dumps({"mode": mode_tag}, ensure_ascii=False),
+                ))
 
         con = sqlite3.connect(self.archive_db_path, timeout=5)
         try:
-            rows: List[tuple] = []
-            for ser in serial_list:
-                # 1) 기본 정상 노이즈 텔레메트리 (반입·ARM·지게차)
-                is_low = ser.startswith("20261")
-                nom_dose = round(self.rng.uniform(0.18, 0.34) if is_low else self.rng.uniform(0.85, 1.35), 3)
-                dose_max = 0.50 if is_low else 2.00
-
-                if self.injection_mode == "hybrid" and ser in preset_map:
-                    preset = preset_map[ser]
-                    preset_gt = str(preset.get("ground_truth_cause") or "").strip() or None
-                    for stage, robot_id, mname, mval, unit, tmin, tmax in preset["events"]:
-                        is_anom = int(
-                            (tmin is not None and mval < tmin) or (tmax is not None and mval > tmax)
-                        )
-                        rows.append((
-                            self.run_id, ts_base, ser, stage, robot_id,
-                            mname, round(float(mval), 4), unit, tmin, tmax, is_anom,
-                            preset_gt if is_anom else None,
-                            json.dumps({"mode": "hybrid_preset"}, ensure_ascii=False),
-                        ))
-                        injected_count += 1
-                    continue
-
-                # 정상 베이스라인
-                rows.append((
-                    self.run_id, ts_base, ser, "INTAKE_GATED", "intake_gate",
-                    "intake_dose_msvh", nom_dose, "mSv/h", None, dose_max, 0, None,
-                    json.dumps({"mode": self.injection_mode}, ensure_ascii=False),
-                ))
-                rows.append((
-                    self.run_id, ts_base, ser, "STORAGE_TRANSIT", "forklift_b",
-                    "travel_speed_mps", round(self.rng.uniform(0.65, 1.05), 3), "m/s", None, 1.20, 0, None,
-                    json.dumps({"mode": self.injection_mode}, ensure_ascii=False),
-                ))
-                rows.append((
-                    self.run_id, ts_base, ser, "SEALED", "arm3_doosan",
-                    "bolt_torque_nm", round(self.rng.uniform(40.0, 50.0), 2), "Nm", 35.0, 55.0, 0, None,
-                    json.dumps({"mode": self.injection_mode}, ensure_ascii=False),
-                ))
-                injected_count += 3
-
-                # random 모드일 때 일정 확률로 5대 공정 이상 중 하나를 무작위 주입
-                if self.injection_mode == "random" and self.rng.random() < self.anomaly_rate:
-                    tmpl = self.rng.choice(RANDOM_ANOMALY_TEMPLATES)
-                    tmpl_gt = str(tmpl.get("ground_truth_cause") or "").strip() or None
-                    for stage, robot_id, mname, (lo, hi), unit, tmin, tmax in tmpl["events"]:
-                        mval = round(self.rng.uniform(lo, hi), 3)
-                        is_anom = int(
-                            (tmin is not None and mval < tmin) or (tmax is not None and mval > tmax)
-                        )
-                        rows.append((
-                            self.run_id, ts_base, ser, stage, robot_id,
-                            mname, mval, unit, tmin, tmax, is_anom,
-                            tmpl_gt if is_anom else None,
-                            json.dumps({"mode": "random_injected"}, ensure_ascii=False),
-                        ))
-                        injected_count += 1
-
             con.executemany(
                 """
                 INSERT INTO process_telemetry(
@@ -323,7 +317,185 @@ class TelemetryArchiveCollector:
             con.commit()
         finally:
             con.close()
-        return injected_count
+        return len(rows)
+
+    def _record_metric(
+        self,
+        *,
+        serial: str,
+        stage: str,
+        robot_id: str,
+        metric_name: str,
+        metric_value: float,
+        threshold_key: Optional[str] = None,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """공용 임계값 테이블(`METRIC_THRESHOLDS`) 기준으로 실측 텔레메트리를 기록합니다."""
+        spec = METRIC_THRESHOLDS.get(threshold_key or metric_name) or {}
+        tmin = spec.get("min")
+        tmax = spec.get("max")
+        unit = str(spec.get("unit") or "")
+        val = float(metric_value)
+        is_anom = (
+            (tmin is not None and val < float(tmin))
+            or (tmax is not None and val > float(tmax))
+        )
+        self.record(
+            serial=serial,
+            stage=stage,
+            robot_id=robot_id,
+            metric_name=metric_name,
+            metric_value=val,
+            unit=unit,
+            threshold_min=tmin,
+            threshold_max=tmax,
+            detail=detail,
+        )
+        return is_anom
+
+    def ingest_forklift_state(
+        self,
+        data: Dict[str, Any],
+        *,
+        active_serial: str,
+        speed_scale: float = 2.5,
+    ) -> str:
+        """`/forklift_b/state` JSON 에서 활성 드럼 시리얼을 추적하고 속도·기울기·충격 이상을 기록합니다."""
+        resolved_serial = active_serial
+        for key in ("serial", "drum_serial", "target_serial", "target"):
+            raw = str(data.get(key) or "")
+            m = re.search(r"(2026\d{6})", raw)
+            if m:
+                resolved_serial = m.group(1)
+                break
+
+        detail = {
+            "mode": "ros2_live",
+            "mission": data.get("mission"),
+            "zone_id": data.get("zone_id"),
+        }
+        speed = data.get("speed_mps")
+        if speed is not None:
+            eff_speed = abs(float(speed)) / max(0.25, float(speed_scale))
+            if eff_speed > float(METRIC_THRESHOLDS["travel_speed_mps"]["max"]):
+                self._record_metric(
+                    serial=resolved_serial,
+                    stage="STORAGE_TRANSIT",
+                    robot_id="forklift_b",
+                    metric_name="travel_speed_mps",
+                    metric_value=eff_speed,
+                    detail=detail,
+                )
+        for mkey, dkey in (("max_tilt_deg", "tilt_deg"), ("max_tilt_deg", "max_tilt_deg"), ("impact_g", "impact_g"), ("fork_shock_g", "fork_shock_g")):
+            raw_v = data.get(dkey)
+            if raw_v is not None:
+                tmax = METRIC_THRESHOLDS[mkey]["max"]
+                if float(raw_v) > float(tmax):
+                    self._record_metric(
+                        serial=resolved_serial,
+                        stage="STORAGE_TRANSIT",
+                        robot_id="forklift_b",
+                        metric_name=mkey,
+                        metric_value=float(raw_v),
+                        detail=detail,
+                    )
+        return resolved_serial
+
+    def ingest_arm_state(
+        self,
+        arm_id: str,
+        data: Dict[str, Any],
+        *,
+        active_serial: str,
+    ) -> Optional[str]:
+        """`/arm_1/state`, `/arm_2/state`, `/arm_3/state` 중단·오류 이벤트를 기록합니다."""
+        reason = str(data.get("aborted_reason") or data.get("paused_reason") or "").strip()
+        if not reason:
+            return None
+        target = str(data.get("target") or "")
+        m = re.search(r"(2026\d{6})", target)
+        serial = m.group(1) if m else active_serial
+        arm_norm = str(arm_id or "arm1").strip().lower()
+        if "3" in arm_norm:
+            stage, robot_id, mname, gt = "SEALED", "arm3_doosan", "bolt_torque_nm", "SEAL_FASTENING_DEFECT"
+            val, unit, tmin, tmax = 0.0, "Nm", 35.0, 55.0
+        else:
+            stage, robot_id, mname, gt = "PALLETIZED", f"{arm_norm}_fanuc", "arm_impact_g", "ARM_HANDLING_DAMAGE"
+            val, unit, tmin, tmax = 2.5, "g", None, 2.0
+        self.record(
+            serial=serial,
+            stage=stage,
+            robot_id=robot_id,
+            metric_name=mname,
+            metric_value=val,
+            unit=unit,
+            threshold_min=tmin,
+            threshold_max=tmax,
+            ground_truth_cause=gt,
+            detail={"mode": "ros2_live", "reason": reason, "phase": data.get("phase")},
+        )
+        return reason
+
+    def ingest_arm3_status(self, data: Dict[str, Any]) -> bool:
+        """`/intake/arm3/status` JSON 에서 체결 토크·뚜껑 간격 실측치를 기록합니다."""
+        ser = str(data.get("serial") or "").strip()
+        if not ser:
+            return False
+        recorded = False
+        detail = {"mode": "ros2_live"}
+        if data.get("bolt_torque_nm") is not None:
+            self._record_metric(
+                serial=ser,
+                stage="SEALED",
+                robot_id="arm3_doosan",
+                metric_name="bolt_torque_nm",
+                metric_value=float(data["bolt_torque_nm"]),
+                detail=detail,
+            )
+            recorded = True
+        if data.get("lid_gap_mm") is not None:
+            self._record_metric(
+                serial=ser,
+                stage="SEALED",
+                robot_id="arm3_doosan",
+                metric_name="lid_gap_mm",
+                metric_value=float(data["lid_gap_mm"]),
+                detail=detail,
+            )
+            recorded = True
+        return recorded
+
+    def ingest_cam_verdict(self, camera: str, data: Dict[str, Any]) -> bool:
+        """`/intake/cam1|cam2/verdict` 에서 반입 선량·외관 결함 판정을 기록합니다."""
+        ser = str(data.get("serial") or "").strip()
+        if not ser:
+            return False
+        detail = {"mode": "ros2_live", "camera": camera, "defect": data.get("defect")}
+        recorded = False
+        if data.get("dose_msvh") is not None:
+            tkey = "intake_dose_msvh_low" if ser.startswith("20261") else "intake_dose_msvh_mid"
+            self._record_metric(
+                serial=ser,
+                stage="INTAKE_GATED",
+                robot_id=f"intake_{camera}",
+                metric_name="intake_dose_msvh",
+                metric_value=float(data["dose_msvh"]),
+                threshold_key=tkey,
+                detail=detail,
+            )
+            recorded = True
+        for mname in ("dent_score", "corrosion_score"):
+            if data.get(mname) is not None:
+                self._record_metric(
+                    serial=ser,
+                    stage="INTAKE_GATED",
+                    robot_id=f"intake_{camera}",
+                    metric_name=mname,
+                    metric_value=float(data[mname]),
+                    detail=detail,
+                )
+                recorded = True
+        return recorded
 
 
 def _extract_serials_from_zones(zones_file: Optional[Path]) -> List[str]:
@@ -358,6 +530,7 @@ def main(args=None) -> int:
             self.declare_parameter("log_dir", "logs")
             self.declare_parameter("injection_mode", "hybrid")
             self.declare_parameter("anomaly_rate", 0.10)
+            self.declare_parameter("alarm_prob", 0.0)
             self.declare_parameter("zones_file", "")
 
             log_dir = Path(str(self.get_parameter("log_dir").value)).expanduser()
@@ -370,9 +543,11 @@ def main(args=None) -> int:
                 log_dir / "lifecycle_archive.sqlite",
                 injection_mode=mode,
                 anomaly_rate=rate,
+                alarm_prob=float(self.get_parameter("alarm_prob").value),
             )
             self._active_forklift_serial = "2026100002"
             self._last_fork_speed = 0.0
+            self._last_arm_reasons: Dict[str, str] = {}
 
             # 카탈로그 드럼 목록 기반 초기 베이스라인 적재
             zones_path = Path(zones_raw) if zones_raw else None
@@ -388,53 +563,107 @@ def main(args=None) -> int:
             seeded = self.collector.seed_facility_baseline(serials)
 
             # main 의 기존 ROS 2 토픽을 읽기 전용으로 구독 (main 코드 무수정)
+            self.create_subscription(Odometry, "/forklift_b/odom", self._on_forklift_odom, 10)
             self.create_subscription(Odometry, "/forklift/odom", self._on_forklift_odom, 10)
+            self.create_subscription(String, "/forklift_b/state", self._on_forklift_state, 10)
+            for arm_topic, arm_id in (("/arm_1/state", "arm_1"), ("/arm_2/state", "arm_2"), ("/arm_3/state", "arm_3")):
+                self.create_subscription(
+                    String,
+                    arm_topic,
+                    lambda m, aid=arm_id: self._on_arm_state(aid, m),
+                    10,
+                )
             self.create_subscription(String, "/intake/arm3/status", self._on_arm3_status, 10)
+            try:
+                from nuclear_interfaces.msg import DrumVerdict
+
+                for cam in ("cam1", "cam2"):
+                    self.create_subscription(
+                        DrumVerdict,
+                        f"/intake/{cam}/verdict",
+                        lambda m, c=cam: self._on_cam_verdict(c, m),
+                        10,
+                    )
+            except ImportError:
+                pass
             self.get_logger().info(
                 f"[TELEMETRY] lifecycle_archive.sqlite 준비: {self.collector.archive_db_path} "
                 f"| mode={mode} | seeded={seeded} rows ({len(serials)} drums)"
             )
 
-        def _on_forklift_odom(self, msg: Odometry) -> None:
+        def _forklift_scale(self) -> float:
             import os
             try:
-                scale = max(0.25, min(float(os.environ.get("FORKLIFT_SPEED_SCALE", "2.5")), 4.0))
+                return max(0.25, min(float(os.environ.get("FORKLIFT_SPEED_SCALE", "2.5")), 4.0))
             except ValueError:
-                scale = 2.5
+                return 2.5
+
+        def _on_forklift_odom(self, msg: Odometry) -> None:
+            scale = self._forklift_scale()
             vx = float(msg.twist.twist.linear.x)
             vy = float(msg.twist.twist.linear.y)
             # 시뮬레이션 배속(FORKLIFT_SPEED_SCALE)을 정규화한 실제 환산 속도 기준으로 기록
             effective_speed = math.hypot(vx, vy) / scale
-            if effective_speed > 1.20 and abs(effective_speed - self._last_fork_speed) > 0.05:
-                self.collector.record(
+            speed_max = float(METRIC_THRESHOLDS["travel_speed_mps"]["max"])
+            if effective_speed > speed_max and abs(effective_speed - self._last_fork_speed) > 0.05:
+                self.collector._record_metric(
                     serial=self._active_forklift_serial,
                     stage="STORAGE_TRANSIT",
                     robot_id="forklift_b",
                     metric_name="travel_speed_mps",
                     metric_value=effective_speed,
-                    unit="m/s",
-                    threshold_max=1.20,
+                    detail={"mode": "ros2_live"},
                 )
             self._last_fork_speed = effective_speed
+
+        def _on_forklift_state(self, msg: String) -> None:
+            try:
+                data = json.loads(msg.data)
+            except Exception:
+                return
+            if isinstance(data, dict):
+                self._active_forklift_serial = self.collector.ingest_forklift_state(
+                    data,
+                    active_serial=self._active_forklift_serial,
+                    speed_scale=self._forklift_scale(),
+                )
+
+        def _on_arm_state(self, arm_id: str, msg: String) -> None:
+            try:
+                data = json.loads(msg.data)
+            except Exception:
+                return
+            if not isinstance(data, dict):
+                return
+            reason = str(data.get("aborted_reason") or data.get("paused_reason") or "").strip()
+            if not reason:
+                self._last_arm_reasons.pop(arm_id, None)
+                return
+            if self._last_arm_reasons.get(arm_id) != reason:
+                self.collector.ingest_arm_state(
+                    arm_id,
+                    data,
+                    active_serial=self._active_forklift_serial,
+                )
+                self._last_arm_reasons[arm_id] = reason
 
         def _on_arm3_status(self, msg: String) -> None:
             try:
                 data = json.loads(msg.data)
             except Exception:
                 return
-            ser = str(data.get("serial") or "").strip()
-            torque = data.get("bolt_torque_nm")
-            if ser and torque is not None:
-                self.collector.record(
-                    serial=ser,
-                    stage="SEALED",
-                    robot_id="arm3_doosan",
-                    metric_name="bolt_torque_nm",
-                    metric_value=float(torque),
-                    unit="Nm",
-                    threshold_min=35.0,
-                    threshold_max=55.0,
-                )
+            if isinstance(data, dict):
+                self.collector.ingest_arm3_status(data)
+
+        def _on_cam_verdict(self, camera: str, msg: Any) -> None:
+            payload = {
+                "serial": getattr(msg, "serial", ""),
+                "dose_msvh": getattr(msg, "dose_msvh", None),
+                "defect": getattr(msg, "defect", None),
+                "dent_score": getattr(msg, "dent_score", None),
+                "corrosion_score": getattr(msg, "corrosion_score", None),
+            }
+            self.collector.ingest_cam_verdict(camera, payload)
 
     rclpy.init(args=args)
     node = TelemetryCollectorNode()

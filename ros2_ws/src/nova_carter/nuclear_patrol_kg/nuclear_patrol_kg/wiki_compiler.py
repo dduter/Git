@@ -413,6 +413,23 @@ def render_drum_wiki_markdown(
             f"- **정답 대조**: `{cc.get('ground_truth_cause') or 'NO_RECORDED_PRECURSOR'}` (`{cc.get('ground_truth_status') or 'NO_GROUND_TRUTH'}`)",
             f"- **가설**: {cc.get('hypothesis')}",
         ])
+        cands = cc.get("candidates") or []
+        if cands:
+            lines.append(
+                "- **원인 후보(확률)**: "
+                + " · ".join(f"`{c['cause']}` {float(c['probability']):.0%}" for c in cands[:3])
+                + f" (원인 없음 {float(cc.get('p_no_fault') or 0):.0%}, 규칙표 단독 판정 `{cc.get('rule_root_cause')}`)"
+            )
+        for f in cc.get("sequence_findings") or ():
+            lines.append(f"- **공정 순서 결함**: `{f.get('code')}` {f.get('message')}")
+        wac = cc.get("wac") or {}
+        if wac:
+            bad = [c["id"] for c in wac.get("checks", ()) if c.get("status") != "PASS"]
+            lines.append(
+                f"- **인수 기준(WAC)**: `{wac.get('status')}` · 분류 참고 `{wac.get('iaea_class_hint')}`"
+                + (f" · 미충족/미확인 {', '.join(bad)}" if bad else "")
+                + " (시연용 매핑, 규제 판정 아님)"
+            )
         for p in cc.get("precursors") or ():
             lines.append(
                 f"  - 선행 로그: `{p.get('stage')}` / `{p.get('robot_id')}` "
@@ -612,6 +629,9 @@ def compile_wiki(
                             "root_cause": cc.get("root_cause"),
                             "ground_truth_cause": cc.get("ground_truth_cause"),
                             "ground_truth_status": cc.get("ground_truth_status"),
+                            "candidates": cc.get("candidates"),
+                            "sequence_findings": cc.get("sequence_findings"),
+                            "wac_status": (cc.get("wac") or {}).get("status"),
                             "action_tier": cc.get("action_tier"),
                             "detection_triggers": cc.get("detection_triggers"),
                             "hypothesis": cc.get("hypothesis"),

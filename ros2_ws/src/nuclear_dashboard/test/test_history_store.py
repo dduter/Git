@@ -213,3 +213,30 @@ def test_independent_archive_and_process_telemetry(tmp_path):
     assert {a["metric_name"] for a in anoms} == {"travel_speed_mps", "max_tilt_deg"}
     tilt_row = next(a for a in anoms if a["metric_name"] == "max_tilt_deg")
     assert tilt_row["ground_truth_cause"] == "TRANSIT_IMPACT_DAMAGE"
+
+
+def test_record_and_query_disposal(tmp_path):
+    """적재공간 보관 수명 경과 시 DISPOSED 이력을 독립 DB에 기록/조회해야 함."""
+    from nuclear_dashboard.history_store import (
+        ensure_archive_schema,
+        query_disposed_serials,
+        record_disposal,
+    )
+
+    arch = ensure_archive_schema(tmp_path / "lifecycle_archive.sqlite")
+    con = sqlite3.connect(arch)
+    try:
+        rid = record_disposal(
+            con,
+            serial="2026100001",
+            reason="RETENTION_CLEARANCE",
+            location="A-01-01",
+            container="Pallet_A1",
+            run_id="run_disposal_1",
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    assert rid > 0
+    assert query_disposed_serials(arch) == {"2026100001"}
