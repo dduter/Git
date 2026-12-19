@@ -214,7 +214,9 @@ def _load_lifecycle_causal_context(
             f"최신순찰={d.get('patrol_dose_msvh')} mSv/h | 추세={tr.get('direction')} (Δ={tr.get('delta_msvh')}, {tr.get('sample_count')}회)"
         )
         lines.append(
-            f"  인과판정: root_cause={cc.get('root_cause')} | action_tier={cc.get('action_tier')} | "
+            f"  인과판정: root_cause={cc.get('root_cause')} | "
+            f"ground_truth={cc.get('ground_truth_cause')} ({cc.get('ground_truth_status')}) | "
+            f"action_tier={cc.get('action_tier')} | "
             f"가설={cc.get('hypothesis')}"
         )
         if cc.get("precursors"):

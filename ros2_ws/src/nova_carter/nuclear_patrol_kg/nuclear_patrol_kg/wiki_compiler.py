@@ -722,6 +722,9 @@ def compile_wiki(
         {
             "serial": ser,
             "root_cause": (ledger.get("causal_chain") or {}).get("root_cause"),
+            "ground_truth_cause": (ledger.get("causal_chain") or {}).get("ground_truth_cause"),
+            "ground_truth_match": (ledger.get("causal_chain") or {}).get("ground_truth_match"),
+            "ground_truth_status": (ledger.get("causal_chain") or {}).get("ground_truth_status"),
             "action_tier": (ledger.get("causal_chain") or {}).get("action_tier"),
             "detection_triggers": (ledger.get("causal_chain") or {}).get("detection_triggers") or [],
         }

@@ -97,3 +97,68 @@ def test_random_injection_mode(tmp_path):
         if d["causal_chain"]["precursors"]
     ]
     assert len(with_precursors) >= 3
+    assert all(
+        res["drums"][ser]["causal_chain"]["ground_truth_cause"]
+        for ser in with_precursors
+    )
+
+
+def test_ground_truth_cause_column_and_match(tmp_path):
+    """process_telemetry.ground_truth_cause 기록 및 역추적 추측 원인 대조(ground_truth_match) 검증."""
+    from nuclear_patrol_kg.lifecycle import build_causal_chain, load_archive_snapshot
+
+    db_path = tmp_path / "lifecycle_archive.sqlite"
+    col = TelemetryArchiveCollector(db_path, run_id="gt_test", injection_mode="hybrid")
+    col.seed_facility_baseline(["2026100002", "2026100013"])
+    # 실측 이상 기록 시 ground_truth_cause 자동 추론 확인
+    col.record(
+        serial="2026100099",
+        stage="SEALED",
+        robot_id="arm3_doosan",
+        metric_name="bolt_torque_nm",
+        metric_value=22.0,
+        unit="Nm",
+        threshold_min=35.0,
+        threshold_max=55.0,
+    )
+
+    snap = load_archive_snapshot(db_path)
+    chain_preset = build_causal_chain(
+        serial="2026100002",
+        intake_dose=0.24,
+        grade_limit=0.50,
+        telemetry_list=snap["telemetry"]["2026100002"],
+        dose_trend={"latest_msvh": 0.92, "rising": True},
+        contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}],
+    )
+    assert chain_preset["root_cause"] == "TRANSIT_IMPACT_DAMAGE"
+    assert chain_preset["ground_truth_cause"] == "TRANSIT_IMPACT_DAMAGE"
+    assert chain_preset["ground_truth_match"] is True
+    assert chain_preset["ground_truth_status"] == "MATCHED"
+
+    chain_live = build_causal_chain(
+        serial="2026100099",
+        intake_dose=0.25,
+        grade_limit=0.50,
+        telemetry_list=snap["telemetry"]["2026100099"],
+        dose_trend={"latest_msvh": 0.85, "rising": True},
+        contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}],
+    )
+    assert chain_live["root_cause"] == "SEAL_FASTENING_DEFECT"
+    assert chain_live["ground_truth_cause"] == "SEAL_FASTENING_DEFECT"
+    assert chain_live["ground_truth_match"] is True
+    assert chain_live["ground_truth_status"] == "MATCHED"
+
+    # 선행 이상 기록(정답)이 없을 때는 NO_RECORDED_PRECURSOR / NO_GROUND_TRUTH 로 구분 표시
+    chain_unlabeled = build_causal_chain(
+        serial="2026100013",
+        intake_dose=0.23,
+        grade_limit=0.50,
+        telemetry_list=snap["telemetry"]["2026100013"],
+        dose_trend={"latest_msvh": 0.78, "rising": True},
+        contradictions=[{"code": "DOSE_RISING_TREND", "severity": "HIGH"}],
+    )
+    assert chain_unlabeled["root_cause"] == "UNEXPLAINED_DOSE_RISE"
+    assert chain_unlabeled["ground_truth_cause"] == "NO_RECORDED_PRECURSOR"
+    assert chain_unlabeled["ground_truth_match"] is None
+    assert chain_unlabeled["ground_truth_status"] == "NO_GROUND_TRUTH"

@@ -295,11 +295,20 @@
 
   function renderKpis(m) {
     const box = document.getElementById("wiki-kpis");
+    const gtLabeled = m.ground_truth_labeled ?? 0;
+    const gtMatched = m.ground_truth_matched ?? 0;
+    const gtUnlabeled = m.ground_truth_unlabeled ?? 0;
+    const gtPct = gtLabeled > 0 ? `${Math.round((gtMatched / gtLabeled) * 100)}%` : "-";
+    const gtMain = gtLabeled > 0 ? `${gtMatched}/${gtLabeled} (${gtPct})` : "라벨 없음";
+    const gtSub = gtUnlabeled > 0
+      ? `추측 vs 정답 일치 (미기록 ${gtUnlabeled}건)`
+      : "추측 vs 정답 일치";
     box.innerHTML = `
       <div class="wiki-kpi"><div class="k-num">${m.total_drums ?? 0}</div><div class="k-lbl">전체 드럼 (순찰 ${m.patrolled_drums ?? 0})</div></div>
       <div class="wiki-kpi ${(m.total_contradictions || 0) > 0 ? "alarm" : ""}"><div class="k-num">${m.total_contradictions ?? 0}</div><div class="k-lbl">공정 간 모순 (HIGH ${m.high_severity_count ?? 0})</div></div>
       <div class="wiki-kpi"><div class="k-num">${m.recheck_resolved ?? 0}/${m.recheck_opened ?? 0}</div><div class="k-lbl">재점검(RECHECK) 자동 해소</div></div>
       <div class="wiki-kpi"><div class="k-num">${m.in_progress_holds ?? 0}</div><div class="k-lbl">이송 중 보류(HOLD) 분리</div></div>
+      <div class="wiki-kpi"><div class="k-num">${gtMain}</div><div class="k-lbl">${gtSub}</div></div>
     `;
   }
 

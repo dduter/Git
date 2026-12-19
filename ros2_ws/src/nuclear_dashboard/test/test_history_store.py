@@ -200,6 +200,7 @@ def test_independent_archive_and_process_telemetry(tmp_path):
             metric_value=12.4,
             unit="deg",
             threshold_max=8.0,
+            ground_truth_cause="TRANSIT_IMPACT_DAMAGE",
         )
         con.commit()
     finally:
@@ -210,3 +211,5 @@ def test_independent_archive_and_process_telemetry(tmp_path):
     anoms = query_telemetry(arch, serial="2026100099", anomalies_only=True)
     assert len(anoms) == 2
     assert {a["metric_name"] for a in anoms} == {"travel_speed_mps", "max_tilt_deg"}
+    tilt_row = next(a for a in anoms if a["metric_name"] == "max_tilt_deg")
+    assert tilt_row["ground_truth_cause"] == "TRANSIT_IMPACT_DAMAGE"

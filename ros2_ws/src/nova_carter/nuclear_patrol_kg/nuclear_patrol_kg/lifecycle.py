@@ -484,11 +484,16 @@ def load_archive_snapshot(
             }
             if "process_telemetry" in tables:
                 out["available"] = True
+                tcols = {
+                    r[1]
+                    for r in con.execute("PRAGMA table_info(process_telemetry)").fetchall()
+                }
+                gt_select = "ground_truth_cause" if "ground_truth_cause" in tcols else "NULL AS ground_truth_cause"
                 rows = con.execute(
-                    """
+                    f"""
                     SELECT id, run_id, occurred_at, serial, stage, robot_id,
                            metric_name, metric_value, unit, threshold_min, threshold_max,
-                           anomaly_flag, detail_json
+                           anomaly_flag, {gt_select}, detail_json
                     FROM process_telemetry
                     ORDER BY occurred_at ASC, id ASC
                     """
@@ -501,6 +506,7 @@ def load_archive_snapshot(
                         detail = json.loads(r["detail_json"] or "{}")
                     except Exception:
                         detail = {}
+                    gt_cause = str(r["ground_truth_cause"] or detail.get("ground_truth_cause") or "").strip() or None
                     out["telemetry"][ser].append(
                         {
                             "run_id": r["run_id"],
@@ -513,6 +519,7 @@ def load_archive_snapshot(
                             "threshold_min": r["threshold_min"],
                             "threshold_max": r["threshold_max"],
                             "anomaly": bool(r["anomaly_flag"]),
+                            "ground_truth_cause": gt_cause,
                             "detail": detail,
                         }
                     )
@@ -623,6 +630,15 @@ PROCESS_CAUSAL_RULES: List[Dict[str, Any]] = [
 ]
 
 
+def infer_ground_truth_cause(stage: str, robot_id: str, metric_name: str) -> str:
+    """이상 텔레메트리의 공정·장비·지표로부터 표준 원인 코드(`ground_truth_cause`)를 추론합니다."""
+    rule = _match_causal_rule({"stage": stage, "robot_id": robot_id, "metric_name": metric_name})
+    if rule is not None:
+        return str(rule["root_cause"])
+    stage_tag = re.sub(r"[^A-Z0-9_]+", "_", str(stage or "UNKNOWN").upper()).strip("_") or "UNKNOWN"
+    return f"PROCESS_ANOMALY:{stage_tag}"
+
+
 def _match_causal_rule(anom: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     stage_u = str(anom.get("stage") or "").upper()
     robot_u = str(anom.get("robot_id") or "").upper()
@@ -706,6 +722,21 @@ def build_causal_chain(
         t for t in anomalies
         if str(t.get("stage") or "").upper() not in _TRIGGER_STAGES
     ]
+    actual_causes = list(
+        dict.fromkeys(
+            str(t.get("ground_truth_cause") or "").strip()
+            for t in telemetry_list
+            if str(t.get("ground_truth_cause") or "").strip()
+        )
+    )
+    if actual_causes:
+        ground_truth_cause = actual_causes[0] if len(actual_causes) == 1 else ", ".join(actual_causes)
+        ground_truth_match: Optional[bool] = root_cause in actual_causes
+        ground_truth_status = "MATCHED" if ground_truth_match else "MISMATCH"
+    else:
+        ground_truth_cause = "NO_RECORDED_PRECURSOR"
+        ground_truth_match = None
+        ground_truth_status = "NO_GROUND_TRUTH"
 
     if not detection_triggers:
         return {
@@ -713,6 +744,9 @@ def build_causal_chain(
             "triggered_by_patrol": False,
             "detection_triggers": [],
             "root_cause": root_cause,
+            "ground_truth_cause": "NORMAL" if root_cause == "NORMAL" and not actual_causes else ground_truth_cause,
+            "ground_truth_match": ground_truth_match,
+            "ground_truth_status": "NORMAL" if root_cause == "NORMAL" and not actual_causes else ground_truth_status,
             "action_tier": action_tier,
             "hypothesis": hypothesis,
             "precursors": precursor_anoms[:8],
@@ -808,11 +842,22 @@ def build_causal_chain(
         hypothesis = f"감지 트리거({trigger_label})가 발생했으나 선행 작업 텔레메트리 이상은 확인되지 않아 현장 점검이 필요합니다."
         recommended_actions = ["순찰 로봇 근접 확인(RECHECK) 및 해당 구역 감지기 점검"]
 
+    if actual_causes:
+        ground_truth_match = root_cause in actual_causes
+        ground_truth_status = "MATCHED" if ground_truth_match else "MISMATCH"
+    else:
+        ground_truth_cause = "NO_RECORDED_PRECURSOR"
+        ground_truth_match = None
+        ground_truth_status = "NO_GROUND_TRUTH"
+
     return {
         "serial": serial,
         "triggered_by_patrol": bool(contradictions),
         "detection_triggers": detection_triggers,
         "root_cause": root_cause,
+        "ground_truth_cause": ground_truth_cause,
+        "ground_truth_match": ground_truth_match,
+        "ground_truth_status": ground_truth_status,
         "action_tier": action_tier,
         "hypothesis": hypothesis,
         "precursors": precursor_anoms[:8],
@@ -1403,6 +1448,15 @@ def analyze_lifecycle(
     for c in contradictions:
         by_code[str(c["code"])] += 1
 
+    causal_chains = [
+        d.get("causal_chain") or {}
+        for d in drum_ledgers.values()
+        if (d.get("causal_chain") or {}).get("root_cause") not in (None, "", "NORMAL")
+    ]
+    gt_labeled = sum(1 for cc in causal_chains if cc.get("ground_truth_status") in ("MATCHED", "MISMATCH"))
+    gt_matched = sum(1 for cc in causal_chains if cc.get("ground_truth_status") == "MATCHED")
+    gt_unlabeled = sum(1 for cc in causal_chains if cc.get("ground_truth_status") == "NO_GROUND_TRUTH")
+
     metrics = {
         "total_drums": len(drum_ledgers),
         "patrolled_drums": sum(1 for d in drum_ledgers.values() if d["patrol_observations"]),
@@ -1418,6 +1472,11 @@ def analyze_lifecycle(
             1 for d in drum_ledgers.values()
             if (d.get("dose_trend") or {}).get("direction") == "RISING"
         ),
+        "causal_findings_count": len(causal_chains),
+        "ground_truth_labeled": gt_labeled,
+        "ground_truth_matched": gt_matched,
+        "ground_truth_unlabeled": gt_unlabeled,
+        "ground_truth_accuracy": round(gt_matched / gt_labeled, 3) if gt_labeled else None,
     }
 
     equipment_findings = analyze_equipment_health(patrol, archive_snap)

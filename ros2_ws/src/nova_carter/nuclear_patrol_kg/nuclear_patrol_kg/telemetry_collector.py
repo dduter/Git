@@ -18,6 +18,8 @@ import random
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .lifecycle import infer_ground_truth_cause
+
 # 순수 Python 코어는 rclpy 없이도 테스트/오프라인 시딩 가능
 TELEMETRY_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS drum_history (
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS process_telemetry (
     threshold_min REAL,
     threshold_max REAL,
     anomaly_flag INTEGER NOT NULL DEFAULT 0,
+    ground_truth_cause TEXT,
     detail_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_telemetry_serial_time ON process_telemetry(serial, occurred_at, id);
@@ -61,6 +64,7 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_anomaly ON process_telemetry(anomaly_fl
 HYBRID_PRESETS: List[Dict[str, Any]] = [
     {
         "serial": "2026100002",
+        "ground_truth_cause": "TRANSIT_IMPACT_DAMAGE",
         "events": [
             ("INTAKE_GATED", "intake_gate", "intake_dose_msvh", 0.24, "mSv/h", None, 0.50),
             ("STORAGE_TRANSIT", "forklift_b", "travel_speed_mps", 1.82, "m/s", None, 1.20),
@@ -70,6 +74,7 @@ HYBRID_PRESETS: List[Dict[str, Any]] = [
     },
     {
         "serial": "2026101001",
+        "ground_truth_cause": "SEAL_FASTENING_DEFECT",
         "events": [
             ("INTAKE_GATED", "intake_gate", "intake_dose_msvh", 0.26, "mSv/h", None, 0.50),
             ("SEALED", "arm3_doosan", "bolt_torque_nm", 24.0, "Nm", 35.0, 55.0),
@@ -78,6 +83,7 @@ HYBRID_PRESETS: List[Dict[str, Any]] = [
     },
     {
         "serial": "2026200003",
+        "ground_truth_cause": "ARM_HANDLING_DAMAGE",
         "events": [
             ("INTAKE_GATED", "intake_gate", "intake_dose_msvh", 1.05, "mSv/h", None, 2.00),
             ("PALLETIZED", "arm1_fanuc", "grip_force_n", 860.0, "N", None, 600.0),
@@ -85,6 +91,7 @@ HYBRID_PRESETS: List[Dict[str, Any]] = [
     },
     {
         "serial": "2026201000",
+        "ground_truth_cause": "CONTAINMENT_DEGRADATION",
         "events": [
             ("INTAKE_GATED", "intake_gate", "intake_dose_msvh", 1.10, "mSv/h", None, 2.00),
             ("PATROL_CONFIRMED", "nova_carter", "temp_c", 52.3, "C", None, 45.0),
@@ -93,32 +100,48 @@ HYBRID_PRESETS: List[Dict[str, Any]] = [
     },
     {
         "serial": "2026100011",
+        "ground_truth_cause": "INTAKE_DEFECT_PASS_THROUGH",
         "events": [
             ("INTAKE_GATED", "intake_gate", "intake_dose_msvh", 1.25, "mSv/h", None, 0.50),
         ],
     },
 ]
 
-RANDOM_ANOMALY_TEMPLATES: List[List[tuple]] = [
-    [
-        ("STORAGE_TRANSIT", "forklift_b", "travel_speed_mps", (1.45, 2.10), "m/s", None, 1.20),
-        ("STORAGE_TRANSIT", "forklift_b", "max_tilt_deg", (9.0, 14.5), "deg", None, 8.0),
-        ("STORAGE_TRANSIT", "forklift_b", "impact_g", (2.2, 3.5), "g", None, 2.0),
-    ],
-    [
-        ("SEALED", "arm3_doosan", "bolt_torque_nm", (18.0, 31.0), "Nm", 35.0, 55.0),
-        ("SEALED", "arm3_doosan", "lid_gap_mm", (1.2, 3.0), "mm", None, 0.8),
-    ],
-    [
-        ("PALLETIZED", "arm1_fanuc", "grip_force_n", (680.0, 960.0), "N", None, 600.0),
-    ],
-    [
-        ("DECON_DONE", "decon_booth", "residual_bq_cm2", (4.5, 9.2), "Bq/cm2", None, 4.0),
-    ],
-    [
-        ("PATROL_CONFIRMED", "nova_carter", "temp_c", (47.0, 62.0), "C", None, 45.0),
-        ("PATROL_CONFIRMED", "nova_carter", "voc_ppm", (12.0, 28.0), "ppm", None, 10.0),
-    ],
+RANDOM_ANOMALY_TEMPLATES: List[Dict[str, Any]] = [
+    {
+        "ground_truth_cause": "TRANSIT_IMPACT_DAMAGE",
+        "events": [
+            ("STORAGE_TRANSIT", "forklift_b", "travel_speed_mps", (1.45, 2.10), "m/s", None, 1.20),
+            ("STORAGE_TRANSIT", "forklift_b", "max_tilt_deg", (9.0, 14.5), "deg", None, 8.0),
+            ("STORAGE_TRANSIT", "forklift_b", "impact_g", (2.2, 3.5), "g", None, 2.0),
+        ],
+    },
+    {
+        "ground_truth_cause": "SEAL_FASTENING_DEFECT",
+        "events": [
+            ("SEALED", "arm3_doosan", "bolt_torque_nm", (18.0, 31.0), "Nm", 35.0, 55.0),
+            ("SEALED", "arm3_doosan", "lid_gap_mm", (1.2, 3.0), "mm", None, 0.8),
+        ],
+    },
+    {
+        "ground_truth_cause": "ARM_HANDLING_DAMAGE",
+        "events": [
+            ("PALLETIZED", "arm1_fanuc", "grip_force_n", (680.0, 960.0), "N", None, 600.0),
+        ],
+    },
+    {
+        "ground_truth_cause": "DECON_INSUFFICIENT",
+        "events": [
+            ("DECON_DONE", "decon_booth", "residual_bq_cm2", (4.5, 9.2), "Bq/cm2", None, 4.0),
+        ],
+    },
+    {
+        "ground_truth_cause": "CONTAINMENT_DEGRADATION",
+        "events": [
+            ("PATROL_CONFIRMED", "nova_carter", "temp_c", (47.0, 62.0), "C", None, 45.0),
+            ("PATROL_CONFIRMED", "nova_carter", "voc_ppm", (12.0, 28.0), "ppm", None, 10.0),
+        ],
+    },
 ]
 
 
@@ -151,6 +174,10 @@ class TelemetryArchiveCollector:
             except sqlite3.OperationalError:
                 pass
             con.executescript(TELEMETRY_SCHEMA_SQL)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(process_telemetry)").fetchall()}
+            if "ground_truth_cause" not in cols:
+                con.execute("ALTER TABLE process_telemetry ADD COLUMN ground_truth_cause TEXT")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ground_truth ON process_telemetry(ground_truth_cause, serial)")
             con.commit()
         finally:
             con.close()
@@ -167,12 +194,18 @@ class TelemetryArchiveCollector:
         threshold_min: Optional[float] = None,
         threshold_max: Optional[float] = None,
         occurred_at: Optional[str] = None,
+        ground_truth_cause: Optional[str] = None,
         detail: Optional[Dict[str, Any]] = None,
     ) -> None:
         val = float(metric_value)
         is_anom = (
             (threshold_min is not None and val < float(threshold_min))
             or (threshold_max is not None and val > float(threshold_max))
+        )
+        gt = (
+            str(ground_truth_cause).strip()
+            if ground_truth_cause
+            else (infer_ground_truth_cause(stage, robot_id, metric_name) if is_anom else None)
         )
         ts = occurred_at or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         con = sqlite3.connect(self.archive_db_path, timeout=5)
@@ -182,8 +215,8 @@ class TelemetryArchiveCollector:
                 INSERT INTO process_telemetry(
                     run_id, occurred_at, serial, stage, robot_id,
                     metric_name, metric_value, unit, threshold_min, threshold_max,
-                    anomaly_flag, detail_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    anomaly_flag, ground_truth_cause, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     self.run_id,
@@ -197,6 +230,7 @@ class TelemetryArchiveCollector:
                     threshold_min,
                     threshold_max,
                     1 if is_anom else 0,
+                    gt,
                     json.dumps(detail or {}, ensure_ascii=False),
                 ),
             )
@@ -212,7 +246,7 @@ class TelemetryArchiveCollector:
         if not serial_list:
             return 0
 
-        preset_map = {p["serial"]: p["events"] for p in HYBRID_PRESETS}
+        preset_map = {p["serial"]: p for p in HYBRID_PRESETS}
         injected_count = 0
         ts_base = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -226,13 +260,16 @@ class TelemetryArchiveCollector:
                 dose_max = 0.50 if is_low else 2.00
 
                 if self.injection_mode == "hybrid" and ser in preset_map:
-                    for stage, robot_id, mname, mval, unit, tmin, tmax in preset_map[ser]:
+                    preset = preset_map[ser]
+                    preset_gt = str(preset.get("ground_truth_cause") or "").strip() or None
+                    for stage, robot_id, mname, mval, unit, tmin, tmax in preset["events"]:
                         is_anom = int(
                             (tmin is not None and mval < tmin) or (tmax is not None and mval > tmax)
                         )
                         rows.append((
                             self.run_id, ts_base, ser, stage, robot_id,
                             mname, round(float(mval), 4), unit, tmin, tmax, is_anom,
+                            preset_gt if is_anom else None,
                             json.dumps({"mode": "hybrid_preset"}, ensure_ascii=False),
                         ))
                         injected_count += 1
@@ -241,25 +278,26 @@ class TelemetryArchiveCollector:
                 # 정상 베이스라인
                 rows.append((
                     self.run_id, ts_base, ser, "INTAKE_GATED", "intake_gate",
-                    "intake_dose_msvh", nom_dose, "mSv/h", None, dose_max, 0,
+                    "intake_dose_msvh", nom_dose, "mSv/h", None, dose_max, 0, None,
                     json.dumps({"mode": self.injection_mode}, ensure_ascii=False),
                 ))
                 rows.append((
                     self.run_id, ts_base, ser, "STORAGE_TRANSIT", "forklift_b",
-                    "travel_speed_mps", round(self.rng.uniform(0.65, 1.05), 3), "m/s", None, 1.20, 0,
+                    "travel_speed_mps", round(self.rng.uniform(0.65, 1.05), 3), "m/s", None, 1.20, 0, None,
                     json.dumps({"mode": self.injection_mode}, ensure_ascii=False),
                 ))
                 rows.append((
                     self.run_id, ts_base, ser, "SEALED", "arm3_doosan",
-                    "bolt_torque_nm", round(self.rng.uniform(40.0, 50.0), 2), "Nm", 35.0, 55.0, 0,
+                    "bolt_torque_nm", round(self.rng.uniform(40.0, 50.0), 2), "Nm", 35.0, 55.0, 0, None,
                     json.dumps({"mode": self.injection_mode}, ensure_ascii=False),
                 ))
                 injected_count += 3
 
-                # random 모드일 때 일정 확률로 6대 공정 이상 중 하나를 무작위 주입
+                # random 모드일 때 일정 확률로 5대 공정 이상 중 하나를 무작위 주입
                 if self.injection_mode == "random" and self.rng.random() < self.anomaly_rate:
                     tmpl = self.rng.choice(RANDOM_ANOMALY_TEMPLATES)
-                    for stage, robot_id, mname, (lo, hi), unit, tmin, tmax in tmpl:
+                    tmpl_gt = str(tmpl.get("ground_truth_cause") or "").strip() or None
+                    for stage, robot_id, mname, (lo, hi), unit, tmin, tmax in tmpl["events"]:
                         mval = round(self.rng.uniform(lo, hi), 3)
                         is_anom = int(
                             (tmin is not None and mval < tmin) or (tmax is not None and mval > tmax)
@@ -267,6 +305,7 @@ class TelemetryArchiveCollector:
                         rows.append((
                             self.run_id, ts_base, ser, stage, robot_id,
                             mname, mval, unit, tmin, tmax, is_anom,
+                            tmpl_gt if is_anom else None,
                             json.dumps({"mode": "random_injected"}, ensure_ascii=False),
                         ))
                         injected_count += 1
@@ -276,8 +315,8 @@ class TelemetryArchiveCollector:
                 INSERT INTO process_telemetry(
                     run_id, occurred_at, serial, stage, robot_id,
                     metric_name, metric_value, unit, threshold_min, threshold_max,
-                    anomaly_flag, detail_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    anomaly_flag, ground_truth_cause, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )

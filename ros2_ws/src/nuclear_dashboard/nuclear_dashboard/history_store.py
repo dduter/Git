@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS process_telemetry (
     threshold_min REAL,
     threshold_max REAL,
     anomaly_flag INTEGER NOT NULL DEFAULT 0,
+    ground_truth_cause TEXT,
     detail_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_telemetry_serial_time ON process_telemetry(serial, occurred_at, id);
@@ -80,6 +81,8 @@ def ensure_history_schema(con: sqlite3.Connection) -> None:
     con.executescript(TELEMETRY_SCHEMA_SQL)
     _ensure_column(con, "drum_history", "run_id", "TEXT NOT NULL DEFAULT 'default'")
     _ensure_column(con, "drum_history", "robot_id", "TEXT")
+    _ensure_column(con, "process_telemetry", "ground_truth_cause", "TEXT")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ground_truth ON process_telemetry(ground_truth_cause, serial)")
     con.commit()
 
 
@@ -409,6 +412,7 @@ def record_telemetry(
     anomaly_flag: Optional[bool] = None,
     run_id: str = "default",
     occurred_at: Optional[str] = None,
+    ground_truth_cause: Optional[str] = None,
     detail: Optional[dict[str, Any]] = None,
 ) -> int:
     """전 공정(반입·ARM·지게차·순찰) 센서/작업 텔레메트리를 `process_telemetry` 에 기록합니다."""
@@ -423,13 +427,14 @@ def record_telemetry(
         is_anom = bool(anomaly_flag)
 
     ts = occurred_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    gt = str(ground_truth_cause).strip() if ground_truth_cause else None
     cur = con.execute(
         """
         INSERT INTO process_telemetry(
             run_id, occurred_at, serial, stage, robot_id,
             metric_name, metric_value, unit, threshold_min, threshold_max,
-            anomaly_flag, detail_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            anomaly_flag, ground_truth_cause, detail_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             str(run_id or "default"),
@@ -443,6 +448,7 @@ def record_telemetry(
             threshold_min,
             threshold_max,
             1 if is_anom else 0,
+            gt,
             json.dumps(detail or {}, ensure_ascii=False),
         ),
     )
@@ -491,7 +497,7 @@ def query_telemetry(
         sql = f"""
             SELECT id, run_id, occurred_at, serial, stage, robot_id,
                    metric_name, metric_value, unit, threshold_min, threshold_max,
-                   anomaly_flag, detail_json
+                   anomaly_flag, ground_truth_cause, detail_json
             FROM process_telemetry
             {where}
             ORDER BY occurred_at ASC, id ASC
