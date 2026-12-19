@@ -218,14 +218,14 @@ def test_patrol_manifest_adds_forklift_pallets_to_the_facility_mockups():
         (z, i) for z, c in sz.items() for i in range(len(c.get("slots_xy") or [])))
     a0 = next(s for s in base if (s["zone"], s["slot_index"]) == ("A", 0))
     assert a0["tiers"] == sz["A"]["slot_tiers"][0] and "expected_serials" not in a0
-    front = sz["A"]["floor_slot_markers_xy"][2]                      # 앞줄 첫 구획 (모형 팔레트 없음) = 칸 번호 2
+    front = sz["A"]["floor_slot_markers_xy"][4]                      # 앞줄 첫 구획 (모형 팔레트 없음) = 칸 번호 4
     drums = lambda base_serial: [dict(serial=f"{base_serial}{k}", dx=dx, dy=dy)
                                  for k, (dx, dy) in enumerate(((0.34, 0.34), (-0.34, 0.34), (0.34, -0.34), (-0.34, -0.34)))]
     storage = dict(pallets=[dict(zone="A", slot=0, level=0, xy=front, drums=drums("L0-")),
                             dict(zone="A", slot=0, level=1, xy=front, drums=drums("L1-")),
                             dict(zone="Q1", slot=0, level=0, xy=[33.2, 9.0], kind="overpack", drums=[])])
     got = {(s["zone"], s["slot_index"]): s for s in patrol_slot_manifest(fz, storage)["slots"]}
-    rec = got[("A", 2)]
+    rec = got[("A", 4)]
     assert rec["tiers"] == 2 and rec["xy"] == [float(v) for v in front] and rec["source"] == "forklift"
     # 앞줄 칸의 바깥 면은 남쪽 (dy < 0): 층마다 바깥 왼쪽 · 오른쪽, 안쪽 왼쪽 · 오른쪽
     assert rec["expected_serials"] == ["L0-3", "L0-2", "L0-1", "L0-0", "L1-3", "L1-2", "L1-1", "L1-0"]

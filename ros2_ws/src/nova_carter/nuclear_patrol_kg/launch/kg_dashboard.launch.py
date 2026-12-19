@@ -39,6 +39,8 @@ def generate_launch_description() -> LaunchDescription:
     port = LaunchConfiguration("port")
     patrol = LaunchConfiguration("patrol")
     auto_start = LaunchConfiguration("auto_start")
+    telemetry_mode = LaunchConfiguration("telemetry_mode")
+    anomaly_rate = LaunchConfiguration("anomaly_rate")
 
     actions = [
         DeclareLaunchArgument("log_dir", default_value=default_logs, description="순찰 로그 폴더"),
@@ -51,6 +53,22 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("port", default_value="2000"),
         DeclareLaunchArgument("patrol", default_value="false", description="nuclear_fleet_nav patrol.launch.py 함께 실행"),
         DeclareLaunchArgument("auto_start", default_value="true", description="patrol:=true 일 때 자동 순찰 시작"),
+        DeclareLaunchArgument("telemetry_mode", default_value="hybrid", description="전 공정 텔레메트리 주입 모드 (hybrid|random|off)"),
+        DeclareLaunchArgument("anomaly_rate", default_value="0.10", description="random 모드 이상 주입 비율"),
+        Node(
+            package="nuclear_patrol_kg",
+            executable="telemetry_collector",
+            name="telemetry_collector",
+            namespace="patrol",
+            output="screen",
+            parameters=[
+                {
+                    "log_dir": log_dir,
+                    "injection_mode": telemetry_mode,
+                    "anomaly_rate": anomaly_rate,
+                }
+            ],
+        ),
         Node(
             package="nuclear_patrol_kg",
             executable="reasoner",

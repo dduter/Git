@@ -28,7 +28,7 @@ def test_static_2d_map_geometry_matches_gates_walls_and_waypoints(configs, tmp_p
 
     assert pgm_path.exists()
     assert yaml_path.exists()
-    assert grid.width == 864   # 43.2m / 0.05m
+    assert grid.width == 1120  # 56.0m / 0.05m
     assert grid.height == 560  # 28.0m / 0.05m (2026-12-15 북쪽 4 m 확장)
 
     # Auto-doors and Patrol Airlock openings must be free in static map (central_wall_x = 27.60m)

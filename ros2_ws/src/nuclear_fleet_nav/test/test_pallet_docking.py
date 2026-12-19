@@ -106,10 +106,10 @@ def test_storage_drum_radiation_catches_demo_anomaly_without_neighbor_false_alar
         extract_shielding_walls,
     )
 
-    # Option B: 22 individual storage sources (A1 8 + A2 4 + B1 8 + Q2 2), matching simulator 1:1
+    # Expanded 56m layout: 68 individual storage sources (A 32 + B 32 + Q2 4), matching simulator 1:1
     nav_sources = storage_radiation_sources(CFG, apply_overrides=True)
     sim_sources = build_storage_radiation_sources(CFG, apply_overrides=True)
-    assert len(nav_sources) == 22 and nav_sources == sim_sources
+    assert len(nav_sources) == 68 and nav_sources == sim_sources
 
     walls = extract_shielding_walls(CFG)
     centers, strengths = collect_facility_radiation_sources(CFG, include_storage_background=True)

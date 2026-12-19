@@ -39,19 +39,20 @@ def test_facility_36x20m_shielded_layout_lead_glass_black_box_decon_and_16_slots
     cfg = load_facility_config()
     m = validate_facility_layout(cfg)
 
-    assert cfg["facility"]["bounds_m"]["x_max"] == 43.2
+    assert cfg["facility"]["bounds_m"]["x_max"] == 56.0
     assert cfg["facility"]["bounds_m"]["y_max"] == 28.0   # [한글] 2026-12-15 북쪽 4 m 확장
     assert cfg["facility"]["central_wall_x_m"] == 27.6
     assert m["outer_wall_t_m"] == 0.80
     assert m["central_wall_t_m"] == 1.00
     assert m["hotcell_wall_t_m"] == 0.60
-    assert m["total_storage_slots"] == 5
-    assert len(cfg["storage_zones"]["A"]["slots_xy"]) == 2
-    assert len(cfg["storage_zones"]["B"]["slots_xy"]) == 1
+    assert m["total_storage_slots"] == 12
+    assert len(cfg["storage_zones"]["A"]["slots_xy"]) == 4
+    assert len(cfg["storage_zones"]["B"]["slots_xy"]) == 4
     assert len(cfg["storage_zones"]["Q1"]["slots_xy"]) == 0
-    assert len(cfg["storage_zones"]["Q2"]["slots_xy"]) == 2
-    assert all(len(cfg["storage_zones"][z]["floor_slot_markers_xy"]) == 4 for z in ("A", "B"))
-    assert all(len(cfg["storage_zones"][z]["floor_slot_markers_xy"]) == 2 for z in ("Q1", "Q2"))
+    assert len(cfg["storage_zones"]["Q2"]["slots_xy"]) == 4
+    assert all(len(cfg["storage_zones"][z]["floor_slot_markers_xy"]) == 8 for z in ("A", "B"))
+    assert len(cfg["storage_zones"]["Q1"]["floor_slot_markers_xy"]) == 3
+    assert len(cfg["storage_zones"]["Q2"]["floor_slot_markers_xy"]) == 4
     bounds = cfg["facility"]["bounds_m"]
     assert all(
         bounds["x_min"] <= x <= bounds["x_max"] and bounds["y_min"] <= y <= bounds["y_max"]
@@ -362,9 +363,9 @@ def test_build_facility_scene_and_door_kinematics_cpu_mock_pxr(monkeypatch):
     stage = _Stage()
     built = build_facility_scene(stage, include_teammate_robots=True, include_storage_mockups=True, add_lighting=True)
     assert built["instancer_stats"] == {
-        "clean_instanced_pallets": 5,
-        "quarantine_instanced_overpacks": 2,
-        "consolidated_block_colliders": 5,
+        "clean_instanced_pallets": 16,
+        "quarantine_instanced_overpacks": 4,
+        "consolidated_block_colliders": 12,
     }
     assert "/World/Facility/Looks/ConcreteFormed/Albedo" in stage.prims or "/World/Facility/Looks/ConcreteFormed/Shader" in stage.prims
     # Verify matte-only finish (zero glossy ORM or Normal reflection maps!)
