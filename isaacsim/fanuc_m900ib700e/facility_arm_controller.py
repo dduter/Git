@@ -1061,7 +1061,12 @@ class ArmTaskExecutor:
             if not self.verify_test_lift(live_test_lift_feedback[0], live_test_lift_feedback[1]):
                 return (self.current_q_deg.copy(), self.current_hook_m, False)
 
-        self.seg_elapsed += max(0.0, float(dt)) * self.speed_scale
+        import os
+        try:
+            _arm_env_scale = max(0.25, min(float(os.environ.get("ARM_SPEED_SCALE", "1.0")), 4.0))
+        except ValueError:
+            _arm_env_scale = 1.0
+        self.seg_elapsed += max(0.0, float(dt)) * self.speed_scale * _arm_env_scale
         while self.active_plan is not None and self.seg_elapsed >= seg.duration_sec:
             overflow = self.seg_elapsed - seg.duration_sec
             self.current_q_deg = seg.joints_deg[-1].copy()

@@ -407,7 +407,14 @@ class ForkliftRig:
         self._spawn_exit_dock_overpack = bool(spawn_exit_dock_overpack)
         # [한글] 2층 적재 실험: 저장 칸에 미리 놓는 4드럼 팔레트 [(zone, slot)] — 고정(kinematic)된 1층
         self._stored_stack_slots = list(stored_stack_slots or [])
-        self.spec = spec if spec is not None else ForkliftSafetySpec(speed_scale=float(speed_scale))
+        import os
+        _eff_speed_scale = float(speed_scale)
+        if _eff_speed_scale == 1.0 and os.environ.get("FORKLIFT_SPEED_SCALE"):
+            try:
+                _eff_speed_scale = max(0.25, min(float(os.environ["FORKLIFT_SPEED_SCALE"]), 4.0))
+            except ValueError:
+                _eff_speed_scale = 1.0
+        self.spec = spec if spec is not None else ForkliftSafetySpec(speed_scale=_eff_speed_scale)
         self.supervisor = ForkliftSafetySupervisor(facility_cfg, spec=self.spec, log_dir=log_dir)
         self.auto_planner = ForkliftAutonomousPlanner(facility_cfg)
         self.auto_planner.speed_scale = self.spec.speed_scale
