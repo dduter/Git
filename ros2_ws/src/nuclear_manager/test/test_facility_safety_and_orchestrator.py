@@ -677,3 +677,12 @@ def test_alert_normalization_and_removed_duplicates(safety_setup):
     assert engine.total_safety_stop == 1
     assert len(engine.alerts) == before
     assert all(a.alert_type not in ("SLOT_ROLLBACK", "SAFETY_STOP") for a in engine.alerts)
+
+
+def test_dose_revision_is_kept_in_history_but_never_becomes_latest_inspection(safety_setup):
+    engine, _, _, _ = safety_setup
+    engine.record_patrol_inspection({"report_type": "PALLET_VIEWPOINT", "viewpoint": "A1_FRONT", "status": "ALARM"})
+    engine.record_patrol_inspection({"report_type": "DOSE_REVISION", "viewpoint": "A1_REAR", "status": "OK",
+                                     "summary": "[수정 보고] A1_REAR"})
+    assert engine.patrol_status["latest_inspection"]["viewpoint"] == "A1_FRONT"
+    assert [e["report_type"] for e in engine.patrol_inspection_history][:2] == ["DOSE_REVISION", "PALLET_VIEWPOINT"]

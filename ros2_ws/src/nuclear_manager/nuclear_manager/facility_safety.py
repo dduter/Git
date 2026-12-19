@@ -966,7 +966,10 @@ class FacilitySafetyEngine:
         """Record a patrol pallet/slot inspection verdict for live dashboard DB comparison."""
         entry = dict(verdict)
         entry.setdefault("received_utc", self._utc_now())
-        self.patrol_status["latest_inspection"] = entry
+        # 수정 보고(DOSE_REVISION)는 앞서 보고한 위치를 이후 측정으로 다시 계산한 정보입니다. 이력에는 남기되
+        # '가장 최근 점검' 을 대신하지 않게 합니다.
+        if str(entry.get("report_type") or "") != "DOSE_REVISION":
+            self.patrol_status["latest_inspection"] = entry
         self.patrol_inspection_history.appendleft(entry)
 
     def update_live_doors(self, payload: dict) -> None:

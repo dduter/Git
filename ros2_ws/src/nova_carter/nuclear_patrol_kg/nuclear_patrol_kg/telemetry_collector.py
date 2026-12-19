@@ -19,7 +19,7 @@ import re
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from .fault_injection import STAGE_SEQUENCE, STEP_SEC, baseline_rows, generate_drum, generate_line
+from .fault_injection import DRUM_GAP_SEC, STAGE_SEQUENCE, STEP_SEC, baseline_rows, generate_drum, generate_line
 from .lifecycle import METRIC_THRESHOLDS, infer_ground_truth_cause
 
 # 순수 Python 코어는 rclpy 없이도 테스트/오프라인 시딩 가능
@@ -268,7 +268,11 @@ class TelemetryArchiveCollector:
             return 0
 
         preset_map = {p["serial"]: p for p in HYBRID_PRESETS}
-        t0 = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        # 드럼마다 처리 시각을 `DRUM_GAP_SEC` 씩 벌립니다 (시리얼 순서 = 처리 순서, 마지막 드럼이 지금 끝남).
+        # 같은 시각으로 넣으면 장비 상태 전파가 '앞뒤 이웃' 을 시리얼 순서로 임의로 고르게 됩니다.
+        first_t0 = now - timedelta(seconds=DRUM_GAP_SEC * len(serial_list) + STEP_SEC * len(STAGE_SEQUENCE))
+        t0_by_serial = {ser: first_t0 + timedelta(seconds=DRUM_GAP_SEC * i) for i, ser in enumerate(serial_list)}
         rows: List[tuple] = []
         mode_tag = {"hybrid": "hybrid_preset", "random": "random_injected"}.get(self.injection_mode, self.injection_mode)
 
@@ -279,12 +283,13 @@ class TelemetryArchiveCollector:
                 return {"intake_range": (0.18, 0.34) if low else (0.85, 1.35), "intake_max": 0.50 if low else 2.00}
 
             line_by_serial = {sc["serial"]: sc for sc in generate_line(
-                self.rng, len(serial_list), t0, serials=serial_list, drum_kwargs=_dose_kwargs,
+                self.rng, len(serial_list), first_t0, serials=serial_list, drum_kwargs=_dose_kwargs,
                 base_fault_prob=self.anomaly_rate, episode_prob=self.episode_prob, miss_prob=self.miss_prob,
                 decoy_prob=self.decoy_prob, seq_fault_prob=self.seq_fault_prob, alarm_prob=self.alarm_prob,
             )}
 
         for ser in serial_list:
+            t0 = t0_by_serial[ser]
             is_low = ser.startswith("20261")
             intake_range = (0.18, 0.34) if is_low else (0.85, 1.35)
             intake_max = 0.50 if is_low else 2.00

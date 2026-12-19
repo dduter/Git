@@ -289,19 +289,18 @@ def test_equipment_context_does_not_change_alarm_fields_when_no_evidence_for_cau
     assert c["root_cause"] == "NORMAL" and c["action_tier"] == "MONITOR" and c["unalarmed_suspect"] is False
 
 
-def test_collector_line_mode_orders_drums_in_time_and_defaults_to_independent(tmp_path):
-    serials = [f"2026{z}{i:05d}" for z in (1, 2) for i in range(30)]
-    col = TelemetryArchiveCollector(tmp_path / "a.sqlite", injection_mode="random", anomaly_rate=0.1, seed=3,
-                                    episode_prob=0.05, miss_prob=0.2, alarm_prob=0.5)
-    assert col.seed_facility_baseline(serials) > 0
+def test_collector_orders_drums_in_time_in_every_mode_and_never_in_the_future(tmp_path):
     import sqlite3
-    con = sqlite3.connect(tmp_path / "a.sqlite")
-    first = dict(con.execute("select serial, min(occurred_at) from process_telemetry group by serial").fetchall())
-    ordered = [first[s] for s in sorted(first)]
-    assert ordered == sorted(ordered) and len(set(ordered)) > len(ordered) // 2     # 드럼마다 시각이 다르다 (순서가 있다)
-    # 기본(episode_prob=0)은 이전처럼 모든 드럼이 같은 시각에서 시작
-    col0 = TelemetryArchiveCollector(tmp_path / "b.sqlite", injection_mode="random", anomaly_rate=0.1, seed=3)
-    col0.seed_facility_baseline(serials)
-    con0 = sqlite3.connect(tmp_path / "b.sqlite")
-    firsts0 = {r[0] for r in con0.execute("select min(occurred_at) from process_telemetry group by serial")}
-    assert len(firsts0) == 1
+    from datetime import timezone
+    serials = [f"2026{z}{i:05d}" for z in (1, 2) for i in range(30)]
+    for mode, kw in (("hybrid", {}), ("random", {}), ("random", {"episode_prob": 0.05, "miss_prob": 0.2, "alarm_prob": 0.5})):
+        path = tmp_path / f"{mode}_{len(kw)}.sqlite"
+        col = TelemetryArchiveCollector(path, injection_mode=mode, anomaly_rate=0.1, seed=3, **kw)
+        assert col.seed_facility_baseline(serials) > 0
+        con = sqlite3.connect(path)
+        first = dict(con.execute("select serial, min(occurred_at) from process_telemetry group by serial").fetchall())
+        ordered = [first[s] for s in sorted(first)]
+        assert ordered == sorted(ordered) and len(set(ordered)) == len(ordered)      # 드럼마다 시각이 다르고 시리얼 순서가 처리 순서
+        last = con.execute("select max(occurred_at) from process_telemetry").fetchone()[0]
+        now = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        assert last <= now                                                           # 미래 시각을 넣지 않는다

@@ -40,6 +40,8 @@ STAGE_SEQUENCE: Sequence[str] = (
     "INTAKE_GATED", "DECON_DONE", "PALLETIZED", "SEALED", "STORAGE_TRANSIT", "PATROL_CONFIRMED",
 )
 STEP_SEC = 60.0
+# 연속한 두 드럼이 같은 단계를 지나는 시각 간격 (반입 라인 처리 간격). 같은 시각으로 두면 '앞뒤 이웃' 순서가 사라집니다.
+DRUM_GAP_SEC = 300.0
 
 # 원인 → {지표: 이상으로 나올 확률}, 그리고 선량 상승 확률 `dose_rise`
 CAUSE_WORLD: Dict[str, Dict[str, float]] = {
@@ -235,7 +237,7 @@ def generate_line(
     episode_len: Tuple[int, int] = (6, 14),
     p_cause_in_episode: float = 0.65,
     miss_prob: float = 0.30,
-    gap_sec: float = 300.0,
+    gap_sec: float = DRUM_GAP_SEC,
     decoy_prob: float = 0.04,
     seq_fault_prob: float = 0.30,
     alarm_prob: float = 0.85,
