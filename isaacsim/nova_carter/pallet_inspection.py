@@ -679,7 +679,8 @@ class DoseReconciler:
     오차가 커집니다. 이미 측정한 다른 정차 위치의 추정값을 이웃 값으로 쓰고, 값이 더 바뀌지 않을 때까지 정차 위치들을 돌며 갱신
     (Gauss-Seidel) 합니다. 정차 위치당 가장 최근 측정 하나만 보관하고, `ttl_sec` 가 지난 것은 버립니다
     (드럼이 옮겨졌을 수 있음). 순서대로 한 번 지나가는 동안 아직 가지 않은 정차 위치의 이상은 알 수 없으므로 그 이전 보고는
-    바뀌지 않지만, 보관된 추정값은 계속 갱신됩니다.
+    바뀌지 않지만, 보관된 추정값은 계속 갱신됩니다. 그래서 `record_report` 로 보고한 값을 적어 두고, 새 측정이 들어올 때
+    `revisions` 가 이미 보고한 정차 위치를 다시 계산해 크게 달라진 것만 알려 줍니다 (수정 보고).
     """
 
     def __init__(self, *, ttl_sec: float = 3600.0, max_sweeps: int = 40, tol_msvh: float = 0.002,
@@ -702,7 +703,40 @@ class DoseReconciler:
             "upper": None if upper_dose_msvh is None else float(upper_dose_msvh),
             "xy": None if sensor_xy is None else (float(sensor_xy[0]), float(sensor_xy[1])),
             "mid": None if mid_dist_m is None else float(mid_dist_m),
+            "reported": None,
         }
+
+    def record_report(self, vid: str, dose_check: Dict) -> None:
+        """정차 위치 `vid` 에 대해 실제로 보고한 선량 판정을 적어 둡니다 (이후 수정 보고의 비교 기준)."""
+        entry = self._entries.get(vid)
+        if entry is not None:
+            entry["reported"] = {
+                "estimated_surface_dose_msvh": float(dose_check["estimated_surface_dose_msvh"]),
+                "ok": bool(dose_check["ok"]),
+                "alert_type": str(dose_check.get("alert_type") or ""),
+            }
+
+    def revisions(self, cfg: Dict, drum_specs: Optional[Dict] = None, *, exclude: Optional[str] = None,
+                  min_abs_msvh: float = 0.30, min_rel: float = 0.50) -> List[Dict]:
+        """이미 보고한 정차 위치를 지금까지의 모든 측정으로 다시 계산해, 판정이 뒤집혔거나 추정 표면 선량이
+        `max(min_abs_msvh, min_rel × 보고값)` 이상 달라진 것만 돌려줍니다. 돌려준 것은 새 값을 보고한 것으로 적어 두어 같은 수정이 반복되지 않습니다."""
+        out: List[Dict] = []
+        for vid, e in self._entries.items():
+            prev = e.get("reported")
+            if vid == exclude or prev is None:
+                continue
+            dc = estimate_viewpoint_dose(
+                e["view"], e["ambient"], cfg, drum_specs, sensor_xy=e["xy"], mid_dist_m=e["mid"],
+                upper_dose_msvh=e["upper"], baseline_dose_msvh=getattr(e["view"], "baseline_dose_msvh", None),
+                neighbor_doses_msvh=self._estimates,
+            )
+            new_est = float(dc["estimated_surface_dose_msvh"])
+            old_est = float(prev["estimated_surface_dose_msvh"])
+            flipped = bool(dc["ok"]) != bool(prev["ok"])
+            if flipped or abs(new_est - old_est) >= max(float(min_abs_msvh), float(min_rel) * max(old_est, 0.05)):
+                out.append({"viewpoint": vid, "view": e["view"], "previous": dict(prev), "revised": dc})
+                self.record_report(vid, dc)
+        return out
 
     def resolve(self, cfg: Dict, drum_specs: Optional[Dict] = None) -> Dict[str, float]:
         now = self._clock()

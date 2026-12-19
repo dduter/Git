@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+import random
 import statistics
 
 import yaml
@@ -106,3 +107,72 @@ def test_default_call_unchanged_without_neighbor_doses():
     a = P.estimate_viewpoint_dose(v, 0.9, cfg, SPECS, sensor_xy=v.stand_xy)
     b = P.estimate_viewpoint_dose(v, 0.9, cfg, SPECS, sensor_xy=v.stand_xy, neighbor_doses_msvh={})
     assert a["estimated_surface_dose_msvh"] == b["estimated_surface_dose_msvh"] and a["neighbor_corrected"] is False
+
+
+# ── 수정 보고 ──
+
+def _reverse_run_with_reports(cfg, off):
+    views = list(reversed(P.build_viewpoints(cfg)))
+    rec = P.DoseReconciler()
+    log = []
+    for v in views:
+        away = 1.0 if v.stand_xy[1] > v.look_at[1] else -1.0
+        px, py = v.stand_xy[0], v.stand_xy[1] + away * off
+        lo, hi = _ambient(cfg, px, py, P.STORAGE_SENSOR_Z_M), _ambient(cfg, px, py, P.STORAGE_UPPER_SENSOR_Z_M)
+        rec.add(v, lo, upper_dose_msvh=hi, sensor_xy=(px, py))
+        rec.resolve(cfg, SPECS)
+        dc = P.estimate_viewpoint_dose(v, lo, cfg, SPECS, sensor_xy=(px, py), upper_dose_msvh=hi,
+                                       neighbor_doses_msvh=rec.neighbor_doses())
+        rec.record_report(v.vid, dc)
+        log.append((v, dc, rec.revisions(cfg, SPECS, exclude=v.vid)))
+    return log
+
+
+def test_revisions_mostly_move_earlier_reports_toward_the_truth():
+    """이상 드럼 1~2개 · 정차 위치 순서를 무작위로 두고 수정 보고가 대부분 실제에 가까워지는지 봅니다."""
+    base = _world({})
+    serials = [x["serial"] for x in P.storage_radiation_sources(base) if x["zone"] == "A"]
+    rng = random.Random(1)
+    improved = total = 0
+    for _ in range(40):
+        ov = {rng.choice(serials): round(rng.uniform(1.0, 3.0), 2) for _ in range(rng.choice([1, 2]))}
+        cfg = _world(ov)
+        truth = {x["serial"]: x["surface_dose_msvh"] for x in P.storage_radiation_sources(cfg)}
+        views = P.build_viewpoints(cfg)
+        rng.shuffle(views)
+        rec = P.DoseReconciler()
+        for v in views:
+            away = 1.0 if v.stand_xy[1] > v.look_at[1] else -1.0
+            px, py = v.stand_xy[0], v.stand_xy[1] + away * 1.0
+            lo, hi = _ambient(cfg, px, py, P.STORAGE_SENSOR_Z_M), _ambient(cfg, px, py, P.STORAGE_UPPER_SENSOR_Z_M)
+            rec.add(v, lo, upper_dose_msvh=hi, sensor_xy=(px, py))
+            rec.resolve(cfg, SPECS)
+            rec.record_report(v.vid, P.estimate_viewpoint_dose(v, lo, cfg, SPECS, sensor_xy=(px, py), upper_dose_msvh=hi,
+                                                              neighbor_doses_msvh=rec.neighbor_doses()))
+            for r in rec.revisions(cfg, SPECS, exclude=v.vid):
+                front = max(truth[d.serial] for d in r["view"].drums)
+                total += 1
+                improved += abs(r["revised"]["estimated_surface_dose_msvh"] - front) < abs(r["previous"]["estimated_surface_dose_msvh"] - front)
+    assert total >= 10
+    assert improved / total >= 0.85
+
+
+def test_no_revisions_when_everything_is_nominal():
+    cfg = _world({})
+    for off in (0.0, 1.0, 3.0):
+        assert all(not rs for _, _, rs in _reverse_run_with_reports(cfg, off))
+
+
+def test_revision_report_never_raises_or_clears_alarms_by_itself():
+    from nuclear_fleet_nav.inspector_engine import PatrolInspectorEngine
+    view = P.build_viewpoints(_world({}))[0]
+    ok_dc = {"ok": True, "estimated_surface_dose_msvh": 0.9, "alert_type": "", "ambient_dose_msvh": 0.3, "summary": "정상"}
+    bad_dc = {"ok": False, "estimated_surface_dose_msvh": 2.4, "alert_type": "GRADE_MISMATCH", "severity": "HIGH",
+              "recommended_action": "RELOCATE_TO_BAY_B", "ambient_dose_msvh": 0.3, "summary": "초과"}
+    new_bad = PatrolInspectorEngine._revision_report(
+        {"view": view, "previous": {"estimated_surface_dose_msvh": 0.9, "ok": True}, "revised": bad_dc})
+    assert new_bad["report_type"] == "DOSE_REVISION" and new_bad["status"] == "OK" and new_bad["severity"] == "INFO"
+    assert new_bad["recommended_action"] == "NONE" and "경보는 올리지 않음" in new_bad["summary"]
+    cleared = PatrolInspectorEngine._revision_report(
+        {"view": view, "previous": {"estimated_surface_dose_msvh": 2.4, "ok": False}, "revised": ok_dc})
+    assert cleared["status"] == "OK" and cleared["verdict"] == "DOSE_REVISED" and "경보는 운영자" in cleared["summary"]

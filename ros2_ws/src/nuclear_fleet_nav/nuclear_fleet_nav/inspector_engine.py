@@ -486,6 +486,7 @@ class PatrolInspectorEngine:
             sess["docking"] = dict(docking)
 
         report = evaluate(view, sess["results"])
+        neighbor_doses: Optional[Dict[str, float]] = None
         if not sess["photos"]:
             report["status"] = "ALARM"
             report["problems"].append(sess["fail"] or "NO_PHOTO")
@@ -501,7 +502,6 @@ class PatrolInspectorEngine:
             else:
                 dose, upper_dose, xy, mid_dist = 0.02, None, None, sess["docking"].get("mid_dist_m")
 
-            neighbor_doses = None
             if self.dose_reconciler is not None and (sess["dose"] is not None or self._live_dose_fn is not None):
                 # 실측이 있을 때만 모읍니다 (측정기가 없을 때의 기본값 0.02 는 실측이 아님)
                 self.dose_reconciler.add(view, dose, upper_dose_msvh=upper_dose, sensor_xy=xy, mid_dist_m=mid_dist)
@@ -518,6 +518,8 @@ class PatrolInspectorEngine:
                 baseline_dose_msvh=getattr(view, "baseline_dose_msvh", None),
                 neighbor_doses_msvh=neighbor_doses,
             )
+            if neighbor_doses is not None:
+                self.dose_reconciler.record_report(view.vid, dose_check)
             if not dose_check["ok"]:
                 samples = list(sess["dose_samples"])
                 xs = [float(s[0][0]) for s in samples]
@@ -635,12 +637,61 @@ class PatrolInspectorEngine:
 
         self.sessions.pop(session_id, None)
         self.inspected_count += 1
+        revisions: List[Dict[str, Any]] = []
+        if neighbor_doses is not None:
+            try:
+                revisions = [
+                    self._revision_report(r)
+                    for r in self.dose_reconciler.revisions(self.facility_zones, self.drum_specs, exclude=view.vid)
+                ]
+            except Exception:  # 수정 보고 실패가 정상 판정을 막으면 안 됩니다
+                revisions = []
         return {
             "ok": True,
             "need_dose_localize": False,
             "alarm": 0 if report["status"] == "OK" else 1,
             "verdict": verdict,
             "report": structured,
+            "revisions": revisions,
+        }
+
+    @staticmethod
+    def _revision_report(rev: Dict[str, Any]) -> Dict[str, Any]:
+        """이미 보고한 정차 위치를 이후 측정으로 다시 계산한 결과를 '수정 보고'로 만듭니다 (항상 정보 등급 INFO).
+
+        모의 시험(이상 드럼 1~2개를 무작위로 두고 정차 위치 순서도 무작위)에서 판정이 뒤집힌 수정 중
+        '경보 해제'는 실제 정상이 거의 전부 맞았지만 '새 경보'는 대부분 틀렸습니다 (정차 위치 +0.5 m 에서 4건 모두 오경보).
+        그래서 수정 보고는 경보를 새로 올리지 않고, 기존 경보를 자동으로 해제하지도 않습니다. 운영자가 보고 판단합니다.
+        """
+        view, prev, dc = rev["view"], rev["previous"], rev["revised"]
+        old_est, new_est = float(prev["estimated_surface_dose_msvh"]), float(dc["estimated_surface_dose_msvh"])
+        head = f"[수정 보고] {view.vid}: 추정 표면 선량 {old_est:.2f} → {new_est:.2f} mSv/h (이후 측정으로 이웃 드럼 영향을 다시 계산)"
+        if not dc["ok"] and prev["ok"]:
+            tail = " | 다시 계산하니 기준 초과로 나옵니다 (경보는 올리지 않음, 재점검 권고)"
+        elif not dc["ok"]:
+            tail = " | 선량 이상 판정은 그대로"
+        elif not prev["ok"]:
+            tail = " | 다시 계산하니 기준 이내입니다 (기존 경보는 운영자가 확인할 때까지 유지)"
+        else:
+            tail = ""
+        return {
+            "report_type": "DOSE_REVISION",
+            "zone_id": view.zone,
+            "slot_index": int(getattr(view, "slot_index", 0)),
+            "viewpoint": view.vid,
+            "side": view.side,
+            "status": "OK",
+            "verdict": "DOSE_REVISED",
+            "severity": "INFO",
+            "recommended_action": "NONE",
+            "ambient_dose_msvh": dc.get("ambient_dose_msvh"),
+            "estimated_surface_dose_msvh": new_est,
+            "previous_estimated_surface_dose_msvh": old_est,
+            "previous_ok": bool(prev["ok"]),
+            "revised_ok": bool(dc["ok"]),
+            "tier_surface_doses_msvh": dc.get("tier_surface_doses_msvh"),
+            "snapshot_paths": [],
+            "summary": head + tail,
         }
 
     def check_quarantine_zone(

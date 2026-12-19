@@ -291,6 +291,8 @@ class PatrolInspectorNode(Node):
                 )
                 if not out.get("need_dose_localize") and isinstance(out.get("report"), dict):
                     self._publish_verdict(out["report"])
+                    for rev in out.get("revisions") or []:
+                        self._publish_verdict(rev)
             elif kind == "QUARANTINE_CHECK":
                 out = self.engine.check_quarantine_zone(
                     zone_id=str(req.get("zone_id") or "Q1"),
