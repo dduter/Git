@@ -91,6 +91,17 @@ ros2 run nuclear_patrol_kg patrol_graph <log_dir> rebuild          # 그래프 �
 
 도킹 실패나 사진 누락은 관측 불가로, 촬영했지만 ID를 읽지 못한 경우는 미확인으로 표시합니다. 같은 배치표에서 드럼이 여러 팔레트에 등록되거나 한 회차에 여러 팔레트에서 관측되면 그 회차의 위치 변경 판단을 보류합니다. 이전 버전에서 만든 그래프에도 관측 자격 기준을 반영하려면 `rebuild`를 실행합니다.
 
+## 연속 순찰과 검증
+
+순찰 기본값은 **연속 순찰**입니다 (`continuous_patrol: true`, 완료 후 홈에서 `continuous_interval_sec: 45` 초 쉬고 기본 구역 B, A, Q2, Q1 전체를 다시 돕니다). 판단기의 재확인(`RECHECK`)은 순찰이 성공하면 매니저가 쉬는 즉시 요청되어 45초 대기보다 먼저 끝나고, 재확인이 끝난 시점부터 다시 45초를 셉니다.
+
+| 용도 | 설정 |
+| --- | --- |
+| 기록 쌓기 · 이력 비교(MOVED/NOT_SEEN) · 위키 · 시연 | 기본값 그대로 |
+| 기능 검증 · 정확도 측정 · 로그 분석 · 녹화 · 지게차와 동시 구동 첫 확인 | `continuous_patrol:=false` 를 줍니다 (`ros2 launch nuclear_fleet_nav patrol.launch.py continuous_patrol:=false ...`). 한 바퀴 뒤 멈춰 `MISSION_END` 가 한 번만 나옵니다 |
+
+장시간 연속 구동에서 로그 · DB 크기와 위키 컴파일 부담은 아직 확인하지 않았습니다. 켜 두고 돌리기 전에 30분 정도 자원 사용량을 먼저 봅니다.
+
 ## 원인 추측: 확률 모델 · 공정 순서 · 인수 기준
 
 생애주기 역추적(`lifecycle.build_causal_chain`)은 규칙표가 고른 원인 1개에 더해 아래 세 가지를 같이 냅니다. 규칙표 단독 판정은 `rule_root_cause` 로 남습니다.
