@@ -409,11 +409,11 @@ class ForkliftRig:
         self._stored_stack_slots = list(stored_stack_slots or [])
         import os
         _eff_speed_scale = float(speed_scale)
-        if _eff_speed_scale == 1.0 and os.environ.get("FORKLIFT_SPEED_SCALE"):
+        if _eff_speed_scale == 1.0:
             try:
-                _eff_speed_scale = max(0.25, min(float(os.environ["FORKLIFT_SPEED_SCALE"]), 4.0))
+                _eff_speed_scale = max(0.25, min(float(os.environ.get("FORKLIFT_SPEED_SCALE", "2.5")), 4.0))
             except ValueError:
-                _eff_speed_scale = 1.0
+                _eff_speed_scale = 2.5
         self.spec = spec if spec is not None else ForkliftSafetySpec(speed_scale=_eff_speed_scale)
         self.supervisor = ForkliftSafetySupervisor(facility_cfg, spec=self.spec, log_dir=log_dir)
         self.auto_planner = ForkliftAutonomousPlanner(facility_cfg)

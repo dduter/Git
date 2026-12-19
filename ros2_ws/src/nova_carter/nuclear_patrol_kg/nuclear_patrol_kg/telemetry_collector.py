@@ -357,20 +357,26 @@ def main(args=None) -> int:
             )
 
         def _on_forklift_odom(self, msg: Odometry) -> None:
+            import os
+            try:
+                scale = max(0.25, min(float(os.environ.get("FORKLIFT_SPEED_SCALE", "2.5")), 4.0))
+            except ValueError:
+                scale = 2.5
             vx = float(msg.twist.twist.linear.x)
             vy = float(msg.twist.twist.linear.y)
-            speed = math.hypot(vx, vy)
-            if speed > 1.20 and abs(speed - self._last_fork_speed) > 0.05:
+            # 시뮬레이션 배속(FORKLIFT_SPEED_SCALE)을 정규화한 실제 환산 속도 기준으로 기록
+            effective_speed = math.hypot(vx, vy) / scale
+            if effective_speed > 1.20 and abs(effective_speed - self._last_fork_speed) > 0.05:
                 self.collector.record(
                     serial=self._active_forklift_serial,
                     stage="STORAGE_TRANSIT",
                     robot_id="forklift_b",
                     metric_name="travel_speed_mps",
-                    metric_value=speed,
+                    metric_value=effective_speed,
                     unit="m/s",
                     threshold_max=1.20,
                 )
-            self._last_fork_speed = speed
+            self._last_fork_speed = effective_speed
 
         def _on_arm3_status(self, msg: String) -> None:
             try:

@@ -22,6 +22,7 @@ ISAAC_ROOT="${ISAAC_SIM_ROOT:-$HOME/isaacsim}"
 ISAAC_PYTHON="${ISAAC_SIM_PYTHON:-$ISAAC_ROOT/python.sh}"
 CONTROL="${PATROL_CONTROL:-ros}"
 DOMAIN="${ROS_DOMAIN_ID:-129}"
+DECOR_FLAG=(--no-decor)
 FORWARD_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -30,6 +31,10 @@ while [[ $# -gt 0 ]]; do
             CONTROL="$2"; shift 2 ;;
         --ros-domain)
             DOMAIN="$2"; shift 2 ;;
+        --decor)
+            DECOR_FLAG=(); shift ;;
+        --no-decor)
+            DECOR_FLAG=(--no-decor); shift ;;
         --demo)
             FORWARD_ARGS+=(--zones-file facility_zones_patrol_demo.yaml); shift ;;
         --no-ros|--no-ros2)
@@ -48,9 +53,11 @@ export ROS_DOMAIN_ID="$DOMAIN"
 export ROS_DISTRO="jazzy"
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 export PATROL_CONTROL="$CONTROL"
+export ARM_SPEED_SCALE="${ARM_SPEED_SCALE:-2.5}"
+export FORKLIFT_SPEED_SCALE="${FORKLIFT_SPEED_SCALE:-2.5}"
 export LD_LIBRARY_PATH="$ISAAC_ROOT/exts/isaacsim.ros2.bridge/jazzy/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-RUNNER_CMD=("$ISAAC_PYTHON" "$FEATURE_DIR/run_patrol_sim.py" --control "$CONTROL" "${FORWARD_ARGS[@]}")
+RUNNER_CMD=("$ISAAC_PYTHON" "$FEATURE_DIR/run_patrol_sim.py" --control "$CONTROL" "${DECOR_FLAG[@]}" "${FORWARD_ARGS[@]}")
 if command -v isaac-safe >/dev/null 2>&1; then
     RUNNER_CMD=(isaac-safe "${RUNNER_CMD[@]}")
 fi

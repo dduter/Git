@@ -486,14 +486,65 @@ def test_causal_chain_generalizes_to_arm_and_unknown_future_sensors(tmp_path):
     finally:
         con.close()
 
+    # 1) 순찰 로봇이 아직 이상을 감지하기 전에는 사전 알람을 띄우지 않아야 함
     (snap / "inspections.jsonl").write_text("", encoding="utf-8")
+    res_before = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
+    assert res_before["drums"]["2026100081"]["causal_chain"]["root_cause"] == "NORMAL"
+    assert res_before["drums"]["2026100081"]["causal_chain"]["triggered_by_patrol"] is False
+    assert res_before["drums"]["2026100082"]["causal_chain"]["root_cause"] == "NORMAL"
+
+    # 2) 순찰 로봇이 두 드럼의 이상(선량 초과 / 라벨 미확인)을 감지한 뒤에만 역추적 원인을 도출
+    (snap / "inspections.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "viewpoint": "A1_FRONT",
+                        "zone": "A",
+                        "status": "ALARM",
+                        "expected": 1,
+                        "confirmed": 1,
+                        "missing": [],
+                        "problems": ["GRADE_MISMATCH"],
+                        "dose": {
+                            "estimated_surface_dose_msvh": 0.72,
+                            "zone_limit_msvh": 0.50,
+                            "alert_type": "GRADE_MISMATCH",
+                            "localized_drum": {"serial": "2026100081", "estimated_surface_dose_msvh": 0.72},
+                        },
+                        "docking": {"ok": True},
+                        "photos": ["/tmp/g1.png"],
+                        "results": [{"status": "PASS", "serial": "2026100081", "kind": "low"}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "viewpoint": "A2_FRONT",
+                        "zone": "A",
+                        "status": "ALARM",
+                        "expected": 1,
+                        "confirmed": 0,
+                        "missing": ["2026100082"],
+                        "problems": ["MISSING_LABEL"],
+                        "docking": {"ok": True},
+                        "photos": ["/tmp/g2.png"],
+                        "results": [],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     res = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
 
     cc_arm = res["drums"]["2026100081"]["causal_chain"]
+    assert cc_arm["triggered_by_patrol"] is True
     assert cc_arm["root_cause"] == "ARM_HANDLING_DAMAGE"
     assert cc_arm["action_tier"] == "OVERPACK_ISOLATE"
 
     cc_new = res["drums"]["2026100082"]["causal_chain"]
+    assert cc_new["triggered_by_patrol"] is True
     assert cc_new["root_cause"] == "PROCESS_ANOMALY:CRANE_HOIST"
     assert cc_new["action_tier"] == "RECHECK"
     assert cc_new["precursors"][0]["metric_name"] == "cable_swing_deg"

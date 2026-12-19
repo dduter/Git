@@ -1063,9 +1063,9 @@ class ArmTaskExecutor:
 
         import os
         try:
-            _arm_env_scale = max(0.25, min(float(os.environ.get("ARM_SPEED_SCALE", "1.0")), 4.0))
+            _arm_env_scale = max(0.25, min(float(os.environ.get("ARM_SPEED_SCALE", "2.5")), 4.0))
         except ValueError:
-            _arm_env_scale = 1.0
+            _arm_env_scale = 2.5
         self.seg_elapsed += max(0.0, float(dt)) * self.speed_scale * _arm_env_scale
         while self.active_plan is not None and self.seg_elapsed >= seg.duration_sec:
             overflow = self.seg_elapsed - seg.duration_sec

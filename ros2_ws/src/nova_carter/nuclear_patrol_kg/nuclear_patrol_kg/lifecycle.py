@@ -684,12 +684,61 @@ def build_causal_chain(
     hypothesis = "특이 공정 이상 없음."
     recommended_actions: List[str] = []
 
-    if matched_rules and (contradictions or anomalies):
-        # 가장 많은 이상 또는 최신 공정 이상을 대표 원인으로 선정하고, 복수 공정 이상도 함께 요약
+    # 역추적 트리거: 일반 작업 로그(속도·토크 등)만으로는 사전 알람을 띄우지 않습니다.
+    # 반드시 1) 순찰 로봇 감지(contradictions), 2) 벽면 고정 센서/카메라 알람(FIXED_SENSOR_ALARM / FIXED_CAMERA_ALARM),
+    # 3) 로봇 충돌·갑작스러운 정지(ROBOT_COLLISION / ROBOT_STALL) 중 하나가 발생했을 때만 과거 전 공정 로그를 역추적합니다.
+    _TRIGGER_STAGES = (
+        "FIXED_SENSOR_ALARM",
+        "FIXED_CAMERA_ALARM",
+        "ROBOT_COLLISION",
+        "ROBOT_STALL",
+        "ROBOT_ALARM",
+        "DETECTION_ALARM",
+    )
+    detection_triggers: List[str] = [str(c.get("code") or "PATROL_ALARM") for c in contradictions]
+    for t in anomalies:
+        st = str(t.get("stage") or "").upper()
+        if st in _TRIGGER_STAGES:
+            detection_triggers.append(f"{st}:{t.get('robot_id') or 'sensor'}")
+
+    # 선행 공정 증거(precursors)는 알람 트리거 자체와 분리된 과거 작업 로그만 사용
+    precursor_anoms = [
+        t for t in anomalies
+        if str(t.get("stage") or "").upper() not in _TRIGGER_STAGES
+    ]
+
+    if not detection_triggers:
+        return {
+            "serial": serial,
+            "triggered_by_patrol": False,
+            "detection_triggers": [],
+            "root_cause": root_cause,
+            "action_tier": action_tier,
+            "hypothesis": hypothesis,
+            "precursors": precursor_anoms[:8],
+            "recommended_actions": recommended_actions,
+        }
+
+    # 선행 공정 증거만 규칙 매핑 대상으로 재집계
+    by_rule_name = {}
+    unmatched_anoms = []
+    for anom in precursor_anoms:
+        rule = _match_causal_rule(anom)
+        if rule is not None:
+            key = rule["root_cause"]
+            if key not in by_rule_name:
+                by_rule_name[key] = (rule, [])
+            by_rule_name[key][1].append(anom)
+        else:
+            unmatched_anoms.append(anom)
+    matched_rules = list(by_rule_name.values())
+    trigger_label = ", ".join(dict.fromkeys(detection_triggers[:3]))
+
+    if matched_rules:
         primary_rule, primary_anoms = max(matched_rules, key=lambda kv: len(kv[1]))
         root_cause = primary_rule["root_cause"]
         action_tier = primary_rule["action_tier"]
-        max_ratio = max(_anomaly_exceed_ratio(a) for a in anomalies)
+        max_ratio = max(_anomaly_exceed_ratio(a) for a in precursor_anoms)
         if (dose_trend.get("latest_msvh") or 0.0) >= 2.0 or (
             has_dose_issue and (len(matched_rules) >= 2 or max_ratio >= 2.0)
         ):
@@ -697,12 +746,11 @@ def build_causal_chain(
 
         metric_desc = ", ".join(
             f"{a['stage']}/{a['robot_id']}/{a['metric_name']}={a['metric_value']}{a['unit']}"
-            for a in anomalies[:5]
+            for a in precursor_anoms[:5]
         )
-        hypothesis = f"전 공정 이상({metric_desc}) 감지 — {primary_rule['description']}"
+        hypothesis = f"감지 트리거({trigger_label}) 이후 전 공정 로그 역추적({metric_desc}) — {primary_rule['description']}"
         recommended_actions = list(primary_rule["actions"])
     elif unmatched_anoms:
-        # 규칙표에 등록되지 않은 새 공정·신규 센서 이상도 코드 수정 없이 범용 원인 사슬로 자동 처리
         first = unmatched_anoms[0]
         stage_tag = re.sub(r"[^A-Z0-9_]+", "_", str(first.get("stage") or "UNKNOWN").upper()).strip("_") or "UNKNOWN"
         root_cause = f"PROCESS_ANOMALY:{stage_tag}"
@@ -718,8 +766,8 @@ def build_causal_chain(
             for a in unmatched_anoms[:5]
         )
         hypothesis = (
-            f"{first.get('stage')} 공정({first.get('robot_id')})의 기준 이탈({metric_desc})이 "
-            f"선행 원인으로 작용해 현재 이상으로 이어졌을 가능성이 있습니다."
+            f"감지 트리거({trigger_label}) 이후 역추적 결과, {first.get('stage')} 공정({first.get('robot_id')})의 "
+            f"기준 이탈({metric_desc})이 선행 원인으로 작용해 현재 이상으로 이어졌을 가능성이 있습니다."
         )
         recommended_actions = [
             f"{first.get('stage')} 공정 장비({first.get('robot_id')}) 로그 및 대상 드럼 상태 정밀 점검",
@@ -754,13 +802,20 @@ def build_causal_chain(
         action_tier = "RECHECK"
         hypothesis = "이송·보관 과정에서 라벨 가림 또는 훼손이 발생한 것으로 판단됩니다."
         recommended_actions = ["Nova Carter 근접 재출동(RECHECK) 또는 현장 라벨 재부착"]
+    else:
+        root_cause = "UNEXPLAINED_DETECTION_ALARM"
+        action_tier = "RECHECK"
+        hypothesis = f"감지 트리거({trigger_label})가 발생했으나 선행 작업 텔레메트리 이상은 확인되지 않아 현장 점검이 필요합니다."
+        recommended_actions = ["순찰 로봇 근접 확인(RECHECK) 및 해당 구역 감지기 점검"]
 
     return {
         "serial": serial,
+        "triggered_by_patrol": bool(contradictions),
+        "detection_triggers": detection_triggers,
         "root_cause": root_cause,
         "action_tier": action_tier,
         "hypothesis": hypothesis,
-        "precursors": anomalies[:8],
+        "precursors": precursor_anoms[:8],
         "recommended_actions": recommended_actions,
     }
 
