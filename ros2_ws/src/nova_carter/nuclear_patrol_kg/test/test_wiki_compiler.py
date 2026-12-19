@@ -308,3 +308,40 @@ def test_async_wiki_compiler_writes_archive_metadata(tmp_path):
     assert manifest["run_id"] == "20261218T205000"
     assert manifest["lap"] == 2
     assert search_wiki_fts(archive_db, "2026100000", run_id="20261218T205000")
+
+
+def test_wiki_llm_budget_cap_and_causal_payload(tmp_path):
+    """LLM 호출 시 causal_chain/dose_trend가 전달되고 max_llm_calls 상한을 넘기지 않아야 함."""
+    db_path, log_dir = _seed_sample(tmp_path)
+    seen_prompts = []
+
+    def fake_llm(prompt: str):
+        seen_prompts.append(json.loads(prompt))
+        return (
+            {
+                "summary": "요약",
+                "cause_analysis": "선행 로그 근거 원인 분석",
+                "recommended_actions": ["격리"],
+                "related_links": [],
+            },
+            "llm_test",
+        )
+
+    res = compile_wiki(
+        db_path=db_path,
+        patrol_log_dir=log_dir,
+        use_llm=True,
+        max_llm_calls=1,
+        llm_call=fake_llm,
+    )
+    assert len(seen_prompts) == 1
+    assert res["llm_used"] == 1
+    drum_prompts = [p for p in seen_prompts if p.get("kind") == "drum"]
+    assert drum_prompts and "causal_chain" in drum_prompts[0]
+    assert "dose_trend" in drum_prompts[0]
+    assert "ground_truth_cause" in drum_prompts[0]["causal_chain"]
+    # 상한을 넘긴 나머지 모순 페이지(구역 등)는 llm_budget_cap 폴백
+    assert any(
+        z["mode"] == "template_offline(llm_budget_cap)"
+        for z in res["zones"].values()
+    )

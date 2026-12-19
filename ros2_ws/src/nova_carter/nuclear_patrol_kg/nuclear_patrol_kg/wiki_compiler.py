@@ -153,9 +153,12 @@ def call_openai_compatible_llm(
                 "role": "system",
                 "content": (
                     "당신은 방사성폐기물 시설 관제 위키 작성기입니다. "
-                    "제공된 JSON 원장 사실만 근거로 한국어 JSON 객체 "
+                    "제공된 JSON 원장 사실(특히 dose_trend, causal_chain.precursors, contradictions)만 근거로 한국어 JSON 객체 "
                     '{"summary": str, "cause_analysis": str, "recommended_actions": [str], "related_links": [str]} '
-                    "만 출력하세요. 원장에 없는 드럼 번호·선량·위치를 절대 지어내지 마세요."
+                    "만 출력하세요. "
+                    "cause_analysis는 '감지 트리거 → 선행 공정 로그 수치 → 물리적 원인 추론' 순서로 서술하고, "
+                    "recommended_actions는 causal_chain.action_tier(RECHECK/OVERPACK_ISOLATE/DISPOSE_REVIEW)에 맞춰 "
+                    "실행 가능한 현장 조치를 우선순위로 제시하세요. 원장에 없는 드럼 번호·선량·위치를 절대 지어내지 마세요."
                 ),
             },
             {"role": "user", "content": prompt},
@@ -407,6 +410,7 @@ def render_drum_wiki_markdown(
             "### 생애주기 인과 역추적 결과",
             "",
             f"- **근본 원인**: `{cc.get('root_cause')}` · **조치 등급**: `{cc.get('action_tier')}`",
+            f"- **정답 대조**: `{cc.get('ground_truth_cause') or 'NO_RECORDED_PRECURSOR'}` (`{cc.get('ground_truth_status') or 'NO_GROUND_TRUTH'}`)",
             f"- **가설**: {cc.get('hypothesis')}",
         ])
         for p in cc.get("precursors") or ():
@@ -556,6 +560,7 @@ def compile_wiki(
     patrol_log_dir: Optional[Path | str] = None,
     output_dir: Optional[Path | str] = None,
     use_llm: bool = False,
+    max_llm_calls: Optional[int] = None,
     llm_call: Optional[Callable[[str], Tuple[Optional[Dict[str, Any]], str]]] = None,
     analysis: Optional[Dict[str, Any]] = None,
     run_id: Optional[str] = None,
@@ -565,48 +570,72 @@ def compile_wiki(
     """생애주기 분석 결과를 `wiki/` 마크다운 문서 세트로 컴파일합니다.
 
     - `use_llm=False` (기본): 오프라인 규칙 기반 결정론적 위키를 즉시 생성합니다.
-    - `use_llm=True`: 모순이 있는 드럼/구역만 LLM 구조화 해설을 호출하고(비용·지연 최소화),
+    - `use_llm=True`: 모순이 있는 드럼/구역만 LLM 구조화 해설을 호출하고(최대 `max_llm_calls`건 상한),
       가드레일 검증 실패 또는 장애 시 즉시 오프라인 해설로 폴백합니다.
     """
     result = analysis if analysis is not None else analyze_lifecycle(db_path=db_path, patrol_log_dir=patrol_log_dir)
     compiled_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     allowed_serials = set(result["drums"].keys())
     caller = llm_call or (lambda prompt: call_openai_compatible_llm(prompt))
+    if max_llm_calls is None:
+        try:
+            call_budget = max(0, int(os.environ.get("WIKI_MAX_LLM_CALLS", "8")))
+        except ValueError:
+            call_budget = 8
+    else:
+        call_budget = max(0, int(max_llm_calls))
 
     drum_pages: Dict[str, Dict[str, Any]] = {}
     zone_pages: Dict[str, Dict[str, Any]] = {}
     llm_used = 0
+    llm_calls_made = 0
     guardrail_blocks = 0
 
     for ser, ledger in sorted(result["drums"].items()):
         mode = "template_offline"
         narrative = _fallback_drum_narrative(ledger)
         if use_llm and ledger.get("contradictions"):
-            prompt = json.dumps(
-                {
-                    "kind": "drum",
-                    "serial": ser,
-                    "level": ledger.get("level"),
-                    "db_location": ledger.get("db_location"),
-                    "intake_dose_msvh": ledger.get("intake_dose_msvh"),
-                    "patrol_dose_msvh": ledger.get("patrol_dose_msvh"),
-                    "contradictions": ledger.get("contradictions"),
-                    "timeline_tail": (ledger.get("timeline") or [])[-6:],
-                },
-                ensure_ascii=False,
-            )
-            llm_out, llm_mode = caller(prompt)
-            if llm_out is not None:
-                hallucinated = check_hallucinated_serials(llm_out, allowed_serials)
-                if hallucinated:
-                    guardrail_blocks += 1
-                    mode = f"fallback_guardrail(blocked={len(hallucinated)})"
-                else:
-                    narrative = llm_out
-                    mode = llm_mode
-                    llm_used += 1
+            if llm_calls_made >= call_budget:
+                mode = "template_offline(llm_budget_cap)"
             else:
-                mode = f"template_offline({llm_mode})"
+                cc = ledger.get("causal_chain") or {}
+                prompt = json.dumps(
+                    {
+                        "kind": "drum",
+                        "serial": ser,
+                        "level": ledger.get("level"),
+                        "db_location": ledger.get("db_location"),
+                        "intake_dose_msvh": ledger.get("intake_dose_msvh"),
+                        "patrol_dose_msvh": ledger.get("patrol_dose_msvh"),
+                        "dose_trend": ledger.get("dose_trend"),
+                        "causal_chain": {
+                            "root_cause": cc.get("root_cause"),
+                            "ground_truth_cause": cc.get("ground_truth_cause"),
+                            "ground_truth_status": cc.get("ground_truth_status"),
+                            "action_tier": cc.get("action_tier"),
+                            "detection_triggers": cc.get("detection_triggers"),
+                            "hypothesis": cc.get("hypothesis"),
+                            "precursors": cc.get("precursors"),
+                            "recommended_actions": cc.get("recommended_actions"),
+                        },
+                        "contradictions": ledger.get("contradictions"),
+                        "timeline_tail": (ledger.get("timeline") or [])[-6:],
+                    },
+                    ensure_ascii=False,
+                )
+                llm_calls_made += 1
+                llm_out, llm_mode = caller(prompt)
+                if llm_out is not None:
+                    hallucinated = check_hallucinated_serials(llm_out, allowed_serials)
+                    if hallucinated:
+                        guardrail_blocks += 1
+                        mode = f"fallback_guardrail(blocked={len(hallucinated)})"
+                    else:
+                        narrative = llm_out
+                        mode = llm_mode
+                        llm_used += 1
+                else:
+                    mode = f"template_offline({llm_mode})"
 
         md = render_drum_wiki_markdown(ledger, narrative, mode=mode, compiled_at=compiled_at)
         drum_pages[ser] = {
@@ -624,30 +653,34 @@ def compile_wiki(
         mode = "template_offline"
         narrative = _fallback_zone_narrative(z_ledger)
         if use_llm and z_ledger.get("contradictions"):
-            prompt = json.dumps(
-                {
-                    "kind": "zone",
-                    "key": zkey,
-                    "zone": z_ledger.get("zone"),
-                    "inspection_count": z_ledger.get("inspection_count"),
-                    "total_retakes": z_ledger.get("total_retakes"),
-                    "drums": z_ledger.get("drums"),
-                    "contradictions": z_ledger.get("contradictions"),
-                },
-                ensure_ascii=False,
-            )
-            llm_out, llm_mode = caller(prompt)
-            if llm_out is not None:
-                hallucinated = check_hallucinated_serials(llm_out, allowed_serials)
-                if hallucinated:
-                    guardrail_blocks += 1
-                    mode = f"fallback_guardrail(blocked={len(hallucinated)})"
-                else:
-                    narrative = llm_out
-                    mode = llm_mode
-                    llm_used += 1
+            if llm_calls_made >= call_budget:
+                mode = "template_offline(llm_budget_cap)"
             else:
-                mode = f"template_offline({llm_mode})"
+                prompt = json.dumps(
+                    {
+                        "kind": "zone",
+                        "key": zkey,
+                        "zone": z_ledger.get("zone"),
+                        "inspection_count": z_ledger.get("inspection_count"),
+                        "total_retakes": z_ledger.get("total_retakes"),
+                        "drums": z_ledger.get("drums"),
+                        "contradictions": z_ledger.get("contradictions"),
+                    },
+                    ensure_ascii=False,
+                )
+                llm_calls_made += 1
+                llm_out, llm_mode = caller(prompt)
+                if llm_out is not None:
+                    hallucinated = check_hallucinated_serials(llm_out, allowed_serials)
+                    if hallucinated:
+                        guardrail_blocks += 1
+                        mode = f"fallback_guardrail(blocked={len(hallucinated)})"
+                    else:
+                        narrative = llm_out
+                        mode = llm_mode
+                        llm_used += 1
+                else:
+                    mode = f"template_offline({llm_mode})"
 
         md = render_zone_wiki_markdown(z_ledger, narrative, mode=mode, compiled_at=compiled_at)
         zone_pages[zkey] = {
