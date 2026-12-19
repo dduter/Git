@@ -36,6 +36,33 @@ CREATE INDEX IF NOT EXISTS idx_drum_history_location_time ON drum_history(locati
 CREATE INDEX IF NOT EXISTS idx_drum_history_stage ON drum_history(stage);
 """
 
+TELEMETRY_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS process_telemetry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL DEFAULT 'default',
+    occurred_at TEXT NOT NULL,
+    serial TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    robot_id TEXT NOT NULL,
+    metric_name TEXT NOT NULL,
+    metric_value REAL NOT NULL,
+    unit TEXT NOT NULL DEFAULT '',
+    threshold_min REAL,
+    threshold_max REAL,
+    anomaly_flag INTEGER NOT NULL DEFAULT 0,
+    detail_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_serial_time ON process_telemetry(serial, occurred_at, id);
+CREATE INDEX IF NOT EXISTS idx_telemetry_run_serial ON process_telemetry(run_id, serial);
+CREATE INDEX IF NOT EXISTS idx_telemetry_anomaly ON process_telemetry(anomaly_flag, serial);
+"""
+
+
+def _ensure_column(con: sqlite3.Connection, table: str, col: str, col_def: str) -> None:
+    cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+    if col not in cols:
+        con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+
 
 def enable_wal(con: sqlite3.Connection) -> None:
     """SQLite WAL 모드와 busy_timeout 을 활성화합니다 (메모리 DB 는 안전하게 무시)."""
@@ -47,10 +74,25 @@ def enable_wal(con: sqlite3.Connection) -> None:
 
 
 def ensure_history_schema(con: sqlite3.Connection) -> None:
-    """`drum_history` 테이블과 인덱스를 생성하고 WAL 모드를 켭니다."""
+    """`drum_history` + `process_telemetry` 테이블과 인덱스를 생성하고 WAL 모드를 켭니다."""
     enable_wal(con)
     con.executescript(HISTORY_SCHEMA_SQL)
+    con.executescript(TELEMETRY_SCHEMA_SQL)
+    _ensure_column(con, "drum_history", "run_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(con, "drum_history", "robot_id", "TEXT")
     con.commit()
+
+
+def ensure_archive_schema(db_path: Path | str) -> Path:
+    """팀원 원본 `drums.db` 와 분리된 독립 아카이브 SQLite(`lifecycle_archive.sqlite`)를 초기화합니다."""
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=5)
+    try:
+        ensure_history_schema(con)
+    finally:
+        con.close()
+    return path
 
 
 def clear_history(con: sqlite3.Connection) -> None:
@@ -343,6 +385,123 @@ def query_history(
         out: list[dict[str, Any]] = []
         for row in con.execute(sql, params):
             item = dict(row)
+            try:
+                item["detail"] = json.loads(item.pop("detail_json") or "{}")
+            except Exception:
+                item["detail"] = {}
+            out.append(item)
+        return out
+    finally:
+        con.close()
+
+
+def record_telemetry(
+    con: sqlite3.Connection,
+    *,
+    serial: str,
+    stage: str,
+    robot_id: str,
+    metric_name: str,
+    metric_value: float,
+    unit: str = "",
+    threshold_min: Optional[float] = None,
+    threshold_max: Optional[float] = None,
+    anomaly_flag: Optional[bool] = None,
+    run_id: str = "default",
+    occurred_at: Optional[str] = None,
+    detail: Optional[dict[str, Any]] = None,
+) -> int:
+    """전 공정(반입·ARM·지게차·순찰) 센서/작업 텔레메트리를 `process_telemetry` 에 기록합니다."""
+    val = float(metric_value)
+    if anomaly_flag is None:
+        is_anom = False
+        if threshold_min is not None and val < float(threshold_min):
+            is_anom = True
+        if threshold_max is not None and val > float(threshold_max):
+            is_anom = True
+    else:
+        is_anom = bool(anomaly_flag)
+
+    ts = occurred_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cur = con.execute(
+        """
+        INSERT INTO process_telemetry(
+            run_id, occurred_at, serial, stage, robot_id,
+            metric_name, metric_value, unit, threshold_min, threshold_max,
+            anomaly_flag, detail_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(run_id or "default"),
+            ts,
+            str(serial).strip(),
+            str(stage).strip().upper(),
+            str(robot_id).strip(),
+            str(metric_name).strip(),
+            val,
+            str(unit or ""),
+            threshold_min,
+            threshold_max,
+            1 if is_anom else 0,
+            json.dumps(detail or {}, ensure_ascii=False),
+        ),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def query_telemetry(
+    db_path: Path | str,
+    *,
+    serial: Optional[str] = None,
+    run_id: Optional[str] = None,
+    stage: Optional[str] = None,
+    robot_id: Optional[str] = None,
+    anomalies_only: bool = False,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    """`process_telemetry` 전 공정 센서/작업 로그를 시간순으로 조회합니다."""
+    path = Path(db_path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return []
+    con = sqlite3.connect(path, timeout=5)
+    con.row_factory = sqlite3.Row
+    try:
+        has_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='process_telemetry'"
+        ).fetchone()
+        if not has_table:
+            return []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if serial:
+            clauses.append("serial = ?")
+            params.append(str(serial).strip())
+        if run_id:
+            clauses.append("run_id = ?")
+            params.append(str(run_id).strip())
+        if stage:
+            clauses.append("UPPER(stage) = UPPER(?)")
+            params.append(str(stage).strip())
+        if robot_id:
+            clauses.append("robot_id = ?")
+            params.append(str(robot_id).strip())
+        if anomalies_only:
+            clauses.append("anomaly_flag = 1")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT id, run_id, occurred_at, serial, stage, robot_id,
+                   metric_name, metric_value, unit, threshold_min, threshold_max,
+                   anomaly_flag, detail_json
+            FROM process_telemetry
+            {where}
+            ORDER BY occurred_at ASC, id ASC
+            LIMIT ?
+        """
+        params.append(max(1, min(int(limit), 2000)))
+        out: list[dict[str, Any]] = []
+        for row in con.execute(sql, params):
+            item = dict(row)
+            item["anomaly"] = bool(item.pop("anomaly_flag"))
             try:
                 item["detail"] = json.loads(item.pop("detail_json") or "{}")
             except Exception:

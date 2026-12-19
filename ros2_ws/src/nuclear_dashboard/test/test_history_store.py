@@ -155,3 +155,58 @@ def test_backfill_on_real_intake_sample_if_present(tmp_path):
         assert str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
     finally:
         con.close()
+
+
+def test_independent_archive_and_process_telemetry(tmp_path):
+    """drums.db 없이 독립 lifecycle_archive.sqlite 에 전 공정 텔레메트리를 기록/조회해야 함."""
+    from nuclear_dashboard.history_store import (
+        ensure_archive_schema,
+        query_telemetry,
+        record_telemetry,
+    )
+
+    arch = ensure_archive_schema(tmp_path / "lifecycle_archive.sqlite")
+    con = sqlite3.connect(arch)
+    try:
+        record_telemetry(
+            con,
+            run_id="run_20261219_a",
+            serial="2026100099",
+            stage="INTAKE_GATED",
+            robot_id="intake_gate",
+            metric_name="intake_dose_msvh",
+            metric_value=0.24,
+            unit="mSv/h",
+            threshold_max=0.50,
+        )
+        record_telemetry(
+            con,
+            run_id="run_20261219_a",
+            serial="2026100099",
+            stage="STORAGE_TRANSIT",
+            robot_id="forklift_b",
+            metric_name="travel_speed_mps",
+            metric_value=1.85,
+            unit="m/s",
+            threshold_max=1.20,
+        )
+        record_telemetry(
+            con,
+            run_id="run_20261219_a",
+            serial="2026100099",
+            stage="STORAGE_TRANSIT",
+            robot_id="forklift_b",
+            metric_name="max_tilt_deg",
+            metric_value=12.4,
+            unit="deg",
+            threshold_max=8.0,
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    all_rows = query_telemetry(arch, serial="2026100099")
+    assert len(all_rows) == 3
+    anoms = query_telemetry(arch, serial="2026100099", anomalies_only=True)
+    assert len(anoms) == 2
+    assert {a["metric_name"] for a in anoms} == {"travel_speed_mps", "max_tilt_deg"}

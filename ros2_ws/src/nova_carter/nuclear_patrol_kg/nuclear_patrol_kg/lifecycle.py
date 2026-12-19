@@ -454,17 +454,337 @@ def _extract_patrol_observations(patrol_log_dir: Optional[Path | str]) -> Dict[s
     }
 
 
+def load_archive_snapshot(
+    archive_db_path: Optional[Path | str],
+    fallback_db_path: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """독립 아카이브 SQLite(`lifecycle_archive.sqlite`)에서 전 공정 `drum_history` 와 `process_telemetry` 를 읽습니다."""
+    out: Dict[str, Any] = {
+        "available": False,
+        "history": defaultdict(list),
+        "telemetry": defaultdict(list),
+    }
+    candidates: List[Path] = []
+    for raw in (archive_db_path, fallback_db_path):
+        if raw:
+            p = Path(raw)
+            if p.is_file() and p.stat().st_size > 0 and p not in candidates:
+                candidates.append(p)
+    if not candidates:
+        return out
+
+    seen_hist_keys: set[Tuple[str, str, str]] = set()
+    for path in candidates:
+        con = sqlite3.connect(path, timeout=5)
+        con.row_factory = sqlite3.Row
+        try:
+            tables = {
+                r[0]
+                for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "process_telemetry" in tables:
+                out["available"] = True
+                rows = con.execute(
+                    """
+                    SELECT id, run_id, occurred_at, serial, stage, robot_id,
+                           metric_name, metric_value, unit, threshold_min, threshold_max,
+                           anomaly_flag, detail_json
+                    FROM process_telemetry
+                    ORDER BY occurred_at ASC, id ASC
+                    """
+                ).fetchall()
+                for r in rows:
+                    ser = str(r["serial"] or "").strip()
+                    if not ser:
+                        continue
+                    try:
+                        detail = json.loads(r["detail_json"] or "{}")
+                    except Exception:
+                        detail = {}
+                    out["telemetry"][ser].append(
+                        {
+                            "run_id": r["run_id"],
+                            "occurred_at": r["occurred_at"],
+                            "stage": r["stage"],
+                            "robot_id": r["robot_id"],
+                            "metric_name": r["metric_name"],
+                            "metric_value": float(r["metric_value"]),
+                            "unit": r["unit"] or "",
+                            "threshold_min": r["threshold_min"],
+                            "threshold_max": r["threshold_max"],
+                            "anomaly": bool(r["anomaly_flag"]),
+                            "detail": detail,
+                        }
+                    )
+            if "drum_history" in tables and path != fallback_db_path:
+                out["available"] = True
+                rows = con.execute(
+                    """
+                    SELECT id, occurred_at, serial, stage, source, level, location,
+                           container, dose_msvh, label_status, defect, route, detail_json
+                    FROM drum_history
+                    ORDER BY occurred_at ASC, id ASC
+                    """
+                ).fetchall()
+                for r in rows:
+                    ser = str(r["serial"] or "").strip()
+                    if not ser:
+                        continue
+                    dedup_key = (ser, str(r["occurred_at"] or ""), str(r["stage"] or ""))
+                    if dedup_key in seen_hist_keys:
+                        continue
+                    seen_hist_keys.add(dedup_key)
+                    item = dict(r)
+                    try:
+                        item["detail"] = json.loads(item.pop("detail_json") or "{}")
+                    except Exception:
+                        item["detail"] = {}
+                    out["history"][ser].append(item)
+        finally:
+            con.close()
+    return out
+
+
+# 공정/센서별 선언적 인과 매핑 규칙 (새 공정·센서는 이 테이블에 추가하거나, 미등록이어도 범용 폴백으로 자동 처리)
+PROCESS_CAUSAL_RULES: List[Dict[str, Any]] = [
+    {
+        "root_cause": "TRANSIT_IMPACT_DAMAGE",
+        "action_tier": "OVERPACK_ISOLATE",
+        "stage_tokens": ("TRANSIT", "FORKLIFT", "STORAGE_TRANSIT"),
+        "robot_tokens": ("FORKLIFT",),
+        "metrics": ("travel_speed_mps", "max_tilt_deg", "impact_g", "fork_shock_g", "vibration_g"),
+        "description": "이송 공정 중 속도·기울기·충격 기준 이탈로 드럼 외관 찌그러짐 또는 차폐 저하가 발생했을 가능성이 높습니다.",
+        "actions": [
+            "단순 구역 재배치를 보류하고 격리 구역(Q1/Q2)으로 이동",
+            "드럼 외관(하부·측면) 찌그러짐 및 밀봉 정밀 점검 후 320L 오버팩 재포장",
+            "선량 2.0 mSv/h 이상 또는 누설 확인 시 폐기/재처리 절차 개시",
+        ],
+    },
+    {
+        "root_cause": "ARM_HANDLING_DAMAGE",
+        "action_tier": "OVERPACK_ISOLATE",
+        "stage_tokens": ("PALLETIZED", "OVERPACKED", "HANDLING", "ARM"),
+        "robot_tokens": ("ARM1", "ARM2", "FANUC"),
+        "metrics": ("grip_force_n", "grip_pressure_kpa", "drop_detected", "arm_impact_g"),
+        "description": "로봇암 파지·적재 공정 이상으로 드럼 변형 또는 국부 손상이 발생했을 가능성이 높습니다.",
+        "actions": [
+            "해당 드럼 격리 및 외관·밀봉 상태 정밀 검사",
+            "로봇암 그리퍼 파지력·정렬 오프셋 캘리브레이션 점검",
+        ],
+    },
+    {
+        "root_cause": "SEAL_FASTENING_DEFECT",
+        "action_tier": "OVERPACK_ISOLATE",
+        "stage_tokens": ("SEAL", "BOLT", "FASTEN"),
+        "robot_tokens": ("ARM3", "DOOSAN"),
+        "metrics": ("bolt_torque_nm", "seal_ok", "lid_gap_mm", "bolt_count_ok"),
+        "description": "볼트 체결·밀봉 공정 기준 이탈로 기밀이 부족해 보관 중 선량 상승·누설이 진행됐을 가능성이 높습니다.",
+        "actions": [
+            "ARM #3 볼트 체결 토크 재검증 및 오버팩 재밀봉 수행",
+            "재밀봉 후 순찰 로봇 근접 재측정(RECHECK)으로 선량 안정화 확인",
+        ],
+    },
+    {
+        "root_cause": "DECON_INSUFFICIENT",
+        "action_tier": "OVERPACK_ISOLATE",
+        "stage_tokens": ("DECON", "WASH"),
+        "robot_tokens": ("DECON", "AIRLOCK"),
+        "metrics": ("residual_bq_cm2", "wash_pressure_bar", "decon_pass"),
+        "description": "제염 공정 기준 미달로 표면 오염이 잔류한 상태로 보관소에 반입됐을 가능성이 높습니다.",
+        "actions": [
+            "해당 드럼 재제염(DECON) 회송 및 표면 오염도 재측정",
+            "제염실 세척 압력·RPM 검증 센서 점검",
+        ],
+    },
+    {
+        "root_cause": "INTAKE_DEFECT_PASS_THROUGH",
+        "action_tier": "OVERPACK_ISOLATE",
+        "stage_tokens": ("INTAKE", "CONVEYOR", "ENTRANCE"),
+        "robot_tokens": ("INTAKE", "CONVEYOR", "CAM"),
+        "metrics": ("dent_score", "corrosion_score", "surface_bq_cm2", "conveyor_impact_g"),
+        "description": "반입·컨베이어 단계에서 외관·오염 이상 징후가 있었으나 정상 라인으로 통과했을 가능성이 높습니다.",
+        "actions": [
+            "해당 드럼 격리 및 반입 비전·게이트 판정 임계치 재검증",
+            "필요 시 320L 오버팩 재포장 또는 폐기 검토",
+        ],
+    },
+    {
+        "root_cause": "CONTAINMENT_DEGRADATION",
+        "action_tier": "DISPOSE_REVIEW",
+        "stage_tokens": ("PATROL", "STORAGE"),
+        "robot_tokens": ("NOVA_CARTER", "PATROL", "STORAGE_SENSOR"),
+        "metrics": ("temp_c", "voc_ppm", "moisture_pct", "surface_bq_cm2"),
+        "description": "보관 중 환경·누설 센서 이상과 선량 변화가 동반되어 내부 부식 또는 밀봉 열화가 진행 중일 가능성이 높습니다.",
+        "actions": [
+            "즉시 격리(Q1/Q2) 및 표면 오염·가스 누설 정밀 검사",
+            "재포장 불가 판정 시 폐기/재처리 절차 전환",
+        ],
+    },
+]
+
+
+def _match_causal_rule(anom: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    stage_u = str(anom.get("stage") or "").upper()
+    robot_u = str(anom.get("robot_id") or "").upper()
+    metric = str(anom.get("metric_name") or "").strip()
+    for rule in PROCESS_CAUSAL_RULES:
+        if metric in rule["metrics"]:
+            return rule
+    for rule in PROCESS_CAUSAL_RULES:
+        if any(tok in robot_u for tok in rule["robot_tokens"]) or any(
+            tok in stage_u for tok in rule["stage_tokens"]
+        ):
+            return rule
+    return None
+
+
+def _anomaly_exceed_ratio(anom: Dict[str, Any]) -> float:
+    val = float(anom.get("metric_value", 0.0))
+    tmax = anom.get("threshold_max")
+    tmin = anom.get("threshold_min")
+    if tmax is not None and float(tmax) > 0 and val > float(tmax):
+        return round(val / float(tmax), 2)
+    if tmin is not None and float(tmin) > 0 and val < float(tmin):
+        return round(float(tmin) / max(val, 1e-6), 2)
+    return 1.0
+
+
+def build_causal_chain(
+    *,
+    serial: str,
+    intake_dose: Optional[float],
+    grade_limit: Optional[float],
+    telemetry_list: List[Dict[str, Any]],
+    dose_trend: Dict[str, Any],
+    contradictions: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """전 공정 텔레메트리 이상치와 생애주기 모순을 일반화된 규칙 + 범용 폴백으로 연결합니다."""
+    anomalies = [t for t in telemetry_list if t.get("anomaly")]
+    codes = {str(c.get("code") or "") for c in contradictions}
+    has_high_contra = any(str(c.get("severity") or "") == "HIGH" for c in contradictions)
+    has_dose_issue = bool(codes & {"DOSE_DRIFT", "GRADE_MISMATCH", "DOSE_RISING_TREND"})
+
+    # 1) 선행 공정 텔레메트리 이상치를 규칙표 또는 범용 PROCESS_ANOMALY 로 매핑
+    matched_rules: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+    unmatched_anoms: List[Dict[str, Any]] = []
+    by_rule_name: Dict[str, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
+    for anom in anomalies:
+        rule = _match_causal_rule(anom)
+        if rule is not None:
+            key = rule["root_cause"]
+            if key not in by_rule_name:
+                by_rule_name[key] = (rule, [])
+            by_rule_name[key][1].append(anom)
+        else:
+            unmatched_anoms.append(anom)
+    matched_rules = list(by_rule_name.values())
+
+    root_cause = "NORMAL"
+    action_tier = "MONITOR"
+    hypothesis = "특이 공정 이상 없음."
+    recommended_actions: List[str] = []
+
+    if matched_rules and (contradictions or anomalies):
+        # 가장 많은 이상 또는 최신 공정 이상을 대표 원인으로 선정하고, 복수 공정 이상도 함께 요약
+        primary_rule, primary_anoms = max(matched_rules, key=lambda kv: len(kv[1]))
+        root_cause = primary_rule["root_cause"]
+        action_tier = primary_rule["action_tier"]
+        max_ratio = max(_anomaly_exceed_ratio(a) for a in anomalies)
+        if (dose_trend.get("latest_msvh") or 0.0) >= 2.0 or (
+            has_dose_issue and (len(matched_rules) >= 2 or max_ratio >= 2.0)
+        ):
+            action_tier = "DISPOSE_REVIEW"
+
+        metric_desc = ", ".join(
+            f"{a['stage']}/{a['robot_id']}/{a['metric_name']}={a['metric_value']}{a['unit']}"
+            for a in anomalies[:5]
+        )
+        hypothesis = f"전 공정 이상({metric_desc}) 감지 — {primary_rule['description']}"
+        recommended_actions = list(primary_rule["actions"])
+    elif unmatched_anoms:
+        # 규칙표에 등록되지 않은 새 공정·신규 센서 이상도 코드 수정 없이 범용 원인 사슬로 자동 처리
+        first = unmatched_anoms[0]
+        stage_tag = re.sub(r"[^A-Z0-9_]+", "_", str(first.get("stage") or "UNKNOWN").upper()).strip("_") or "UNKNOWN"
+        root_cause = f"PROCESS_ANOMALY:{stage_tag}"
+        max_ratio = max(_anomaly_exceed_ratio(a) for a in unmatched_anoms)
+        if (dose_trend.get("latest_msvh") or 0.0) >= 2.0 or (has_high_contra and max_ratio >= 1.5):
+            action_tier = "DISPOSE_REVIEW"
+        elif has_dose_issue or has_high_contra:
+            action_tier = "OVERPACK_ISOLATE"
+        else:
+            action_tier = "RECHECK"
+        metric_desc = ", ".join(
+            f"{a['stage']}/{a['robot_id']}/{a['metric_name']}={a['metric_value']}{a['unit']}"
+            for a in unmatched_anoms[:5]
+        )
+        hypothesis = (
+            f"{first.get('stage')} 공정({first.get('robot_id')})의 기준 이탈({metric_desc})이 "
+            f"선행 원인으로 작용해 현재 이상으로 이어졌을 가능성이 있습니다."
+        )
+        recommended_actions = [
+            f"{first.get('stage')} 공정 장비({first.get('robot_id')}) 로그 및 대상 드럼 상태 정밀 점검",
+            "격리(Q1/Q2) 후 외관·밀봉 재검증 및 필요 시 오버팩 재포장/폐기 검토"
+            if action_tier in ("OVERPACK_ISOLATE", "DISPOSE_REVIEW")
+            else "순찰 로봇 근접 재확인(RECHECK)으로 추세 추적",
+        ]
+    elif "GRADE_MISMATCH" in codes and intake_dose is not None and grade_limit is not None and intake_dose >= grade_limit:
+        root_cause = "INITIAL_MISPLACEMENT"
+        action_tier = "RELOCATE"
+        hypothesis = (
+            f"반입/등록 시점부터 선량({intake_dose:.2f} mSv/h)이 구역 한도({grade_limit:.2f} mSv/h)를 초과해 "
+            f"초기 등급 분류 또는 구역 오배치로 판단됩니다."
+        )
+        recommended_actions = [
+            "지게차로 중준위 Bay B 구역으로 재배치(RELOCATE_TO_BAY_B)",
+            "반입 게이트 선량 분류 로직 및 라벨 등급 대조 검증",
+        ]
+    elif "DOSE_DRIFT" in codes or "DOSE_RISING_TREND" in codes:
+        root_cause = "UNEXPLAINED_DOSE_RISE"
+        action_tier = "OVERPACK_ISOLATE"
+        hypothesis = (
+            "반입 대비 보관 중 선량이 상승하고 있으나 선행 공정 텔레메트리 이상은 기록되지 않아 "
+            "현장 밀봉 점검 및 인접 드럼 차폐 영향 확인이 필요합니다."
+        )
+        recommended_actions = [
+            "차기 순찰 집중 추적 및 밀봉·외관 상태 현장 점검",
+            "상승 지속 시 격리 구역(Q1/Q2) 이동 및 오버팩 재포장 검토",
+        ]
+    elif "LABEL_DEGRADATION" in codes:
+        root_cause = "LABEL_DEGRADATION"
+        action_tier = "RECHECK"
+        hypothesis = "이송·보관 과정에서 라벨 가림 또는 훼손이 발생한 것으로 판단됩니다."
+        recommended_actions = ["Nova Carter 근접 재출동(RECHECK) 또는 현장 라벨 재부착"]
+
+    return {
+        "serial": serial,
+        "root_cause": root_cause,
+        "action_tier": action_tier,
+        "hypothesis": hypothesis,
+        "precursors": anomalies[:8],
+        "recommended_actions": recommended_actions,
+    }
+
+
 def analyze_lifecycle(
     *,
     db_path: Optional[Path | str] = None,
     patrol_log_dir: Optional[Path | str] = None,
+    archive_db_path: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
-    """`drums.db` 와 `patrol_log_dir` 를 교차 분석해 생애주기 모순·지표·그래프 요소를 산출합니다."""
+    """`drums.db` · `lifecycle_archive.sqlite` · `patrol_log_dir` 를 교차 분석해 생애주기 모순·인과 사슬·지표를 산출합니다."""
     db_snap = load_drums_db_snapshot(db_path)
+    resolved_archive = archive_db_path
+    if resolved_archive is None and patrol_log_dir is not None:
+        cand = Path(patrol_log_dir) / "lifecycle_archive.sqlite"
+        if cand.is_file():
+            resolved_archive = cand
+    archive_snap = load_archive_snapshot(resolved_archive, fallback_db_path=db_path)
     patrol = _extract_patrol_observations(patrol_log_dir)
 
     all_serials = sorted(
         set(db_snap["drums"].keys())
+        | set(archive_snap["history"].keys())
+        | set(archive_snap["telemetry"].keys())
         | set(patrol["drum_observations"].keys())
         | set(patrol.get("verdicts_by_serial", {}).keys())
     )
@@ -479,14 +799,30 @@ def analyze_lifecycle(
     for ser in all_serials:
         db_info = db_snap["drums"].get(ser)
         db_insp = list(db_snap["inspections"].get(ser, ()))
-        db_hist = list(db_snap["history"].get(ser, ()))
+        db_hist = list(db_snap["history"].get(ser, ())) + list(archive_snap["history"].get(ser, ()))
+        telemetry_list = list(archive_snap["telemetry"].get(ser, ()))
         obs_list = list(patrol["drum_observations"].get(ser, ()))
         verdict_list = list(patrol.get("verdicts_by_serial", {}).get(ser, ()))
         drum_contradictions: List[Dict[str, Any]] = []
 
         # ----- 1) 선량 추세 모순 (DOSE_DRIFT) & 구역 등급 이탈 (GRADE_MISMATCH) -----
         intake_dose = db_info["radrate_msvh"] if db_info else None
+        if intake_dose is None:
+            for h in db_hist:
+                if h.get("dose_msvh") is not None:
+                    intake_dose = float(h["dose_msvh"])
+                    break
+        if intake_dose is None:
+            for t in telemetry_list:
+                if t.get("metric_name") in ("intake_dose_msvh", "radrate_msvh"):
+                    intake_dose = float(t["metric_value"])
+                    break
         level = (db_info.get("level") if db_info else None) or None
+        if level is None:
+            for h in db_hist:
+                if h.get("level"):
+                    level = str(h["level"])
+                    break
         grade_limit = GRADE_LIMIT_MSVH.get(str(level or "").lower())
 
         localized_obs = [o for o in obs_list if o.get("dose_basis") == "localized_drum" and o.get("dose_msvh") is not None]
@@ -812,6 +1148,15 @@ def analyze_lifecycle(
             )
         )
 
+        causal_chain = build_causal_chain(
+            serial=ser,
+            intake_dose=intake_dose,
+            grade_limit=grade_limit,
+            telemetry_list=telemetry_list,
+            dose_trend=dose_trend,
+            contradictions=drum_contradictions,
+        )
+
         drum_ledgers[ser] = {
             "serial": ser,
             "level": level,
@@ -823,6 +1168,8 @@ def analyze_lifecycle(
             "patrol_dose_msvh": dose_series[-1]["dose_msvh"] if dose_series else None,
             "dose_series": dose_series,
             "dose_trend": dose_trend,
+            "telemetry": telemetry_list,
+            "causal_chain": causal_chain,
             "intake_inspections": db_insp,
             "patrol_observations": obs_list,
             "verdicts": verdict_list,

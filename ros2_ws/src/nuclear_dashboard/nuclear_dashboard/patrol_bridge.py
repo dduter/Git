@@ -160,7 +160,101 @@ def _using_external_llm() -> bool:
     return not any(host in url for host in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]"))
 
 
-def _default_ask(log_dir: Path, question: str) -> Dict[str, Any]:
+_ASK_SYSTEM_PROMPT = (
+    "너는 방사성폐기물 전 공정(반입·로봇암·지게차·순찰) 생애주기 관제 도우미다. "
+    "아래 점검 기록([E번호]), 생애주기 인과 분석([생애주기 인과 분석 · 전 공정 텔레메트리]), "
+    "연관 위키를 근거로 한국어로 답한다.\n"
+    "답변은 반드시 다음 3단계 흐름으로 논리적이고 구체적으로 작성한다:\n"
+    "1) 알람 발생 이유 (사실): 핵심 수치(선량 mSv/h, 한도, 위치)와 근거 번호([E번호]) 명시\n"
+    "2) 생애주기 기반 원인 분석 (공정 인과 추적): 반입 → 로봇암 → 지게차 이송 → 순찰 타임라인에서 "
+    "어느 시점·어느 로봇의 어떤 로그/센서 값이 기준을 벗어났는지 짚고, "
+    "그 값 때문에 어떤 물리적 문제(예: 지게차 과속·기울어짐으로 인한 하부 충격·찌그러짐, "
+    "볼트 토크 미달로 인한 밀봉 불량, 초기 등급 오배치 등)가 발생해 현재 알람으로 이어졌는지 설명\n"
+    "3) 최종 조치 결정: 지식그래프의 조치 등급(action_tier)과 권고 조치를 근거로 "
+    "단순 재배치(Bay B) / 격리·오버팩 재포장(Q1·Q2) / 즉각 폐기·재처리 검토 / 재순찰(RECHECK) 중 "
+    "무엇을 왜 실행해야 하는지 순서대로 제시\n"
+    "기록에 없는 드럼 번호나 수치는 절대 지어내지 말고, 기록된 선행 이상치를 바탕으로만 인과를 설명한다."
+)
+
+
+def _load_lifecycle_causal_context(
+    log_dir: Path,
+    question: str,
+    db_path: Optional[Path] = None,
+) -> str:
+    from nuclear_patrol_kg.lifecycle import analyze_lifecycle
+
+    archive_cand = log_dir / "lifecycle_archive.sqlite"
+    analysis = analyze_lifecycle(
+        db_path=db_path if (db_path and db_path.is_file()) else None,
+        patrol_log_dir=log_dir,
+        archive_db_path=archive_cand if archive_cand.is_file() else None,
+    )
+    drums = analysis.get("drums") or {}
+    if not drums:
+        return ""
+
+    mentioned = re.findall(r"\b20\d{8}\b", question)
+    targets = [s for s in dict.fromkeys(mentioned) if s in drums]
+    if not targets:
+        targets = [
+            s for s, d in drums.items()
+            if d.get("contradictions") or (d.get("causal_chain") or {}).get("precursors")
+        ][:3]
+    if not targets:
+        return ""
+
+    lines = ["", "[생애주기 인과 분석 · 전 공정 텔레메트리]"]
+    for ser in targets[:3]:
+        d = drums[ser]
+        cc = d.get("causal_chain") or {}
+        tr = d.get("dose_trend") or {}
+        lines.append(
+            f"- 드럼 {ser} | 상태={d.get('status')} | 반입선량={d.get('intake_dose_msvh')} mSv/h | "
+            f"최신순찰={d.get('patrol_dose_msvh')} mSv/h | 추세={tr.get('direction')} (Δ={tr.get('delta_msvh')}, {tr.get('sample_count')}회)"
+        )
+        lines.append(
+            f"  인과판정: root_cause={cc.get('root_cause')} | action_tier={cc.get('action_tier')} | "
+            f"가설={cc.get('hypothesis')}"
+        )
+        if cc.get("precursors"):
+            for p in cc["precursors"]:
+                lines.append(
+                    f"  선행이상: [{p.get('occurred_at')}] stage={p.get('stage')} robot={p.get('robot_id')} "
+                    f"{p.get('metric_name')}={p.get('metric_value')}{p.get('unit')} "
+                    f"(기준 min={p.get('threshold_min')}, max={p.get('threshold_max')})"
+                )
+        if cc.get("recommended_actions"):
+            lines.append("  권고조치: " + " / ".join(cc["recommended_actions"]))
+        tl = d.get("timeline") or []
+        if tl:
+            tl_brief = " -> ".join(
+                f"{t.get('stage')}({t.get('location') or t.get('container') or '-'}, dose={t.get('dose_msvh')})"
+                for t in tl[-6:]
+            )
+            lines.append(f"  타임라인: {tl_brief}")
+    return "\n".join(lines)
+
+
+def _load_wiki_context(log_dir: Path, question: str, limit: int = 4) -> str:
+    from nuclear_patrol_kg.wiki_compiler import search_wiki_fts
+
+    fts_path = log_dir / "wiki" / "wiki_fts.sqlite"
+    if not fts_path.is_file():
+        return ""
+    hits = search_wiki_fts(fts_path, question, limit=limit)
+    if not hits:
+        return ""
+    lines = ["", "[연관 위키 · 생애주기 모순 · 권고 조치]"]
+    for h in hits:
+        lines.append(
+            f"- [{h['kind']}:{h['key']}] status={h['status']} | 요약={h.get('contradictions') or '-'}\n"
+            f"  발췌: {h.get('snippet') or ''}"
+        )
+    return "\n".join(lines)
+
+
+def _default_ask(log_dir: Path, question: str, db_path: Optional[Path] = None) -> Dict[str, Any]:
     _ensure_kg_importable()
     from nuclear_patrol_kg import ask
     from nuclear_patrol_kg.wiki_compiler import call_openai_compatible_text
@@ -171,9 +265,15 @@ def _default_ask(log_dir: Path, question: str) -> Dict[str, Any]:
     evidence, alarms = ask.load_evidence(path)
     history = ask.latest(log_dir / "patrol_kg_decisions.jsonl")
     prompt = ask.build_prompt(question, evidence, alarms, history)
+    causal_ctx = _load_lifecycle_causal_context(log_dir, question, db_path=db_path)
+    if causal_ctx:
+        prompt = prompt + "\n" + causal_ctx
+    wiki_ctx = _load_wiki_context(log_dir, question)
+    if wiki_ctx:
+        prompt = prompt + "\n" + wiki_ctx
 
     if _using_external_llm():
-        answer, mode = call_openai_compatible_text(prompt)
+        answer, mode = call_openai_compatible_text(prompt, system_prompt=_ASK_SYSTEM_PROMPT)
         if answer is None:
             return {"ok": False, "message": f"외부 LLM API 호출 실패 ({mode})"}
     else:
@@ -486,7 +586,10 @@ class PatrolBridge:
         if not self._asking.acquire(blocking=False):
             return 409, {"ok": False, "message": "이전 질문에 답하는 중입니다"}
         try:
-            result = self._ask(self.log_dir, question)
+            if self._ask is _default_ask:
+                result = _default_ask(self.log_dir, question, db_path=self.db_path)
+            else:
+                result = self._ask(self.log_dir, question)
             return (200 if result.get("ok") else 404), result
         except ImportError:
             return 503, {"ok": False, "message": "nuclear_patrol_kg 패키지를 찾을 수 없습니다"}

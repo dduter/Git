@@ -346,3 +346,154 @@ def test_dose_trend_and_rising_warning(tmp_path):
         c["code"] == "DOSE_RISING_TREND" and c["serial"] == "2026101000"
         for c in res["contradictions"]
     )
+
+
+def test_causal_chain_transit_impact_from_independent_archive(tmp_path):
+    """drums.db 없이 lifecycle_archive.sqlite 만으로 지게차 과속·기울어짐 -> 선량 급증 인과 사슬을 도출해야 함."""
+    import sqlite3
+    from nuclear_dashboard.history_store import ensure_archive_schema, record_telemetry
+
+    log_dir = tmp_path / "patrol_causal"
+    snap = log_dir / "snapshots" / "pallet_inspection"
+    snap.mkdir(parents=True)
+    arch = ensure_archive_schema(log_dir / "lifecycle_archive.sqlite")
+    con = sqlite3.connect(arch)
+    try:
+        record_telemetry(
+            con,
+            run_id="run_causal_1",
+            serial="2026100099",
+            stage="INTAKE_GATED",
+            robot_id="intake_gate",
+            metric_name="intake_dose_msvh",
+            metric_value=0.24,
+            unit="mSv/h",
+            threshold_max=0.50,
+            occurred_at="2026-12-19 09:00:00",
+        )
+        record_telemetry(
+            con,
+            run_id="run_causal_1",
+            serial="2026100099",
+            stage="STORAGE_TRANSIT",
+            robot_id="forklift_b",
+            metric_name="travel_speed_mps",
+            metric_value=1.85,
+            unit="m/s",
+            threshold_max=1.20,
+            occurred_at="2026-12-19 09:05:00",
+        )
+        record_telemetry(
+            con,
+            run_id="run_causal_1",
+            serial="2026100099",
+            stage="STORAGE_TRANSIT",
+            robot_id="forklift_b",
+            metric_name="max_tilt_deg",
+            metric_value=12.4,
+            unit="deg",
+            threshold_max=8.0,
+            occurred_at="2026-12-19 09:05:02",
+        )
+        record_telemetry(
+            con,
+            run_id="run_causal_1",
+            serial="2026100099",
+            stage="STORAGE_TRANSIT",
+            robot_id="forklift_b",
+            metric_name="impact_g",
+            metric_value=2.9,
+            unit="g",
+            threshold_max=2.0,
+            occurred_at="2026-12-19 09:05:03",
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    (snap / "inspections.jsonl").write_text(
+        json.dumps(
+            {
+                "viewpoint": "A1_FRONT",
+                "zone": "A",
+                "status": "ALARM",
+                "expected": 1,
+                "confirmed": 1,
+                "missing": [],
+                "problems": ["GRADE_MISMATCH 0.78mSv/h->RELOCATE_TO_BAY_B"],
+                "dose": {
+                    "estimated_surface_dose_msvh": 0.78,
+                    "zone_limit_msvh": 0.50,
+                    "alert_type": "GRADE_MISMATCH",
+                    "localized_drum": {
+                        "serial": "2026100099",
+                        "estimated_surface_dose_msvh": 0.78,
+                    },
+                },
+                "docking": {"ok": True},
+                "photos": ["/tmp/c1.png"],
+                "results": [{"status": "PASS", "serial": "2026100099", "kind": "low"}],
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    res = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
+    cc = res["drums"]["2026100099"]["causal_chain"]
+    assert cc["root_cause"] == "TRANSIT_IMPACT_DAMAGE"
+    assert cc["action_tier"] == "OVERPACK_ISOLATE"
+    assert len(cc["precursors"]) == 3
+
+
+def test_causal_chain_generalizes_to_arm_and_unknown_future_sensors(tmp_path):
+    """규칙표의 다른 공정(ARM1 파지 과압)과 규칙표에 없는 신규 공정/센서 모두 자동 인과 사슬을 생성해야 함."""
+    import sqlite3
+    from nuclear_dashboard.history_store import ensure_archive_schema, record_telemetry
+
+    log_dir = tmp_path / "patrol_generic"
+    snap = log_dir / "snapshots" / "pallet_inspection"
+    snap.mkdir(parents=True)
+    arch = ensure_archive_schema(log_dir / "lifecycle_archive.sqlite")
+    con = sqlite3.connect(arch)
+    try:
+        # 1) ARM #1 파지 과압 (규칙표 매칭)
+        record_telemetry(
+            con,
+            run_id="run_g1",
+            serial="2026100081",
+            stage="PALLETIZED",
+            robot_id="arm1_fanuc",
+            metric_name="grip_force_n",
+            metric_value=950.0,
+            unit="N",
+            threshold_max=600.0,
+        )
+        # 2) 규칙표에 전혀 등록되지 않은 미래의 신규 공정/센서 (범용 폴백)
+        record_telemetry(
+            con,
+            run_id="run_g1",
+            serial="2026100082",
+            stage="CRANE_HOIST",
+            robot_id="overhead_crane_2",
+            metric_name="cable_swing_deg",
+            metric_value=18.5,
+            unit="deg",
+            threshold_max=10.0,
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    (snap / "inspections.jsonl").write_text("", encoding="utf-8")
+    res = analyze_lifecycle(db_path=None, patrol_log_dir=log_dir)
+
+    cc_arm = res["drums"]["2026100081"]["causal_chain"]
+    assert cc_arm["root_cause"] == "ARM_HANDLING_DAMAGE"
+    assert cc_arm["action_tier"] == "OVERPACK_ISOLATE"
+
+    cc_new = res["drums"]["2026100082"]["causal_chain"]
+    assert cc_new["root_cause"] == "PROCESS_ANOMALY:CRANE_HOIST"
+    assert cc_new["action_tier"] == "RECHECK"
+    assert cc_new["precursors"][0]["metric_name"] == "cable_swing_deg"
