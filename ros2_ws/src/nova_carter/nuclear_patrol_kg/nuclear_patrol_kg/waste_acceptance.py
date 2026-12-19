@@ -55,7 +55,9 @@ def evaluate_wac(
     lim = WAC_LIMITS
     torque = _latest(tl, "bolt_torque_nm")
     gap = _latest(tl, "lid_gap_mm")
-    residual = _latest(tl, "residual_bq_cm2")
+    # 표면 오염: 제염 잔류와 순찰·반입에서 잰 표면 오염 중 가장 나쁜 값 (둘 다 같은 한도)
+    contam_vals = [v for v in (_latest(tl, "residual_bq_cm2"), _latest(tl, "surface_bq_cm2")) if v is not None]
+    residual = max(contam_vals) if contam_vals else None
     dent = _latest(tl, "dent_score")
     corr = _latest(tl, "corrosion_score")
     tmin, tmax = lim["bolt_torque_nm"]

@@ -164,3 +164,41 @@ def test_probabilistic_model_beats_rule_table_on_high_fault_random_set():
     assert fitted["top1"] > rule["top1"] + 0.10
     assert fitted["top2"] >= 0.95
     assert fitted["multi_fault_both_in_top2"] >= 0.75
+
+
+def test_single_ambiguous_anomaly_uses_probability_top1_and_marks_low_confidence():
+    """실주행 사례: 공유 증상(surface_bq_cm2) 하나만 이상이고 나머지는 정상 측정 -> 규칙표의 '먼저 걸린 규칙(INTAKE)'이 아니라
+    확률 모델 1순위를 쓰고, 확신 낮음으로 표시한다."""
+    t = [
+        _row("INTAKE_GATED", "intake_dose_msvh", 0.27, False, "intake_gate"),
+        _row("INTAKE_GATED", "dent_score", 0.1, False, "intake_cam"),
+        _row("DECON_DONE", "residual_bq_cm2", 1.0, False, "decon_booth"),
+        _row("PALLETIZED", "grip_force_n", 450.0, False, "arm1_fanuc"),
+        _row("SEALED", "bolt_torque_nm", 45.0, False, "arm3_doosan"),
+        _row("STORAGE_TRANSIT", "impact_g", 0.8, False, "forklift_b"),
+        _row("PATROL_CONFIRMED", "temp_c", 30.0, False, "nova_carter"),
+        _row("PATROL_CONFIRMED", "voc_ppm", 3.0, False, "nova_carter"),
+        _row("PATROL_CONFIRMED", "surface_bq_cm2", 7.0, True, "nova_carter"),
+        _row("FIXED_SENSOR_ALARM", "alarm", 1.0, True, "wall_sensor"),
+    ]
+    c = build_causal_chain(serial="s", intake_dose=0.3, grade_limit=0.5, telemetry_list=t,
+                           dose_trend={"latest_msvh": None}, contradictions=[])
+    assert c["rule_root_cause"] == "INTAKE_DEFECT_PASS_THROUGH"  # 규칙표는 순서상 먼저 걸린 규칙
+    assert c["root_cause"] == c["candidates"][0]["cause"] != "INTAKE_DEFECT_PASS_THROUGH"
+    assert c["confidence_level"] == "LOW" and "확신 낮음" in c["hypothesis"]
+
+
+def test_wac_contamination_uses_worst_of_residual_and_surface():
+    bad = evaluate_wac(dose_msvh=0.3, telemetry=[_row("DECON_DONE", "residual_bq_cm2", 1.0, False),
+                                                 _row("PATROL_CONFIRMED", "surface_bq_cm2", 7.0, True)])
+    assert "WAC_CONTAM" in bad["failed"] and bad["status"] == "REJECT"
+
+
+def test_wiki_summary_does_not_say_normal_when_chain_found_a_cause():
+    from nuclear_patrol_kg.wiki_compiler import _fallback_drum_narrative
+    ledger = {"serial": "S1", "zone": "A", "contradictions": [], "patrol_observations": [{"viewpoint": "A1_FRONT"}],
+              "causal_chain": {"root_cause": "DECON_INSUFFICIENT", "confidence_level": "LOW", "hypothesis": "h",
+                               "recommended_actions": ["재제염"]}}
+    n = _fallback_drum_narrative(ledger)
+    assert "정상 확인" not in n["summary"] and "DECON_INSUFFICIENT" in n["summary"]
+    assert n["recommended_actions"] == ["재제염"]

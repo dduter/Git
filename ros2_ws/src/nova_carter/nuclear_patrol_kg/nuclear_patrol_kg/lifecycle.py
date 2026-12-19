@@ -779,6 +779,11 @@ def build_causal_chain(
         "candidates": (bayes or {}).get("candidates", []),
         "p_no_fault": (bayes or {}).get("p_no_fault"),
         "confidence": ((bayes or {}).get("candidates") or [{}])[0].get("probability"),
+        "confidence_level": (
+            None if not bayes else
+            "HIGH" if bayes["candidates"][0]["probability"] >= 0.80 else
+            "MEDIUM" if bayes["candidates"][0]["probability"] >= 0.50 else "LOW"
+        ),
         "sequence_findings": seq["findings"],
         "wac": wac,
     }
@@ -833,7 +838,8 @@ def build_causal_chain(
     rule_root_cause = max(matched_rules, key=lambda kv: len(kv[1]))[0]["root_cause"] if matched_rules else None
     rules_by_cause = {r["root_cause"]: r for r in PROCESS_CAUSAL_RULES}
     bayes_top = (bayes or {}).get("candidates", [{}])[0] if bayes else {}
-    bayes_rule = rules_by_cause.get(bayes_top.get("cause")) if bayes_top.get("probability", 0.0) >= 0.30 else None
+    # 확률이 낮아도 1순위를 씁니다 (규칙표의 "먼저 걸린 규칙"은 순서만으로 고르는 임의 선택). 확신 정도는 confidence_level 로 따로 표시합니다.
+    bayes_rule = rules_by_cause.get(bayes_top.get("cause")) if bayes_top else None
     # 지표 이상이 하나도 규칙에 안 걸려도 공정 순서 결함이 뚜렷하면 확률 모델의 원인을 씁니다.
     if bayes_rule is not None and not matched_rules and seq["codes"] and bayes_top["probability"] >= 0.50:
         matched_rules = [(bayes_rule, list(precursor_anoms))]
@@ -921,6 +927,12 @@ def build_causal_chain(
         ground_truth_cause = "NO_RECORDED_PRECURSOR"
         ground_truth_match = None
         ground_truth_status = "NO_GROUND_TRUTH"
+
+    if extras.get("confidence_level") == "LOW" and root_cause not in ("NORMAL",):
+        hypothesis += (
+            f" (확신 낮음: 1순위 확률 {float(extras['confidence'] or 0):.0%}, 원인 없음 {float(extras['p_no_fault'] or 0):.0%} — "
+            "단일 지표 이상이거나 오탐일 수 있어 현장 확인 필요)"
+        )
 
     return {
         "serial": serial,

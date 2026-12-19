@@ -281,6 +281,16 @@ def _fallback_drum_narrative(ledger: Dict[str, Any]) -> Dict[str, Any]:
             act = c.get("recommended_action")
             if act and act not in actions:
                 actions.append(act)
+    elif (ledger.get("causal_chain") or {}).get("root_cause") not in (None, "NORMAL"):
+        # 순찰 관측은 일치해도 전 공정 역추적에서 원인이 도출된 드럼을 "정상 확인"이라고 쓰지 않습니다.
+        chain = ledger["causal_chain"]
+        level = chain.get("confidence_level")
+        summary = (
+            f"드럼 [[{ser}]] 은(는) 순찰 관측과 반입 원장은 일치하지만 전 공정 역추적에서 "
+            f"`{chain.get('root_cause')}` 가 도출되어 확인이 필요합니다" + (f" (확신 {level})." if level else ".")
+        )
+        cause = str(chain.get("hypothesis") or "")
+        actions = list(chain.get("recommended_actions") or []) or ["현장 점검 및 차기 순찰 재확인"]
     elif ledger.get("patrol_observations"):
         summary = (
             f"드럼 [[{ser}]] 은(는) 구역 {zone} 에서 순찰 관측과 반입 원장이 일치하며 정상 확인되었습니다."
@@ -418,7 +428,7 @@ def render_drum_wiki_markdown(
             lines.append(
                 "- **원인 후보(확률)**: "
                 + " · ".join(f"`{c['cause']}` {float(c['probability']):.0%}" for c in cands[:3])
-                + f" (원인 없음 {float(cc.get('p_no_fault') or 0):.0%}, 규칙표 단독 판정 `{cc.get('rule_root_cause')}`)"
+                + f" (확신 `{cc.get('confidence_level')}`, 원인 없음 {float(cc.get('p_no_fault') or 0):.0%}, 규칙표 단독 판정 `{cc.get('rule_root_cause')}`)"
             )
         for f in cc.get("sequence_findings") or ():
             lines.append(f"- **공정 순서 결함**: `{f.get('code')}` {f.get('message')}")
@@ -780,6 +790,14 @@ def compile_wiki(
             "ground_truth_status": (ledger.get("causal_chain") or {}).get("ground_truth_status"),
             "action_tier": (ledger.get("causal_chain") or {}).get("action_tier"),
             "detection_triggers": (ledger.get("causal_chain") or {}).get("detection_triggers") or [],
+            "candidates": [
+                {"cause": c.get("cause"), "probability": c.get("probability")}
+                for c in ((ledger.get("causal_chain") or {}).get("candidates") or [])[:3]
+            ],
+            "confidence_level": (ledger.get("causal_chain") or {}).get("confidence_level"),
+            "rule_root_cause": (ledger.get("causal_chain") or {}).get("rule_root_cause"),
+            "sequence_findings": [f.get("code") for f in ((ledger.get("causal_chain") or {}).get("sequence_findings") or [])],
+            "wac_status": ((ledger.get("causal_chain") or {}).get("wac") or {}).get("status"),
         }
         for ser, ledger in sorted(result["drums"].items())
         if (ledger.get("causal_chain") or {}).get("root_cause") not in (None, "", "NORMAL")
