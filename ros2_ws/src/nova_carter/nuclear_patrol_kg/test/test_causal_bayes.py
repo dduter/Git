@@ -304,3 +304,74 @@ def test_collector_orders_drums_in_time_in_every_mode_and_never_in_the_future(tm
         last = con.execute("select max(occurred_at) from process_telemetry").fetchone()[0]
         now = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
         assert last <= now                                                           # 미래 시각을 넣지 않는다
+
+
+# ── 실제 시뮬 이벤트 수집 (arm1 palletize · arm3 bolt_done) ──
+
+def _history_db(tmp_path):
+    import sqlite3
+    path = tmp_path / "drums.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE drum_history(id INTEGER PRIMARY KEY, serial TEXT, stage TEXT, container TEXT, detail_json TEXT)")
+    con.executemany("INSERT INTO drum_history(serial, stage, container, detail_json) VALUES (?,?,?,?)", [
+        ("2026001001", "INTAKE_GATED", None, '{"drum_index": 1}'),
+        ("2026001002", "INTAKE_GATED", None, '{"drum_index": 2}'),
+        ("2026900001", "STORAGE_SEED", "overpack:3", "{}"),   # 매니저의 오버팩 번호는 시뮬 번호와 달라 쓰지 않는다
+        ("2026001009", "INTAKE_GATED", None, '{"drum_index": 2}'),   # 다음 실행에서 같은 번호가 다시 쓰이면 최신이 이긴다
+    ])
+    con.commit(); con.close()
+    return path
+
+
+def _collector(tmp_path):
+    return TelemetryArchiveCollector(tmp_path / "a.sqlite", injection_mode="off", drums_db_path=_history_db(tmp_path))
+
+
+def _rows(tmp_path):
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "a.sqlite")
+    return con.execute("select serial, stage, metric_name, metric_value, anomaly_flag, ground_truth_cause from process_telemetry order by id").fetchall()
+
+
+def test_real_arm1_event_maps_drum_number_to_latest_serial_and_flags_drops(tmp_path):
+    c = _collector(tmp_path)
+    assert c.ingest_arm1_event({"op": "palletize", "index": 2, "outcome": "dropped", "record": {"place_tilt_deg": 5.5}})
+    assert c.ingest_arm1_event({"op": "palletize", "index": 1, "outcome": "placed", "record": {"place_tilt_deg": 1.2}})
+    rows = _rows(tmp_path)
+    assert ("2026001009", "PALLETIZED", "palletize_dropped", 1.0, 1, None) in rows
+    assert ("2026001009", "PALLETIZED", "place_tilt_deg", 5.5, 1, None) in rows
+    assert ("2026001001", "PALLETIZED", "palletize_dropped", 0.0, 0, None) in rows
+    assert ("2026001001", "PALLETIZED", "place_tilt_deg", 1.2, 0, None) in rows      # 실측 이벤트에는 정답 라벨을 지어내지 않는다
+
+
+def test_real_arm3_bolt_event_uses_overpack_lookup_and_sim_seat_band(tmp_path):
+    c = _collector(tmp_path)
+    c.note_arm2_event({"op": "pack", "unit": 3, "index": 1, "outcome": "started"})       # 시뮬 오버팩 #3 = 드럼 #1
+    ok = {"outcome": "bolt_done", "unit": 3, "bolt": 0, "seated": True, "record": {"head_error_mm": -0.74, "stopped_by": "depth"}}
+    bad = {"outcome": "bolt_done", "unit": 3, "bolt": 1, "seated": False, "record": {"head_error_mm": 3.4, "stopped_by": "timeout"}}
+    assert c.ingest_arm3_event(ok) and c.ingest_arm3_event(bad)
+    rows = _rows(tmp_path)
+    assert ("2026001001", "SEALED", "bolt_head_error_mm", -0.74, 0, None) in rows
+    assert ("2026001001", "SEALED", "bolt_head_error_mm", 3.4, 1, None) in rows
+
+
+def test_real_events_are_skipped_when_serial_or_fields_are_missing(tmp_path):
+    c = _collector(tmp_path)
+    assert not c.ingest_arm1_event({"op": "palletize", "index": 99, "outcome": "placed"})            # 이력에 없는 번호
+    assert not c.ingest_arm1_event({"op": "palletize", "index": 1, "outcome": "started"})            # 결과가 아닌 이벤트
+    assert not c.ingest_arm3_event({"outcome": "bolt_done", "unit": 8, "record": {"head_error_mm": 0.0}})   # 포장 이벤트를 못 본 오버팩
+    c.note_arm2_event({"op": "pack", "unit": 3, "index": 1})
+    assert not c.ingest_arm3_event({"outcome": "bolt_done", "unit": 3, "record": {}})                 # 높이 오차 없음
+    c.note_arm2_event({"op": "lid", "unit": 5, "index": 2})                                          # 포장(pack)이 아닌 이벤트는 익히지 않는다
+    assert c.serial_for_overpack(5) is None
+    no_db = TelemetryArchiveCollector(tmp_path / "b.sqlite", injection_mode="off")
+    assert not no_db.ingest_arm1_event({"op": "palletize", "index": 1, "outcome": "dropped"})
+    assert _rows(tmp_path) == []
+
+
+def test_real_event_evidence_points_to_the_right_cause():
+    ev = evidence_from_telemetry([{"metric_name": "bolt_head_error_mm", "anomaly": 1}, {"metric_name": "place_tilt_deg", "anomaly": 0}])
+    out = rank_causes(ev, DEFAULT_MODEL)
+    assert out["candidates"][0]["cause"] == "SEAL_FASTENING_DEFECT"
+    ev2 = evidence_from_telemetry([{"metric_name": "palletize_dropped", "anomaly": 1}])
+    assert rank_causes(ev2, DEFAULT_MODEL)["candidates"][0]["cause"] == "ARM_HANDLING_DAMAGE"

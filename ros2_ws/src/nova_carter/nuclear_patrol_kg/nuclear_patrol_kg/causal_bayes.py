@@ -42,10 +42,12 @@ _DEFAULT_P: Dict[str, Dict[str, float]] = {
     },
     "ARM_HANDLING_DAMAGE": {
         "grip_force_n": 0.85, "arm_impact_g": 0.60, "dent_score": 0.45, "dose_rise": 0.25,
+        "palletize_dropped": 0.90, "place_tilt_deg": 0.60,  # 실제 시뮬 이벤트에서 오는 지표 (초기값, 실측 라벨이 쌓이면 보정)
         "seq_skip_PACKED": 0.40, "seq_order": 0.25,
     },
     "SEAL_FASTENING_DEFECT": {
         "bolt_torque_nm": 0.85, "lid_gap_mm": 0.85, "voc_ppm": 0.25, "dose_rise": 0.60,
+        "bolt_head_error_mm": 0.85,  # 실제 시뮬 이벤트에서 오는 지표 (초기값)
         "seq_skip_SEALED": 0.90, "seq_order": 0.25,
     },
     "DECON_INSUFFICIENT": {

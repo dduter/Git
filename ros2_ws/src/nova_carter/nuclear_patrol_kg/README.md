@@ -150,9 +150,12 @@ python3 -m nuclear_patrol_kg.causal_eval --line --drums 1500 --episode-prob 0.01
 
 지게차 · 반입 · 순찰을 Isaac 에서 동시에 돌리고 KG 를 `telemetry_mode:=off` (시연 데이터 없이 실제 입력만) 로 붙였을 때:
 
-- 실제로 들어오는 것은 `drums.db` 의 반입 이력(`drum_history`: 선량, 결함, 경로, 제염 · 오버팩 단계)과 순찰 기록뿐입니다. 시뮬은 충격(g) · 기울기 · 체결 토크 같은 **공정 지표를 내보내지 않으므로** 원인 확률 모델(`causal_bayes`)과 장비 상태 전파는 쓸 근거가 없고, 역추적은 `UNEXPLAINED_*` 로 끝납니다 (실측: 드럼 72개, 모순 5건, 의심 후보 0건).
-- 수집기가 구독하는 팔 토픽(`/arm_1/state` 등)은 실제 이름(`/intake/sim/arm1/state`, `.../events`)과 다르고 내용도 다릅니다. 이름만 맞추면 집기 재시도를 손상 증거로 오인하고, 반입 드럼 번호(#5)와 시리얼(`2026001005`)의 대응 규칙도 확정되지 않았습니다. 그래서 일부러 연결하지 않았습니다.
-- 공정 지표 기반 판단(확률 모델 · 의심 후보 · 장비 경향)은 시연 모드(`hybrid` · `random`)에서만 의미가 있습니다. 실제 입력으로 쓰려면 Isaac 쪽이 지표를 내보내야 합니다 (지게차 충격 · 기울기, ARM #1 충격, ARM #3 토크).
+- 기본으로 들어오는 것은 `drums.db` 의 반입 이력(`drum_history`: 선량, 결함, 경로, 제염 · 오버팩 단계)과 순찰 기록입니다. 시뮬은 충격(g) · 기울기 같은 **공정 지표를 대부분 내보내지 않으므로** 지표가 없는 원인은 근거가 비어 `UNEXPLAINED_*` 로 끝납니다 (실측: 드럼 72개, 모순 5건, 의심 후보 0건).
+- 수집기는 시뮬이 실제로 내보내는 팔 이벤트 세 가지를 구독합니다 (`drums_db` 파라미터로 `drums.db` 를 읽기 전용으로 열어 시리얼을 찾습니다).
+  - `/intake/sim/arm3/events` 의 `bolt_done` → `bolt_head_error_mm` (SEALED, 허용 −6 ~ +2 mm, 시뮬의 안착 기준과 같음). 이벤트에는 반입 번호가 없어서, `/intake/sim/arm2/events` 의 `pack` 이벤트에서 오버팩 `unit` → 드럼 `index` 를 배우고, `drum_history` 의 `INTAKE_GATED.drum_index` 로 시리얼을 찾습니다. (매니저의 `container` 오버팩 번호는 시뮬 번호와 달라 쓰지 않습니다.) 같은 `index` 가 여러 번 나오면 가장 최근 시리얼을 씁니다.
+  - `/intake/sim/arm1/events` 의 `palletize` placed / dropped → `palletize_dropped`, `place_tilt_deg` (허용 ≤ 3°). 단위 시험만 했고 실주행에서는 ARM #1 이 대역(stand-in)으로 넘어가 한 번도 발생하지 않았습니다.
+  - 이 실제 이벤트 행에는 정답 라벨(ground truth)을 만들어 넣지 않습니다.
+- 한계: 임계값은 시뮬 자체 기준을 따른 **잠정값**이고, 시뮬의 볼트 토크(≈0.05 N·m)는 의미 있는 값이 아니라 쓰지 않습니다. 지게차 충격 · 기울기는 시뮬이 내보내지 않아 근거가 없습니다. 장비 상태 전파와 의심 후보는 여전히 시연 모드(`hybrid` · `random`)에서만 의미가 있습니다.
 - `telemetry_mode:=off` 로 띄울 때는 `db_path` 를 매니저가 쓰는 `drums.db` (기본은 저장소 루트) 로 줍니다. 빈 경로를 주면 KG 가 실제 이력을 보지 못합니다.
 
 ## 관제 Q&A (`patrol_ask`)

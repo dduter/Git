@@ -164,8 +164,12 @@ class TelemetryArchiveCollector:
         alarm_prob: float = 0.0,
         episode_prob: float = 0.0,
         miss_prob: float = 0.0,
+        drums_db_path: Optional[Path | str] = None,
     ) -> None:
         self.archive_db_path = Path(archive_db_path)
+        # 반입 이력(매니저가 쓰는 drums.db). 실제 이벤트의 드럼 번호(#N)·오버팩 번호를 시리얼로 바꾸는 데만 읽습니다.
+        self.drums_db_path = Path(drums_db_path) if drums_db_path else None
+        self._unit_to_index: Dict[int, int] = {}
         self.archive_db_path.parent.mkdir(parents=True, exist_ok=True)
         self.run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         self.injection_mode = str(injection_mode or "hybrid").strip().lower()
@@ -213,6 +217,7 @@ class TelemetryArchiveCollector:
         occurred_at: Optional[str] = None,
         ground_truth_cause: Optional[str] = None,
         detail: Optional[Dict[str, Any]] = None,
+        infer_ground_truth: bool = True,
     ) -> None:
         val = float(metric_value)
         is_anom = (
@@ -222,7 +227,7 @@ class TelemetryArchiveCollector:
         gt = (
             str(ground_truth_cause).strip()
             if ground_truth_cause
-            else (infer_ground_truth_cause(stage, robot_id, metric_name) if is_anom else None)
+            else (infer_ground_truth_cause(stage, robot_id, metric_name) if is_anom and infer_ground_truth else None)
         )
         ts = occurred_at or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         con = sqlite3.connect(self.archive_db_path, timeout=5)
@@ -461,6 +466,86 @@ class TelemetryArchiveCollector:
         )
         return reason
 
+    # ── 실제 시뮬 이벤트 (/intake/sim/arm1/events, /intake/sim/arm3/events) ──
+    # 지표와 임계값은 시뮬이 스스로 쓰는 판정 기준을 그대로 옮긴 것입니다 (palletizer.py · seal.yaml). 시뮬에는 충격(g) · 체결 토크
+    # (정지 토크가 0.05~0.07 N·m 로 거의 일정) 같은 값이 없어서, 있는 값(놓기 오차 · 기울기 · 볼트 머리 높이 오차)만 씁니다.
+
+    def _lookup_serial(self, sql: str, arg: Any) -> Optional[str]:
+        if self.drums_db_path is None or not self.drums_db_path.is_file():
+            return None
+        try:
+            con = sqlite3.connect(f"file:{self.drums_db_path}?mode=ro", uri=True, timeout=2)
+            try:
+                row = con.execute(sql, (arg,)).fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return None
+        return str(row[0]) if row and row[0] else None
+
+    def serial_for_drum_index(self, index: Any) -> Optional[str]:
+        """반입 드럼 번호(#N) → 시리얼. 가장 최근에 그 번호로 게이트를 통과한 드럼."""
+        try:
+            n = int(index)
+        except (TypeError, ValueError):
+            return None
+        return self._lookup_serial(
+            "SELECT serial FROM drum_history WHERE stage='INTAKE_GATED' AND json_extract(detail_json,'$.drum_index')=? "
+            "ORDER BY id DESC LIMIT 1", n)
+
+    def note_arm2_event(self, event: Dict[str, Any]) -> None:
+        """ARM #2 포장 이벤트(op=pack, unit=오버팩 번호, index=드럼 번호)에서 오버팩 번호 → 드럼 번호를 익힙니다.
+        매니저의 오버팩 번호(drum_history.container)는 시뮬의 번호와 다르므로(저장 시딩이 1, 2 를 쓰고 있음) 쓰지 않습니다."""
+        if str(event.get("op") or "") != "pack" or event.get("unit") is None or event.get("index") is None:
+            return
+        try:
+            self._unit_to_index[int(event["unit"])] = int(event["index"])
+        except (TypeError, ValueError):
+            return
+
+    def serial_for_overpack(self, unit: Any) -> Optional[str]:
+        """시뮬 오버팩 번호 → 그 안의 드럼 시리얼 (ARM #2 포장 이벤트로 익힌 드럼 번호를 이력에서 시리얼로)."""
+        try:
+            index = self._unit_to_index.get(int(unit))
+        except (TypeError, ValueError):
+            return None
+        return None if index is None else self.serial_for_drum_index(index)
+
+    def ingest_arm1_event(self, event: Dict[str, Any]) -> bool:
+        """ARM #1 `palletize` 결과(placed/dropped)를 기록합니다: 놓지 못해 치운 것, 놓은 드럼의 기울기(시뮬 기준 3 도)."""
+        if str(event.get("op") or "") != "palletize" or str(event.get("outcome") or "") not in ("placed", "dropped"):
+            return False
+        ser = self.serial_for_drum_index(event.get("index"))
+        if not ser:
+            return False
+        detail = {"mode": "ros2_live", "job": event.get("job"), "grade": event.get("grade"), "slot": event.get("slot")}
+        self.record(serial=ser, stage="PALLETIZED", robot_id="arm1_fanuc", metric_name="palletize_dropped",
+                    metric_value=1.0 if event.get("outcome") == "dropped" else 0.0, unit="", threshold_max=0.5, detail=detail,
+                    infer_ground_truth=False)
+        tilt = (event.get("record") or {}).get("place_tilt_deg")
+        if tilt is not None:
+            self.record(serial=ser, stage="PALLETIZED", robot_id="arm1_fanuc", metric_name="place_tilt_deg",
+                        metric_value=float(tilt), unit="deg", threshold_max=3.0, detail=detail, infer_ground_truth=False)
+        return True
+
+    def ingest_arm3_event(self, event: Dict[str, Any]) -> bool:
+        """ARM #3 볼트 하나가 끝났을 때(bolt_done) 머리 높이 오차를 기록합니다. 시뮬의 체결 판정은 -6 ~ +2 mm."""
+        if str(event.get("outcome") or "") != "bolt_done":
+            return False
+        rec = event.get("record") or {}
+        err = rec.get("head_error_mm")
+        if err is None:
+            return False
+        ser = self.serial_for_overpack(event.get("unit"))
+        if not ser:
+            return False
+        self.record(serial=ser, stage="SEALED", robot_id="arm3_doosan", metric_name="bolt_head_error_mm",
+                    metric_value=float(err), unit="mm", threshold_min=-6.0, threshold_max=2.0,
+                    detail={"mode": "ros2_live", "bolt": event.get("bolt"), "unit": event.get("unit"),
+                            "stopped_by": rec.get("stopped_by"), "seated": event.get("seated")},
+                    infer_ground_truth=False)
+        return True
+
     def ingest_arm3_status(self, data: Dict[str, Any]) -> bool:
         """`/intake/arm3/status` JSON 에서 체결 토크·뚜껑 간격 실측치를 기록합니다."""
         ser = str(data.get("serial") or "").strip()
@@ -558,6 +643,7 @@ def main(args=None) -> int:
             self.declare_parameter("alarm_prob", 0.0)
             self.declare_parameter("episode_prob", 0.0)
             self.declare_parameter("miss_prob", 0.0)
+            self.declare_parameter("drums_db", "")
             self.declare_parameter("zones_file", "")
 
             log_dir = Path(str(self.get_parameter("log_dir").value)).expanduser()
@@ -573,6 +659,7 @@ def main(args=None) -> int:
                 alarm_prob=float(self.get_parameter("alarm_prob").value),
                 episode_prob=float(self.get_parameter("episode_prob").value),
                 miss_prob=float(self.get_parameter("miss_prob").value),
+                drums_db_path=str(self.get_parameter("drums_db").value).strip() or None,
             )
             self._active_forklift_serial = "2026100002"
             self._last_fork_speed = 0.0
@@ -603,6 +690,10 @@ def main(args=None) -> int:
                     10,
                 )
             self.create_subscription(String, "/intake/arm3/status", self._on_arm3_status, 10)
+            # 실제 시뮬이 내보내는 팔 이벤트 (드럼 번호 · 오버팩 번호는 drums_db 의 반입 이력으로 시리얼로 바꿈)
+            self.create_subscription(String, "/intake/sim/arm1/events", self._on_arm1_event, 50)
+            self.create_subscription(String, "/intake/sim/arm2/events", self._on_arm2_event, 50)
+            self.create_subscription(String, "/intake/sim/arm3/events", self._on_arm3_event, 50)
             try:
                 from nuclear_interfaces.msg import DrumVerdict
 
@@ -675,6 +766,30 @@ def main(args=None) -> int:
                     active_serial=self._active_forklift_serial,
                 )
                 self._last_arm_reasons[arm_id] = reason
+
+        def _on_arm1_event(self, msg: String) -> None:
+            try:
+                data = json.loads(msg.data)
+            except Exception:
+                return
+            if isinstance(data, dict):
+                self.collector.ingest_arm1_event(data)
+
+        def _on_arm2_event(self, msg: String) -> None:
+            try:
+                data = json.loads(msg.data)
+            except Exception:
+                return
+            if isinstance(data, dict):
+                self.collector.note_arm2_event(data)
+
+        def _on_arm3_event(self, msg: String) -> None:
+            try:
+                data = json.loads(msg.data)
+            except Exception:
+                return
+            if isinstance(data, dict):
+                self.collector.ingest_arm3_event(data)
 
         def _on_arm3_status(self, msg: String) -> None:
             try:

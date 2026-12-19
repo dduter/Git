@@ -74,6 +74,7 @@ def generate_launch_description() -> LaunchDescription:
                     "injection_mode": ParameterValue(telemetry_mode, value_type=str),  # off 가 YAML 불리언(False)으로 읽히지 않게
                     "anomaly_rate": anomaly_rate,
                     "alarm_prob": alarm_prob,
+                    "drums_db": ParameterValue(db_path, value_type=str),
                     "episode_prob": episode_prob,
                     "miss_prob": miss_prob,
                 }
