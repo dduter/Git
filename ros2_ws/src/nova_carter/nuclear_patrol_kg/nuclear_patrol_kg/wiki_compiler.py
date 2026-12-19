@@ -414,6 +414,16 @@ def render_drum_wiki_markdown(
         lines.append("- 검출된 공정 간 모순 없음.")
 
     cc = ledger.get("causal_chain") or {}
+    if cc.get("unalarmed_suspect"):
+        lines.extend([
+            "",
+            "### 의심 후보 (알람 없음, 참고용)",
+            "",
+            f"- 감지 알람은 없지만 {'이 드럼의 공정 기록' if cc.get('suspect_basis') != 'EQUIPMENT_CONTEXT' else '같은 장비를 거친 앞뒤 드럼의 이상 경향'}상 `{cc.get('suspect_cause')}` 확률이 {float(cc.get('suspect_probability') or 0):.0%} 입니다.",
+            "- 경고·조치 등급이 아닌 참고 정보입니다. 차기 순찰 때 이 드럼을 우선 확인하세요.",
+        ])
+        for c in (cc.get("candidates") or [])[:3]:
+            lines.append(f"  - 후보 `{c['cause']}` {float(c['probability']):.0%}")
     if cc.get("root_cause") and cc.get("root_cause") != "NORMAL":
         lines.extend([
             "",
@@ -803,6 +813,22 @@ def compile_wiki(
         if (ledger.get("causal_chain") or {}).get("root_cause") not in (None, "", "NORMAL")
     ]
 
+    suspect_findings = [
+        {
+            "serial": ser,
+            "suspect_cause": (ledger.get("causal_chain") or {}).get("suspect_cause"),
+            "suspect_probability": (ledger.get("causal_chain") or {}).get("suspect_probability"),
+            "suspect_basis": (ledger.get("causal_chain") or {}).get("suspect_basis"),
+            "equipment_degraded": (ledger.get("causal_chain") or {}).get("equipment_degraded"),
+            "candidates": [
+                {"cause": c.get("cause"), "probability": c.get("probability")}
+                for c in ((ledger.get("causal_chain") or {}).get("candidates") or [])[:3]
+            ],
+        }
+        for ser, ledger in sorted(result["drums"].items())
+        if (ledger.get("causal_chain") or {}).get("unalarmed_suspect")
+    ]
+
     return {
         "ok": True,
         "compiled_at": compiled_at,
@@ -816,6 +842,7 @@ def compile_wiki(
         "fts_db_path": str(fts_path) if fts_path is not None else None,
         "archive_fts_db": str(archive_fts_db) if archive_fts_db is not None else None,
         "causal_findings": causal_findings,
+        "suspect_findings": suspect_findings,
         "equipment_findings": result.get("equipment_findings") or [],
         "index_markdown": index_md,
         "drums": drum_pages,

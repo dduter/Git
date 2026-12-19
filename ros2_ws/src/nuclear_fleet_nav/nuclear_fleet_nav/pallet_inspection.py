@@ -10,7 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import re
-from typing import Dict, List, Optional, Protocol, Sequence, Set, Tuple
+import time
+from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
 
 # 팔레트 위 드럼 중심 오프셋 (scene/facility/mockup_pallet_factory.py 의 PALLET_2X2_SLOTS 와 같은 값)
 DRUM_OFFSET_M = 0.340
@@ -664,6 +665,68 @@ def _policy_thresholds(drum_specs: Optional[Dict]) -> Tuple[float, float]:
     return quarantine_limit, ilw_min
 
 
+MAX_NEIGHBOR_DOSE_MSVH = 50.0
+
+
+def _bounded_dose(value: float) -> float:
+    return min(MAX_NEIGHBOR_DOSE_MSVH, max(0.0, float(value)))
+
+
+class DoseReconciler:
+    """여러 정차 위치의 선량 측정을 함께 풀어 드럼별 표면 선량을 추정합니다.
+
+    정차 위치마다 전면 드럼 선량을 역산할 때 이웃 드럼을 '정상 공칭'으로 가정하면, 이웃에 이상 드럼이 있을 때 정차 위치가 멀수록
+    오차가 커집니다. 이미 측정한 다른 정차 위치의 추정값을 이웃 값으로 쓰고, 값이 더 바뀌지 않을 때까지 정차 위치들을 돌며 갱신
+    (Gauss-Seidel) 합니다. 정차 위치당 가장 최근 측정 하나만 보관하고, `ttl_sec` 가 지난 것은 버립니다
+    (드럼이 옮겨졌을 수 있음). 순서대로 한 번 지나가는 동안 아직 가지 않은 정차 위치의 이상은 알 수 없으므로 그 이전 보고는
+    바뀌지 않지만, 보관된 추정값은 계속 갱신됩니다.
+    """
+
+    def __init__(self, *, ttl_sec: float = 3600.0, max_sweeps: int = 40, tol_msvh: float = 0.002,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.ttl_sec = float(ttl_sec)
+        self.max_sweeps = int(max_sweeps)
+        self.tol_msvh = float(tol_msvh)
+        self._clock = clock
+        self._entries: Dict[str, Dict] = {}
+        self._estimates: Dict[str, float] = {}
+
+    def reset(self) -> None:
+        self._entries.clear()
+        self._estimates.clear()
+
+    def add(self, viewpoint: Viewpoint, ambient_dose_msvh: float, *, upper_dose_msvh: Optional[float] = None,
+            sensor_xy: Optional[Tuple[float, float]] = None, mid_dist_m: Optional[float] = None) -> None:
+        self._entries[viewpoint.vid] = {
+            "view": viewpoint, "t": self._clock(), "ambient": float(ambient_dose_msvh),
+            "upper": None if upper_dose_msvh is None else float(upper_dose_msvh),
+            "xy": None if sensor_xy is None else (float(sensor_xy[0]), float(sensor_xy[1])),
+            "mid": None if mid_dist_m is None else float(mid_dist_m),
+        }
+
+    def resolve(self, cfg: Dict, drum_specs: Optional[Dict] = None) -> Dict[str, float]:
+        now = self._clock()
+        for vid in [v for v, e in self._entries.items() if now - e["t"] > self.ttl_sec]:
+            for d in self._entries.pop(vid)["view"].drums:
+                self._estimates.pop(d.serial, None)
+        for _ in range(self.max_sweeps):
+            change = 0.0
+            for e in self._entries.values():
+                res = estimate_viewpoint_dose(
+                    e["view"], e["ambient"], cfg, drum_specs, sensor_xy=e["xy"], mid_dist_m=e["mid"],
+                    upper_dose_msvh=e["upper"], neighbor_doses_msvh=self._estimates,
+                )
+                for ser, val in res["drum_estimates_msvh"].items():
+                    change = max(change, abs(val - self._estimates.get(ser, val)))
+                    self._estimates[ser] = _bounded_dose(val)
+            if change < self.tol_msvh:
+                break
+        return dict(self._estimates)
+
+    def neighbor_doses(self) -> Dict[str, float]:
+        return dict(self._estimates)
+
+
 def estimate_viewpoint_dose(
     viewpoint: Viewpoint,
     ambient_dose_msvh: float,
@@ -676,11 +739,16 @@ def estimate_viewpoint_dose(
     baseline_dose_msvh: Optional[float] = None,
     drift_threshold_msvh: float = 0.35,
     background_msvh: float = STORAGE_BG_DOSE_MSVH,
+    neighbor_doses_msvh: Optional[Mapping[str, float]] = None,
 ) -> Dict:
     """정차 위치의 주변 선량(mSv/h)에서 거리 제곱 법칙과 주변 정상 배경을 보정해 팔레트 전면 드럼 표면 선량을 추정합니다.
 
     상단 마스트 선량(`upper_dose_msvh`, z=1.58 m)이 함께 주어지면 2단 적재 면의 1층·2층 표면 선량을 2×2 역산으로 분리 추정합니다.
     시연용 이상 드럼 설정(`drum_dose_overrides_msvh`)은 참조하지 않고 오직 측정된 주변 선량과 기하 거리만 씁니다.
+
+    전면 밖 드럼(이웃)의 기여는 기본적으로 정상 공칭 선량으로 가정해 뺍니다. 이웃에 이상 드럼이 있으면 이 가정이 틀려 정차 위치가
+    멀수록 오차가 커지므로, 다른 정차 위치 측정에서 얻은 이웃 드럼 추정 선량 `neighbor_doses_msvh` ({시리얼: mSv/h}) 가 있으면
+    공칭 대신 그 값을 씁니다 (`DoseReconciler` 가 만듭니다). 주지 않으면 이전과 같습니다.
     """
     sign = -1.0 if viewpoint.stand_xy[1] < viewpoint.look_at[1] else 1.0
     if sensor_xy is not None:
@@ -696,6 +764,7 @@ def estimate_viewpoint_dose(
     nominal_sources = storage_radiation_sources(cfg, apply_overrides=False)
     front_tiers = {d.serial: d.tier for d in viewpoint.drums}
     min_r2 = STORAGE_MIN_RADIUS_M ** 2
+    neighbors = neighbor_doses_msvh or {}
 
     others_ambient = float(background_msvh)
     expected_ambient = float(background_msvh)
@@ -709,8 +778,12 @@ def estimate_viewpoint_dose(
         contrib = (src["strength"] * att) / r2
         expected_ambient += contrib
         r2_hi = max((px - sx) ** 2 + (py - sy) ** 2 + (pz_hi - sz) ** 2, min_r2)
-        contrib_hi = (src["strength"] * att) / r2_hi
         tier = front_tiers.get(src["serial"])
+        strength = src["strength"]
+        if tier is None and src["serial"] in neighbors:
+            strength = _bounded_dose(neighbors[src["serial"]]) * (src["surface_radius_m"] ** 2)
+        contrib = (strength * att) / r2
+        contrib_hi = (strength * att) / r2_hi
         if tier is not None:
             g_lo = ((src["surface_radius_m"] ** 2) * att) / r2
             g_hi = ((src["surface_radius_m"] ** 2) * att) / r2_hi
@@ -737,6 +810,7 @@ def estimate_viewpoint_dose(
     net_front = max(0.0, meas - others_ambient)
     est_surface = net_front / max(1e-6, front_gain)
     tier_doses: Dict[int, float] = {}
+    drum_estimates: Optional[Dict[str, float]] = None
     if upper_dose_msvh is not None and len(viewpoint.tiers) >= 2:
         meas_hi = max(0.0, float(upper_dose_msvh))
         net_hi = max(0.0, meas_hi - others_upper)
@@ -746,6 +820,7 @@ def estimate_viewpoint_dose(
             d_t2 = max(0.0, (g_ll * net_hi - g_hl * net_front) / det)
             tier_doses = {1: round(d_t1, 3), 2: round(d_t2, 3)}
             est_surface = max(d_t1, d_t2)
+            drum_estimates = {d.serial: (d_t1 if d.tier == 1 else d_t2) for d in viewpoint.drums}
     zcfg = cfg.get("storage_zones", {}).get(viewpoint.zone, {})
     noms = tuple(float(v) for v in (zcfg.get("nominal_drum_doses_msvh") or _DEFAULT_ZONE_DRUM_DOSES.get(viewpoint.zone, (0.5,))))
     zone_nom = sum(noms) / max(1, len(noms))
@@ -806,6 +881,11 @@ def estimate_viewpoint_dose(
         "severity": severity,
         "recommended_action": action,
         "summary": summary,
+        "drum_estimates_msvh": {
+            ser: round(float(v), 4)
+            for ser, v in (drum_estimates or {d.serial: est_surface for d in viewpoint.drums}).items()
+        },
+        "neighbor_corrected": bool(neighbors),
     }
     if upper_dose_msvh is not None:
         out["upper_dose_msvh"] = round(max(0.0, float(upper_dose_msvh)), 4)
@@ -821,6 +901,7 @@ def localize_hot_drum(
     drum_specs: Optional[Dict] = None,
     *,
     background_msvh: float = STORAGE_BG_DOSE_MSVH,
+    neighbor_doses_msvh: Optional[Mapping[str, float]] = None,
 ) -> Optional[Dict]:
     """좌·우 오프셋 + 상·하 2채널 선량 샘플로 전면 드럼(1·2단) 중 단일 이상 드럼 1개를 특정합니다.
 
@@ -833,6 +914,8 @@ def localize_hot_drum(
     nominal_sources = storage_radiation_sources(cfg, apply_overrides=False)
     nom_by_serial = {s["serial"]: s for s in nominal_sources}
     min_r2 = STORAGE_MIN_RADIUS_M ** 2
+    neighbors = neighbor_doses_msvh or {}
+    front_serials = {d.serial for d in viewpoint.drums}
 
     channels: List[Tuple[float, float, float, float]] = []
     for xy, low_d, high_d in samples:
@@ -848,7 +931,10 @@ def localize_hot_drum(
             sx, sy, sz = src["xyz"]
             r2 = max((px - sx) ** 2 + (py - sy) ** 2 + (pz - sz) ** 2, min_r2)
             att = _wall_attenuation(px, py, sx, sy, walls)
-            exp_nom += (src["strength"] * att) / r2
+            strength = src["strength"]
+            if src["serial"] not in front_serials and src["serial"] in neighbors:
+                strength = _bounded_dose(neighbors[src["serial"]]) * (src["surface_radius_m"] ** 2)
+            exp_nom += (strength * att) / r2
         residuals.append(meas - exp_nom)
 
     ranked = []

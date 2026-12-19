@@ -22,6 +22,7 @@ from nova_carter.pallet_inspection import (
     apply_dose_check,
     build_viewpoints,
     database,
+    DoseReconciler,
     estimate_viewpoint_dose,
     evaluate,
 )
@@ -222,8 +223,14 @@ class PalletInspector:
         dose_text = ""
         if sample is not None and getattr(self, "cfg", None) is not None:
             upper_val = sample[2] if len(sample) >= 3 else None
+            # 이웃 드럼을 공칭으로 가정하면 이상 이웃이 있을 때 먼 곳일수록 오차가 커지므로 다른 정차 위치 추정값을 씁니다.
+            if getattr(self, "_dose_reconciler", None) is None:
+                self._dose_reconciler = DoseReconciler()
+            self._dose_reconciler.add(view, sample[0], upper_dose_msvh=upper_val, sensor_xy=sample[1])
+            self._dose_reconciler.resolve(self.cfg)
             dose_check = estimate_viewpoint_dose(
-                view, sample[0], self.cfg, sensor_xy=sample[1], upper_dose_msvh=upper_val
+                view, sample[0], self.cfg, sensor_xy=sample[1], upper_dose_msvh=upper_val,
+                neighbor_doses_msvh=self._dose_reconciler.neighbor_doses(),
             )
             apply_dose_check(report, dose_check)
             dose_text = f" surf_dose={dose_check['estimated_surface_dose_msvh']:.2f}mSv/h"

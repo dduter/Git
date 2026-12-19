@@ -10,6 +10,12 @@
 /patrol/manager          운전(start) · 정지(stop) · 비상정지(estop) · 리셋(reset), 하위 노드 종속성 표 판정, 기록 집계
 ├─ /patrol/navigator     Nav2 주행 · 2D LiDAR 정차/도킹 · 빈 구획 스캔 · 에어록 이중문 통과 · ALARA 안전 감시
 └─ /patrol/inspector     마스트 2축 Pan-Tilt 촬영 요청 · OpenCV/ZXing 라벨 판독 · 2채널(상·하단) 선량 역산 · 단일 드럼 특정
+
+선량 역산은 정차 위치마다 이웃 드럼을 '정상 공칭'으로 보고 빼기 때문에, 이웃에 이상 드럼이 있으면 센서가 멀수록 오차가 커집니다
+(시뮬 부하와는 무관: 측정 경로는 해석식이고 거리 절단이 없음). `DoseReconciler`(`pallet_inspection.py`, 두 벌 동일)가 다른 정차 위치의
+추정값을 이웃 값으로 써서 이를 줄입니다 (`PatrolInspectorEngine(reconcile_neighbor_dose=False)` 면 이전 동작).
+이상 드럼 쪽 정차 위치를 먼저 지나갈 때 효과가 크고(정차 위치 +3 m 에서 평균 오차 23% → 10.5%), 나중에 지나가면 그보다 앞서 보고한
+위치는 이상을 몰라 효과가 제한됩니다. 같은 단(tier) 드럼 둘은 한 지점에서 분리되지 않아 평균으로 나오며 그 분리는 `localize_hot_drum` 이 합니다.
 Isaac Sim (PATROL_CONTROL=ros)   /patrol/sim/* 로 센서·촬영 값을 보내고 받은 명령을 다음 물리 스텝에 실행
 ```
 

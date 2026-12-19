@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from nuclear_fleet_nav.pallet_inspection import (
+    DoseReconciler,
     ManagerSlotManifestProvider,
     Viewpoint,
     YamlSlotManifestProvider,
@@ -146,6 +147,7 @@ class PatrolInspectorEngine:
         capture_fn: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None,
         live_dose_fn: Optional[Callable[[], Tuple[float, Optional[float], Optional[Tuple[float, float]]]]] = None,
         read_fn: Optional[Callable[[str, Viewpoint], Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]]] = None,
+        reconcile_neighbor_dose: bool = True,
     ) -> None:
         self.facility_zones = facility_zones
         self.drum_specs = drum_specs or {}
@@ -153,6 +155,9 @@ class PatrolInspectorEngine:
         self._capture_fn = capture_fn
         self._live_dose_fn = live_dose_fn
         self._custom_read_fn = read_fn
+        # 정차 위치마다 이웃 드럼을 '정상 공칭'으로 가정하면 이웃에 이상 드럼이 있을 때 먼 곳일수록 오차가 큽니다.
+        # 다른 정차 위치의 추정값을 이웃 값으로 쓰도록 측정을 모아 함께 풉니다 (False 면 이전 동작).
+        self.dose_reconciler: Optional[DoseReconciler] = DoseReconciler() if reconcile_neighbor_dose else None
 
         self.manifest: Any = YamlSlotManifestProvider(facility_zones)
         self.manifest_source: str = "yaml"
@@ -228,6 +233,8 @@ class PatrolInspectorEngine:
         views = build_viewpoints(self.facility_zones, manifest=self.manifest)
         self.viewpoints = {v.vid: v for v in views}
         self.db = database(views)
+        if getattr(self, "dose_reconciler", None) is not None:
+            self.dose_reconciler.reset()  # 적재 목록이 바뀌면 드럼 위치가 달라졌을 수 있어 이전 추정값을 버립니다
 
     def apply_manifest_update(self, payload: Dict[str, Any]) -> bool:
         if "slots" in payload or ("zones" in payload and not isinstance(next(iter(payload["zones"].values()), None), dict)):
@@ -494,6 +501,12 @@ class PatrolInspectorEngine:
             else:
                 dose, upper_dose, xy, mid_dist = 0.02, None, None, sess["docking"].get("mid_dist_m")
 
+            neighbor_doses = None
+            if self.dose_reconciler is not None and (sess["dose"] is not None or self._live_dose_fn is not None):
+                # 실측이 있을 때만 모읍니다 (측정기가 없을 때의 기본값 0.02 는 실측이 아님)
+                self.dose_reconciler.add(view, dose, upper_dose_msvh=upper_dose, sensor_xy=xy, mid_dist_m=mid_dist)
+                self.dose_reconciler.resolve(self.facility_zones, self.drum_specs)
+                neighbor_doses = self.dose_reconciler.neighbor_doses()
             dose_check = estimate_viewpoint_dose(
                 view,
                 dose,
@@ -503,6 +516,7 @@ class PatrolInspectorEngine:
                 mid_dist_m=mid_dist,
                 upper_dose_msvh=upper_dose,
                 baseline_dose_msvh=getattr(view, "baseline_dose_msvh", None),
+                neighbor_doses_msvh=neighbor_doses,
             )
             if not dose_check["ok"]:
                 samples = list(sess["dose_samples"])
@@ -515,7 +529,7 @@ class PatrolInspectorEngine:
                         "need_dose_localize": True,
                         "offsets_m": list(DOSE_LOCALIZE_OFFSETS_M),
                     }
-                loc = localize_hot_drum(view, samples, self.facility_zones, self.drum_specs)
+                loc = localize_hot_drum(view, samples, self.facility_zones, self.drum_specs, neighbor_doses_msvh=neighbor_doses)
                 if loc is not None:
                     dose_check["localized_drum"] = loc
                     dose_check["summary"] = (

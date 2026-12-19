@@ -202,3 +202,88 @@ def test_wiki_summary_does_not_say_normal_when_chain_found_a_cause():
     n = _fallback_drum_narrative(ledger)
     assert "정상 확인" not in n["summary"] and "DECON_INSUFFICIENT" in n["summary"]
     assert n["recommended_actions"] == ["재제염"]
+
+
+def _strong_fault_rows():
+    return [
+        _row("INTAKE_GATED", "intake_dose_msvh", 0.9, True, "intake_gate"),
+        _row("INTAKE_GATED", "dent_score", 0.9, True, "intake_cam"),
+        _row("INTAKE_GATED", "corrosion_score", 0.8, True, "intake_cam"),
+        _row("DECON_DONE", "residual_bq_cm2", 1.0, False, "decon_booth"),
+        _row("STORAGE_TRANSIT", "impact_g", 0.8, False, "forklift_b"),
+    ]
+
+
+def test_unalarmed_suspect_is_reference_only_and_never_changes_alarm_fields():
+    c = build_causal_chain(serial="s", intake_dose=0.3, grade_limit=0.5, telemetry_list=_strong_fault_rows(),
+                           dose_trend={"latest_msvh": None}, contradictions=[])
+    assert c["unalarmed_suspect"] is True and c["suspect_cause"] == "INTAKE_DEFECT_PASS_THROUGH"
+    # 알람이 없으므로 경고·조치 등급·가설은 그대로 (참고용 표시일 뿐)
+    assert c["root_cause"] == "NORMAL" and c["action_tier"] == "MONITOR" and c["detection_triggers"] == []
+
+
+def test_no_suspect_when_alarmed_or_when_everything_is_normal():
+    alarmed = _strong_fault_rows() + [_row("FIXED_SENSOR_ALARM", "alarm", 1.0, True, "wall_sensor")]
+    c = build_causal_chain(serial="s", intake_dose=0.3, grade_limit=0.5, telemetry_list=alarmed,
+                           dose_trend={"latest_msvh": None}, contradictions=[])
+    assert c["unalarmed_suspect"] is False and c["root_cause"] != "NORMAL"
+    normal = [_row("INTAKE_GATED", "intake_dose_msvh", 0.2, False), _row("STORAGE_TRANSIT", "impact_g", 0.5, False)]
+    c2 = build_causal_chain(serial="s", intake_dose=0.2, grade_limit=0.5, telemetry_list=normal,
+                            dose_trend={"latest_msvh": None}, contradictions=[])
+    assert c2["unalarmed_suspect"] is False
+
+
+def test_suspect_threshold_keeps_false_suspects_on_normal_drums_rare():
+    rep = run_eval(n_drums=600, fault_prob=0.7, seed=4)["unalarmed_suspects"]
+    assert rep["false_suspect_rate"] <= 0.03          # 정상 드럼에 거의 안 붙는다
+    assert rep["precision_of_cause"] >= 0.9            # 붙었다면 원인이 거의 맞다
+
+
+# ── 장비 상태 전파 ──
+
+def _eq_rows(serial, minute, equipment, anomaly):
+    ts = f"2026-12-19 09:{minute // 60:02d}:{minute % 60:02d}"
+    return {"serial_no": serial, "stage": "STORAGE_TRANSIT", "robot_id": equipment, "metric": "impact_g",
+            "value": 2.0 if anomaly else 0.4, "anomaly": 1 if anomaly else 0, "occurred_at": ts}
+
+
+def test_equipment_priors_rise_after_neighbor_anomaly_streak_and_exclude_self():
+    from nuclear_patrol_kg.equipment_context import equipment_priors
+    tel = {f"D{i:02d}": [_eq_rows(f"D{i:02d}", i, "forklift_b", i in (10, 11, 12, 13, 14, 15))] for i in range(30)}
+    pri = equipment_priors(tel)
+    near = pri["D12"]["prior"]["TRANSIT_IMPACT_DAMAGE"]        # 이상이 이어지는 구간 안 (자기 자신은 이웃에서 제외)
+    far = pri["D28"]["prior"]["TRANSIT_IMPACT_DAMAGE"]         # 정상 구간
+    assert near > 0.4 > far and far < 0.2
+
+
+def test_equipment_priors_ignore_self_anomaly_and_sparse_neighbors():
+    from nuclear_patrol_kg.equipment_context import equipment_priors
+    only_self = {f"D{i:02d}": [_eq_rows(f"D{i:02d}", i, "forklift_b", i == 5)] for i in range(20)}
+    assert equipment_priors(only_self)["D05"]["prior"]["TRANSIT_IMPACT_DAMAGE"] < 0.2
+    assert equipment_priors({"D00": [_eq_rows("D00", 0, "forklift_b", True)]}) == {}
+    assert equipment_priors({f"D{i}": [_eq_rows(f"D{i}", i, "nova_carter", True)] for i in range(20)}) == {}
+
+
+def test_all_equipment_anomalous_everywhere_is_not_read_as_degradation():
+    # 고장이 흔한 환경: 모든 드럼이 이상이면 평소 비율이 높다고 보고 열화로 단정하지 않는다
+    from nuclear_patrol_kg.equipment_context import equipment_priors
+    tel = {f"D{i:02d}": [_eq_rows(f"D{i:02d}", i, "forklift_b", i % 2 == 0)] for i in range(40)}
+    pri = equipment_priors(tel)
+    assert max(v["prior"]["TRANSIT_IMPACT_DAMAGE"] for v in pri.values()) < 0.4
+
+
+def test_equipment_context_helps_recall_without_raising_false_suspects_much():
+    from nuclear_patrol_kg.causal_eval import run_line_eval
+    r = run_line_eval(n_drums=1200, seed=2, episode_prob=0.01)
+    a, b = r["no_context"], r["with_context"]
+    assert b["missed_recall"] > a["missed_recall"]
+    assert b["false_suspect_rate"] <= a["false_suspect_rate"] + 0.02
+    assert b["alarmed_top1"] >= a["alarmed_top1"] - 0.005
+
+
+def test_equipment_context_does_not_change_alarm_fields_when_no_evidence_for_cause():
+    rows = [_row("INTAKE_GATED", "intake_dose_msvh", 0.2, False), _row("STORAGE_TRANSIT", "impact_g", 0.5, False)]
+    ctx = {"prior": {"TRANSIT_IMPACT_DAMAGE": 0.5}, "degraded": {"forklift_b": 0.9}}
+    c = build_causal_chain(serial="s", intake_dose=0.2, grade_limit=0.5, telemetry_list=rows,
+                           dose_trend={"latest_msvh": None}, contradictions=[], equipment_context=ctx)
+    assert c["root_cause"] == "NORMAL" and c["action_tier"] == "MONITOR" and c["unalarmed_suspect"] is False

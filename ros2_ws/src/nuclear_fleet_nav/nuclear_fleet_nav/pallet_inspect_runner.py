@@ -29,6 +29,7 @@ from nuclear_fleet_nav.pallet_inspection import (
     database,
     detect_unregistered_slots,
     estimate_quarantine_zone_dose,
+    DoseReconciler,
     estimate_viewpoint_dose,
     evaluate,
     is_slot_empty_in_scan,
@@ -832,7 +833,8 @@ class PalletInspectRunner:
                 if sample is not None:
                     samples.append(sample)
         state["dose_samples"] = samples
-        loc = localize_hot_drum(view, samples, self.facility_zones, self.drum_specs)
+        loc = localize_hot_drum(view, samples, self.facility_zones, self.drum_specs,
+                               neighbor_doses_msvh=state.get("neighbor_doses"))
         if loc is not None:
             dose_check["localized_drum"] = loc
             dose_check["summary"] = (
@@ -908,6 +910,12 @@ class PalletInspectRunner:
                 getattr(self.node, "latest_dose_xy", None),
                 state["docking"].get("mid_dist_m"),
             )
+            # 이웃 드럼을 공칭으로 가정하면 이상 이웃이 있을 때 먼 곳일수록 오차가 커집니다. 다른 정차 위치 추정값을 이웃 값으로 씁니다.
+            if getattr(self, "dose_reconciler", None) is None:
+                self.dose_reconciler = DoseReconciler()
+            self.dose_reconciler.add(view, dose, upper_dose_msvh=upper_dose, sensor_xy=xy, mid_dist_m=mid_dist)
+            self.dose_reconciler.resolve(self.facility_zones, self.drum_specs)
+            state["neighbor_doses"] = self.dose_reconciler.neighbor_doses()
             dose_check = estimate_viewpoint_dose(
                 view,
                 dose,
@@ -917,6 +925,7 @@ class PalletInspectRunner:
                 mid_dist_m=mid_dist,
                 upper_dose_msvh=upper_dose,
                 baseline_dose_msvh=getattr(view, "baseline_dose_msvh", None),
+                neighbor_doses_msvh=state["neighbor_doses"],
             )
             if not dose_check["ok"]:
                 self._localize_dose_anomaly(state, dose_check, goal_handle)

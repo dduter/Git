@@ -114,7 +114,7 @@ def rank_causes(
     evidence: Mapping[str, int],
     model: Optional[CausalModel] = None,
     *,
-    prior: Optional[float] = None,
+    prior: Optional[Any] = None,
     top_k: int = 3,
 ) -> Dict[str, Any]:
     """증거(`{지표: 1(이상)|0(정상)}`)로 각 원인이 켜져 있을 사후 확률을 계산합니다.
@@ -127,7 +127,10 @@ def rank_causes(
     ev = {k: int(bool(v)) for k, v in evidence.items() if k in known}
     unmapped = sorted(k for k in evidence if k not in known)
 
-    priors = {c: (float(prior) if prior is not None else m.prior[c]) for c in CAUSES}
+    if isinstance(prior, Mapping):  # 원인별 사전확률 (장비 상태 전파 등). 빠진 원인은 모델 기본값
+        priors = {c: min(0.99, max(0.001, float(prior.get(c, m.prior[c])))) for c in CAUSES}
+    else:
+        priors = {c: (float(prior) if prior is not None else m.prior[c]) for c in CAUSES}
     log_post: Dict[Tuple[int, ...], float] = {}
     for bits in product((0, 1), repeat=len(CAUSES)):
         active = [c for c, b in zip(CAUSES, bits) if b]

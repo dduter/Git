@@ -160,6 +160,11 @@ class ReasonerNode(Node):
                 con.commit()
         except Exception as exc:
             self.get_logger().warn(f"[KG] archive_runs 기록 실패: {exc}")
+        for sf in res.get("suspect_findings") or []:  # 알람 없는 의심 후보: 경고(warn)가 아니라 기록과 정보 로그만
+            self._log(event="SUSPECT_FINDING", **sf)
+            self.get_logger().info(
+                f"[KG] 의심 후보(알람 없음): {sf.get('serial')} -> {sf.get('suspect_cause')} {float(sf.get('suspect_probability') or 0):.0%} ({'장비 경향' if sf.get('suspect_basis') == 'EQUIPMENT_CONTEXT' else '자체 기록'})"
+            )
         causal_findings = res.get("causal_findings") or []
         for cf in causal_findings:
             self._log(event="CAUSAL_FINDING", **cf)

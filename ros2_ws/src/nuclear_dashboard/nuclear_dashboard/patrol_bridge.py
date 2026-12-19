@@ -219,6 +219,11 @@ def _load_lifecycle_causal_context(
             f"action_tier={cc.get('action_tier')} | "
             f"가설={cc.get('hypothesis')}"
         )
+        if cc.get("unalarmed_suspect"):
+            lines.append(
+                f"  의심후보(알람 없음, 참고용): {cc.get('suspect_cause')} {float(cc.get('suspect_probability') or 0):.0%}"
+                f" ({'장비 경향' if cc.get('suspect_basis') == 'EQUIPMENT_CONTEXT' else '자체 기록'})"
+            )
         if cc.get("candidates"):
             lines.append(
                 "  원인후보: " + ", ".join(f"{c['cause']} {float(c['probability']):.0%}" for c in cc["candidates"][:3])

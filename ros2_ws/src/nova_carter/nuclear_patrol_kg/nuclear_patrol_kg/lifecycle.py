@@ -562,6 +562,11 @@ DETECTION_TRIGGER_STAGES = (
     "DETECTION_ALARM",
 )
 
+# 알람 없이도 원인 확률이 이 값 이상이면 "의심 후보"로만 따로 표시합니다 (경고·조치 등급·알람 목록에는 넣지 않음).
+SUSPECT_MIN_PROB = 0.90
+# 장비 상태 전파로 오른 확률의 의심 기준 (증거가 아니라 이웃 드럼 정황이므로 별도 기준·표시)
+CONTEXT_SUSPECT_MIN_PROB = 0.85
+
 # 공정/센서별 표준 임계값 테이블 (telemetry_collector 와 lifecycle 역추적이 동일 기준을 공유)
 METRIC_THRESHOLDS: Dict[str, Dict[str, Any]] = {
     "intake_dose_msvh_low": {"unit": "mSv/h", "min": None, "max": 0.50},
@@ -705,6 +710,7 @@ def build_causal_chain(
     instrumented_stage_set: Optional[set] = None,
     use_bayes: bool = True,
     causal_model: Optional[Any] = None,
+    equipment_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """전 공정 텔레메트리 이상치와 생애주기 모순을 일반화된 규칙 + 범용 폴백으로 연결합니다.
 
@@ -769,7 +775,10 @@ def build_causal_chain(
         sequence_codes=seq["codes"],
         seq_observed=seq["observed"],
     )
-    bayes = rank_causes(bayes_evidence, causal_model) if use_bayes else None
+    # 장비 상태 전파: 같은 장비를 거친 이웃 드럼의 이상으로 원인 사전확률을 조정 (equipment_context.equipment_priors 결과)
+    cause_prior = (equipment_context or {}).get("prior") or None
+    bayes_base = rank_causes(bayes_evidence, causal_model) if use_bayes else None
+    bayes = rank_causes(bayes_evidence, causal_model, prior=cause_prior) if (use_bayes and cause_prior) else bayes_base
     wac = evaluate_wac(
         dose_msvh=dose_trend.get("latest_msvh") if dose_trend.get("latest_msvh") is not None else intake_dose,
         telemetry=telemetry_list,
@@ -787,6 +796,21 @@ def build_causal_chain(
         "sequence_findings": seq["findings"],
         "wac": wac,
     }
+    # 감지 트리거가 없는 드럼 중 증거가 매우 강한 것: 경고가 아니라 참고용 의심 후보 (root_cause / action_tier 는 바꾸지 않음)
+    top = (bayes or {}).get("candidates", [{}])[0] if bayes else {}
+    real_evidence = any(v for k, v in bayes_evidence.items() if k != "dose_rise")
+    top_p = float(top.get("probability") or 0.0)
+    by_evidence = bool(not detection_triggers and bayes and real_evidence and top_p >= SUSPECT_MIN_PROB)
+    # 증거가 약해도(기록 누락 등) 같은 장비를 거친 이웃 드럼의 이상으로 확률이 오른 경우: 장비 영향 의심
+    by_context = bool(
+        not detection_triggers and bayes and cause_prior and not by_evidence
+        and top.get("cause") in cause_prior and top_p >= CONTEXT_SUSPECT_MIN_PROB
+    )
+    extras["unalarmed_suspect"] = by_evidence or by_context
+    extras["suspect_basis"] = "EVIDENCE" if by_evidence else ("EQUIPMENT_CONTEXT" if by_context else None)
+    extras["suspect_cause"] = top.get("cause") if extras["unalarmed_suspect"] else None
+    extras["suspect_probability"] = top.get("probability") if extras["unalarmed_suspect"] else None
+    extras["equipment_degraded"] = (equipment_context or {}).get("degraded") or {}
     actual_causes = list(
         dict.fromkeys(
             str(t.get("ground_truth_cause") or "").strip()
@@ -1052,6 +1076,7 @@ def analyze_lifecycle(
     db_path: Optional[Path | str] = None,
     patrol_log_dir: Optional[Path | str] = None,
     archive_db_path: Optional[Path | str] = None,
+    use_equipment_context: bool = True,
 ) -> Dict[str, Any]:
     """`drums.db` · `lifecycle_archive.sqlite` · `patrol_log_dir` 를 교차 분석해 생애주기 모순·인과 사슬·지표를 산출합니다."""
     db_snap = load_drums_db_snapshot(db_path)
@@ -1087,6 +1112,10 @@ def analyze_lifecycle(
             **{f"T:{k}": list(v) for k, v in archive_snap["telemetry"].items()},
         }
     )
+
+    from .equipment_context import equipment_priors
+
+    equipment_ctx = equipment_priors(archive_snap["telemetry"]) if use_equipment_context else {}
 
     for ser in all_serials:
         db_info = db_snap["drums"].get(ser)
@@ -1449,6 +1478,7 @@ def analyze_lifecycle(
             contradictions=drum_contradictions,
             history_events=list((archive_snap.get("history") or {}).get(ser, ())),
             instrumented_stage_set=instrumented_set,
+            equipment_context=equipment_ctx.get(ser),
         )
 
         drum_ledgers[ser] = {
@@ -1572,6 +1602,9 @@ def analyze_lifecycle(
             if (d.get("dose_trend") or {}).get("direction") == "RISING"
         ),
         "causal_findings_count": len(causal_chains),
+        "unalarmed_suspects_count": sum(
+            1 for d in drum_ledgers.values() if (d.get("causal_chain") or {}).get("unalarmed_suspect")
+        ),
         "ground_truth_labeled": gt_labeled,
         "ground_truth_matched": gt_matched,
         "ground_truth_unlabeled": gt_unlabeled,

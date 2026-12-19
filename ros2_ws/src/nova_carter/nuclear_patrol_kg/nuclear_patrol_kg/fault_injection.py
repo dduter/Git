@@ -119,12 +119,16 @@ def generate_drum(
     decoy_prob: float = 0.04,
     seq_fault_prob: float = 0.30,
     alarm_prob: float = 0.85,
+    force_causes: Optional[Sequence[str]] = None,
+    miss_prob: float = 0.0,
     world: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Dict[str, Any]:
     """드럼 1개의 시나리오. `causes`=실제로 켜진 원인(정답), `rows`=텔레메트리, `dose_rise`=선량 상승 여부, `silent`=증상 없음."""
     w = world or CAUSE_WORLD
     active: List[str] = []
-    if rng.random() < fault_prob:
+    if force_causes is not None:  # 장비 열화 구간처럼 호출한 쪽이 원인을 정함
+        active = [c for c in force_causes if c in w]
+    elif rng.random() < fault_prob:
         active.append(rng.choice(list(w)))
         if rng.random() < multi_prob:
             active.append(rng.choice([c for c in w if c != active[0]]))
@@ -179,6 +183,15 @@ def generate_drum(
             if r["stage"] in ("STORAGE_TRANSIT", "PATROL_CONFIRMED"):
                 r["occurred_at"] = _fmt(datetime.strptime(r["occurred_at"], "%Y-%m-%d %H:%M:%S") + shift)
 
+    # 측정 누락: 센서·통신 문제로 기록이 비는 경우 (정답 라벨이 붙은 이상 행이 빠지면 그 증상은 안 보임)
+    if miss_prob > 0:
+        # 단계가 지나갔다는 기록(단계당 한 줄)은 남기고 나머지 지표만 빠뜨립니다 (단계 전체가 사라지면 순서 검사가 "건너뜀"으로 오해)
+        keep_one = {}
+        for r in rows:
+            keep_one.setdefault(r["stage"], []).append(r)
+        kept_marker = {st: rng.choice(rs) for st, rs in keep_one.items()}
+        rows = [r for r in rows if r is kept_marker[r["stage"]] or rng.random() >= miss_prob]
+
     # 고정 센서가 고장 드럼을 감지해 역추적을 시작시키는 알람 (놓치는 경우도 있어 alarm_prob). 알람 행에는 정답 라벨이 없다.
     alarmed = bool(active) and rng.random() < alarm_prob
     if alarmed:
@@ -200,3 +213,60 @@ def generate_drum(
         "alarmed": alarmed,
         "silent": bool(truth) and not explained and not dose_rise and seq_fault is None,
     }
+
+
+# 장비 → 그 장비가 열화하면 켜지는 원인 (equipment_context.EQUIPMENT_CAUSE 와 같은 대응이지만 생성기가 독립적으로 가짐)
+WORLD_EQUIPMENT_CAUSE: Dict[str, str] = {
+    "forklift_b": "TRANSIT_IMPACT_DAMAGE",
+    "arm1_fanuc": "ARM_HANDLING_DAMAGE",
+    "arm3_doosan": "SEAL_FASTENING_DEFECT",
+    "decon_booth": "DECON_INSUFFICIENT",
+    "intake_cam": "INTAKE_DEFECT_PASS_THROUGH",
+}
+
+
+def generate_line(
+    rng: random.Random,
+    n_drums: int,
+    t0: datetime,
+    *,
+    base_fault_prob: float = 0.08,
+    episode_prob: float = 0.04,
+    episode_len: Tuple[int, int] = (6, 14),
+    p_cause_in_episode: float = 0.65,
+    miss_prob: float = 0.30,
+    gap_sec: float = 300.0,
+    decoy_prob: float = 0.04,
+    seq_fault_prob: float = 0.30,
+    alarm_prob: float = 0.85,
+) -> List[Dict[str, Any]]:
+    """반입 순서대로 드럼 n 개. 장비가 열화하는 구간(에피소드)에서는 그 장비를 거친 드럼이 연달아 영향을 받습니다.
+
+    - 평소에는 `base_fault_prob` 로 드럼마다 독립 고장.
+    - 장비마다 `episode_prob` 로 열화 구간이 시작되고 `episode_len` 개 드럼 동안 이어지며, 구간 중 드럼은 `p_cause_in_episode` 로
+      그 장비의 원인이 켜집니다 (지표는 `CAUSE_WORLD` 확률로 보이므로 증상이 비어 보일 수 있습니다).
+    - `miss_prob` 로 측정 기록이 누락됩니다 (센서·통신 문제).
+    - 드럼별 `episode_equipment` 에 구간 중이던 장비를 남겨 둡니다 (정답 분석용, 추론 쪽에는 주지 않습니다).
+    """
+    until: Dict[str, int] = {eq: -1 for eq in WORLD_EQUIPMENT_CAUSE}
+    out: List[Dict[str, Any]] = []
+    for i in range(n_drums):
+        for eq in WORLD_EQUIPMENT_CAUSE:
+            if until[eq] < i and rng.random() < episode_prob:
+                until[eq] = i + rng.randint(*episode_len) - 1
+        forced: List[str] = []
+        in_ep: List[str] = []
+        for eq, cause in WORLD_EQUIPMENT_CAUSE.items():
+            if i <= until[eq]:
+                in_ep.append(eq)
+                if rng.random() < p_cause_in_episode and cause not in forced:
+                    forced.append(cause)
+        if not forced and rng.random() < base_fault_prob:
+            forced.append(rng.choice(list(CAUSE_WORLD)))
+        sc = generate_drum(
+            rng, f"L{i:05d}", t0 + timedelta(seconds=gap_sec * i), force_causes=forced, miss_prob=miss_prob,
+            decoy_prob=decoy_prob, seq_fault_prob=seq_fault_prob, alarm_prob=alarm_prob,
+        )
+        sc["episode_equipment"] = in_ep
+        out.append(sc)
+    return out
