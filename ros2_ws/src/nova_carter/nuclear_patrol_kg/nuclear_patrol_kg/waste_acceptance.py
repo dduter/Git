@@ -7,7 +7,8 @@
 - 수치 한도는 이 프로젝트 설정(`drum_specs.yaml` 의 표면선량 2.0 mSv/h, 제염 표면 오염 4.0 Bq/cm²)을 그대로 씁니다.
 - IAEA 분류 열(`iaea_class_hint`)은 *GSG-1 Classification of Radioactive Waste* (2009) 의 분류명(VLLW/LLW/ILW …)에 대응시킨 참고값입니다.
   GSG-1 은 선량률 숫자로 구분하지 않고 반감기·활성도·열 발생으로 구분하므로, 여기서는 핵종 정보가 없어 "추정"으로만 표기합니다.
-- 실제 인수 기준 숫자(처분장별)는 확인된 문서로 바꿔 넣어야 합니다. 아래 한도는 `WAC_LIMITS` 한 곳에서 고칩니다.
+- 아래 한도(표면선량 2.0 mSv/h, 제염 잔류 4.0 Bq/cm² 등)는 모두 이 프로젝트의 설정값입니다. 실제 처분장(KORAD 등)의 인수 기준 수치는
+  웹 검색으로 확인하지 못했습니다. 확인된 문서(인수 기준 고시)로 `WAC_LIMITS` 한 곳을 바꿔 넣어야 합니다.
 """
 
 from __future__ import annotations

@@ -11,9 +11,11 @@
 - 관측은 "이상인 지표"뿐 아니라 "정상으로 측정된 지표"도 증거로 씁니다 (측정했는데 정상이면 그 증상의 원인은 덜 의심).
 - 원인 6개는 부분집합 64개를 모두 세어 정확히 계산합니다 (근사 없음). 복합 고장도 이 안에서 나옵니다.
 
-방법의 출처 (모델 구조만 가져왔고 수치는 이 프로젝트 시뮬레이션 기준이며, 원문을 이 환경에서 다시 열어 확인하지는 않았습니다):
-- Pearl, *Probabilistic Reasoning in Intelligent Systems* (1988): noisy-OR 모델.
-- Heckerman, "A tractable inference algorithm for diagnosing multiple diseases" (UAI 1989): 복수 원인 진단용 BN2O 구조.
+방법의 출처 (모델 구조만 가져왔고 수치는 이 프로젝트 시뮬레이션 기준입니다):
+- Heckerman, "A Tractable Inference Algorithm for Diagnosing Multiple Diseases" (UAI 1989): 원인(질병)을 서로 독립인
+  이진 변수로 두고 noisy-OR 로 증상을 만드는 다중 원인 진단 구조. 원문은 근사 없는 빠른 계산(quickscore)을 쓰고, 여기서는
+  원인이 6개뿐이라 64개 조합을 그대로 셉니다. (확인함)
+- Pearl, *Probabilistic Reasoning in Intelligent Systems* (1988): noisy-OR 모델. (원문 미확인)
 """
 
 from __future__ import annotations

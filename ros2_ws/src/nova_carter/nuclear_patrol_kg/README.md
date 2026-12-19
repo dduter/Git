@@ -110,7 +110,7 @@ ros2 run nuclear_patrol_kg patrol_graph <log_dir> rebuild          # 그래프 �
 | --- | --- | --- |
 | `causal_bayes.py` | 원인 6개를 켜짐/꺼짐 변수로 두고 leaky noisy-OR 로 사후 확률을 계산합니다 (64개 조합을 모두 세어 정확히 계산). 정상으로 측정된 지표도 증거로 씁니다. `fit_model` 로 정답 라벨에서 CPT 를 보정합니다 | `candidates`(상위 3개 + 확률), `confidence`, `p_no_fault` |
 | `process_sequence.py` | 반입→(제염)→적재→밀봉→이송→보관 순서·누락·대기 시간을 검사합니다. **기록이 실제로 남는 단계만** 누락으로 판정합니다 (반입 라인을 거치지 않은 시드 드럼은 검사 안 함) | `sequence_findings` (`seq_skip_*`, `seq_order`, `seq_dwell`) |
-| `waste_acceptance.py` | 표면선량·제염 잔류·볼트/뚜껑·용기 건전성·라벨 항목별 PASS/FAIL/UNKNOWN 과 IAEA GSG-1 분류명 대응 | `wac` — **시연용 매핑이며 규제 판정이 아닙니다.** 한도는 `WAC_LIMITS` 한 곳에서 실제 처분장 기준으로 바꿉니다 |
+| `waste_acceptance.py` | 표면선량·제염 잔류·볼트/뚜껑·용기 건전성·라벨 항목별 PASS/FAIL/UNKNOWN 과 IAEA GSG-1 분류명 대응 | `wac` — **시연용 매핑이며 규제 판정이 아닙니다.** 한도(표면선량 2.0 mSv/h, 제염 잔류 4.0 Bq/cm² 등)는 이 프로젝트 설정값이고, 실제 처분장(KORAD 등) 인수 기준 수치는 확인하지 못했습니다. 확인된 문서로 `WAC_LIMITS` 한 곳을 바꿉니다 |
 
 ### 랜덤 고장으로 정확도 재기
 
@@ -121,7 +121,7 @@ python3 -m nuclear_patrol_kg.causal_eval --drums 800 --fault-prob 0.9     # 설�
 ros2 launch nuclear_patrol_kg kg_dashboard.launch.py telemetry_mode:=random anomaly_rate:=0.9 alarm_prob:=0.85
 ```
 
-생성기(`fault_injection.py`)는 부분 관측 · 공유 증상(`dent_score` 등) · 원인과 무관한 오탐 · 복합 고장 · 공정 순서 결함을 섞습니다. 추론 모델은 생성기의 값을 보지 못하고 학습분의 정답 라벨로만 보정합니다. 시드 8개 평균(드럼 1000개, 고장 85%): 규칙표 top-1 74% → 확률 모델 top-1 94%, top-2 98.6%, 복합 고장 둘 다 top-2 약 90%. **이것은 시뮬레이션 세계 안의 수치이며 실제 설비 정확도가 아닙니다.** 같은 가정으로 만든 생성기와 모델이라 실측 로그가 쌓이면 `fit_model` 로 다시 보정하고 이 평가를 다시 돌려야 합니다.
+생성기(`fault_injection.py`)는 부분 관측 · 공유 증상(`dent_score` 등) · 원인과 무관한 오탐 · 복합 고장 · 공정 순서 결함을 섞습니다. 추론 모델은 생성기의 값을 보지 못하고 학습분의 정답 라벨로만 보정합니다. 시드 8개 평균(드럼 1000개, 고장 85%, 시험 드럼 약 330개): 규칙표 top-1 73% → 확률 모델(라벨로 보정) top-1 94%, top-2 99%, 복합 고장(시드당 약 100건)에서 두 원인이 모두 상위 2개에 든 비율 84% (시드별 80~90%). **이것은 시뮬레이션 세계 안의 수치이며 실제 설비 정확도가 아닙니다.** 인용한 방법의 출처는 Heckerman, *A Tractable Inference Algorithm for Diagnosing Multiple Diseases* (UAI 1989, noisy-OR 로 여러 원인을 진단)에서 확인했고, Pearl (1988) 은 원문을 확인하지 못했습니다. 같은 가정으로 만든 생성기와 모델이라 실측 로그가 쌓이면 `fit_model` 로 다시 보정하고 이 평가를 다시 돌려야 합니다.
 
 ## 관제 Q&A (`patrol_ask`)
 
