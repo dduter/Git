@@ -1502,3 +1502,50 @@ def test_front_row_quarantine_drop_never_drives_back_into_the_drop(slot_xy):
     after = steps[drop + 1:]
     door = next(i for i, s in enumerate(after) if s.reverse and s.line_origin_xy is not None)
     assert all(s.target_xy[1] <= stop_y + 0.01 for s in after[:door + 1])
+
+
+def test_ride_metrics_flat_ride_stays_below_limits():
+    """평지 정속 주행은 기울기 0, 충격 0 에 가깝다 (허용 8 도 · 2 g)."""
+    from forklift_b.ride_metrics import RideMetrics
+
+    ride = RideMetrics(speed_scale=1.0)
+    out = {}
+    for _ in range(60):
+        out = ride.update(1 / 60, (1.0, 0.0, 0.0, 0.0), (0.8, 0.0, 0.0))
+    assert out["tilt_deg"] == pytest.approx(0.0, abs=0.01)
+    assert out["impact_g"] < 0.05
+
+
+def test_ride_metrics_tilt_and_impact_spike_are_reported_then_released():
+    """12 도 기울기와 속도 급변(부딪힘) 은 최대값으로 붙들렸다가 hold_s 뒤 풀린다."""
+    from forklift_b.ride_metrics import RideMetrics, tilt_deg_from_quat
+
+    half = math.radians(12.0) / 2.0
+    tilted = (math.cos(half), math.sin(half), 0.0, 0.0)               # x 축 12 도 롤
+    assert tilt_deg_from_quat(tilted) == pytest.approx(12.0, abs=0.01)
+
+    ride = RideMetrics(speed_scale=1.0, hold_s=1.0)
+    for _ in range(30):
+        ride.update(1 / 60, (1.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+    for _ in range(6):                                                # 0.1 초 안에 1 m/s -> 0 (약 1 g 이상)
+        spike = ride.update(1 / 60, tilted, (0.0, 0.0, 0.0))
+    assert spike["tilt_deg"] == pytest.approx(12.0, abs=0.01)
+    assert spike["impact_g"] > 0.9
+    for _ in range(90):
+        after = ride.update(1 / 60, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    assert after["tilt_deg"] == pytest.approx(0.0, abs=0.01) and after["impact_g"] < 0.05
+
+
+def test_ride_metrics_speed_scale_normalizes_acceleration():
+    """배속 2.5 의 같은 속도 변화는 실제 시간 기준으로 6.25 배 작게 환산된다."""
+    from forklift_b.ride_metrics import RideMetrics
+
+    def spike(scale):
+        ride = RideMetrics(speed_scale=scale)
+        for _ in range(30):
+            ride.update(1 / 60, None, (2.0, 0.0, 0.0))
+        for _ in range(6):
+            out = ride.update(1 / 60, None, (0.0, 0.0, 0.0))
+        return out["impact_g"]
+
+    assert spike(1.0) / spike(2.5) == pytest.approx(6.25, rel=0.02)

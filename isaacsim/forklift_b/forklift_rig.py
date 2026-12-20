@@ -990,6 +990,18 @@ class ForkliftRig:
         lift_z = float(self.lift_link.get_world_pose()[0][2])
         return joint_height, lift_z + FORK_TOP_ABOVE_LIFT_ORIGIN_M
 
+    # [한글] 기울기 · 충격 계산기 (처음 부를 때 만듦). 배속은 순찰 KG 수집기와 같은 FORKLIFT_SPEED_SCALE.
+    def _ride_metrics(self):
+        ride = getattr(self, "_ride", None)
+        if ride is None:
+            from .ride_metrics import RideMetrics
+            try:
+                scale = float(os.environ.get("FORKLIFT_SPEED_SCALE", "2.5"))
+            except ValueError:
+                scale = 2.5
+            ride = self._ride = RideMetrics(speed_scale=scale)
+        return ride
+
     # [한글] 매 물리 프레임마다 호출하는 메인 함수.
     #   ① 현재 상태 측정 → ② 주행 계획기가 원하는 속도·조향·포크 높이 계산
     #   → ③ 안전 감시기가 위험하면 막거나 줄임 → ④ 바퀴·조향·포크 관절에 명령 → ⑤ 상태(dict) 반환
@@ -1017,6 +1029,12 @@ class ForkliftRig:
 
         measured_speed = float(np.linalg.norm(vel[:2]))
         xy, fork_heading_rad = self.get_world_xy_and_heading()
+        ride = self._ride_metrics()
+        try:
+            quat = self.forklift.get_world_pose()[1]
+        except (TypeError, AttributeError, IndexError):          # [한글] 자세를 못 읽는 시험용 가짜 몸체: 기울기는 0 으로 둔다
+            quat = None
+        ride_now = ride.update(dt, quat, vel)
         fork_h, fork_top_z = self._measure_fork_height()
         # The lift prim frame sits at the chassis origin; the insertion sensor is at the forks.
         fork_xy = fork_center_xy(xy, fork_heading_rad)
@@ -1179,6 +1197,8 @@ class ForkliftRig:
         status = self.supervisor.get_status_dict(xy, fork_heading_rad, measured_speed, fork_h)
         status["mission"] = self.auto_planner.active_mission_name
         status["fork_top_z_m"] = round(fork_top_z, 4)
+        status["tilt_deg"] = ride_now["tilt_deg"]        # [한글] 차체 기울기 · 충격: 순찰 KG 수집기가 읽어 이송 이력에 기록
+        status["impact_g"] = ride_now["impact_g"]
         status["dock_fault"] = self.auto_planner.dock_fault
         if self.auto_planner.dock_alignment_log:
             status["last_dock_alignment"] = self.auto_planner.dock_alignment_log[-1]
